@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { attentionOrder, nextInCycle } from '../core/attention';
+import { formatReport, hookBlockers, hookSmokeTest, latestEvent, redact, summarize } from '../core/diagnostics';
 import * as hooks from '../core/hooks';
 import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
@@ -429,4 +430,54 @@ test('plain preview: one line, no markdown, cut with …', () => {
   assert.equal(plainPreview('**Bold** and __x__ ~~y~~\n\n1. one\n2. two'), 'Bold and x y one two');
   assert.equal(plainPreview('a '.repeat(200), 20), 'a a a a a a a a a a…');
   assert.equal(plainPreview('```js\nnever closed'), '⟨code⟩');
+});
+
+test('check setup: home folder hidden, also in encoded project folder names', () => {
+  const home = '/Users/jane';
+  const text = 'settings /Users/jane/.claude/settings.json; dir /Users/jane/.claude/projects/-Users-jane-work-app; other /Users/janeway/x, -Users-janeway-y';
+  assert.equal(
+    redact(text, home),
+    'settings ~/.claude/settings.json; dir ~/.claude/projects/~-work-app; other /Users/janeway/x, -Users-janeway-y',
+  );
+  assert.equal(redact('C:\\Users\\jane\\x', 'C:\\Users\\jane'), '~\\x');
+});
+
+test('check setup: the real hook command runs and writes its state file; a broken one is reported', () => {
+  const ok = hookSmokeTest();
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(hookSmokeTest('exit 3').ok, false);
+  assert.match(hookSmokeTest('exit 3').error!, /exit code 3/);
+  assert.match(hookSmokeTest('echo hi').error!, /printed output/);
+  assert.match(hookSmokeTest('cat >/dev/null').error!, /not written/);
+});
+
+test('check setup: settings that switch hooks off', () => {
+  assert.deepEqual(
+    hookBlockers([
+      { label: 'user', settings: { disableAllHooks: true } },
+      { label: 'project', settings: { allowManagedHooksOnly: true } }, // counts only in managed settings
+      { label: 'managed', settings: { allowManagedHooksOnly: true }, managed: true },
+      { label: 'none' },
+    ]),
+    ['user: "disableAllHooks": true', 'managed: "allowManagedHooksOnly": true'],
+  );
+});
+
+test('check setup: report lines, fixes and summary; newest hook event', () => {
+  const checks = [
+    { level: 'ok' as const, title: 'A' },
+    { level: 'warn' as const, title: 'B', detail: 'why', fix: 'do this' },
+    { level: 'fail' as const, title: 'C' },
+  ];
+  assert.deepEqual(summarize(checks), { problems: 1, warnings: 1 });
+  assert.equal(formatReport(['Head'], checks), 'Head\n\n✓ A\n⚠ B — why\n    → do this\n✗ C\n\n1 problem(s), 1 warning(s).\n');
+  assert.match(formatReport([], [{ level: 'ok', title: 'A' }]), /Everything looks fine/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ev-'));
+  assert.equal(latestEvent(dir), undefined);
+  fs.writeFileSync(path.join(dir, 'a.json'), payload('Stop'));
+  fs.writeFileSync(path.join(dir, 'b.json'), payload('PreToolUse', { session_id: 'b' }));
+  fs.utimesSync(path.join(dir, 'a.json'), new Date(1000), new Date(1000));
+  assert.equal(latestEvent(dir)?.event, 'PreToolUse');
+  fs.rmSync(dir, { recursive: true, force: true });
 });

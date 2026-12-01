@@ -1,8 +1,10 @@
 import * as vscode from 'vscode';
 import { attentionOrder, nextInCycle } from './core/attention';
+import { redact } from './core/diagnostics';
 import * as hooks from './core/hooks';
 import * as model from './core/model';
 import { settingsFile } from './core/paths';
+import { checkSetup, SetupReport } from './diagnostics';
 import { SessionStore } from './store';
 import { escapeMd, Node, SessionDecorations, SessionTreeProvider } from './tree';
 
@@ -22,7 +24,9 @@ export interface Api {
 }
 
 export function activate(ctx: vscode.ExtensionContext): Api {
-  const store = new SessionStore(ctx);
+  const log = vscode.window.createOutputChannel('Session Tree for Claude Code', { log: true });
+  ctx.subscriptions.push(log);
+  const store = new SessionStore(ctx, log);
   const provider = new SessionTreeProvider(store, ctx.extensionUri);
   const view = vscode.window.createTreeView<Node>('sessionTree.view', {
     treeDataProvider: provider,
@@ -251,6 +255,34 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     void vscode.window.setStatusBarMessage(`Copied ${ids.length > 1 ? `${ids.length} session IDs` : 'session ID'}`, 2500);
   });
 
+  // "Check Setup": a report in a read-only editor tab, safe to paste into an issue.
+  const reportUri = vscode.Uri.from({ scheme: 'session-tree', path: '/Session Tree — Check Setup.md' });
+  let reportText = '';
+  const reportChanged = new vscode.EventEmitter<vscode.Uri>();
+  ctx.subscriptions.push(
+    reportChanged,
+    vscode.workspace.registerTextDocumentContentProvider('session-tree', { onDidChange: reportChanged.event, provideTextDocumentContent: () => reportText }),
+  );
+  reg('sessionTree.checkSetup', async (): Promise<SetupReport> => {
+    hooksOn = checkHooks();
+    updateChrome();
+    const report = await checkSetup(ctx, store, provider);
+    reportText = report.text;
+    reportChanged.fire(reportUri);
+    log.info(`Check Setup: ${report.problems} problem(s), ${report.warnings} warning(s)`);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(reportUri), { preview: true });
+    const msg = report.problems
+      ? `Session Tree: ${report.problems} problem(s)${report.warnings ? `, ${report.warnings} warning(s)` : ''} — see the report.`
+      : report.warnings
+        ? `Session Tree works, with ${report.warnings} warning(s) — see the report.`
+        : 'Session Tree: everything looks fine.';
+    const show = report.problems ? vscode.window.showErrorMessage : report.warnings ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+    void show(msg, 'Copy Report').then((pick) => {
+      if (pick) void vscode.env.clipboard.writeText(report.text);
+    });
+    return report;
+  });
+
   reg('sessionTree.openSettings', () =>
     vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${ctx.extension.id}`),
   );
@@ -285,8 +317,10 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       if (added) hooks.writeSettings(file, settings);
       hooksOn = checkHooks();
       updateChrome();
+      log.info(added ? `Installed ${added} hooks in ${redact(file)}` : 'Hooks were already installed');
       void vscode.window.showInformationMessage(added ? `Installed ${added} hooks. Live status starts with the next prompt.` : 'Hooks were already installed.');
     } catch (err) {
+      log.error(`Installing hooks failed: ${errorText(err)}`);
       void vscode.window.showErrorMessage(`Could not update settings.json — nothing was changed. ${errorText(err)}`);
     }
   });
@@ -305,8 +339,10 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       if (removed) hooks.writeSettings(file, settings);
       hooksOn = checkHooks();
       updateChrome();
+      log.info(removed ? `Removed ${removed} hooks` : 'No Session Tree hooks to remove');
       void vscode.window.showInformationMessage(removed ? `Removed ${removed} hooks.` : 'No Session Tree hooks found.');
     } catch (err) {
+      log.error(`Removing hooks failed: ${errorText(err)}`);
       void vscode.window.showErrorMessage(`Could not update settings.json — nothing was changed. ${errorText(err)}`);
     }
   });
@@ -319,18 +355,22 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       const changed = hooks.upgradeOurHooks(settings);
       if (changed) {
         hooks.writeSettings(file, settings);
+        log.info(`Updated ${changed} hook(s) from an older version`);
         hooksOn = checkHooks();
         void vscode.window.showInformationMessage(
           `Session Tree: updated its ${changed} Claude Code hook${changed === 1 ? '' : 's'} to the new version (backup saved next to settings.json).`,
         );
       }
     }
-  } catch {
-    /* unreadable settings: leave them alone */
+  } catch (err) {
+    log.warn(`Claude Code settings not readable, left alone: ${errorText(err)}`); // unreadable settings: never touch them
   }
 
   store.start();
   updateChrome();
+  log.info(
+    `Started ${ctx.extension.packageJSON.version}: ${store.transcriptDirs.length} folder(s), ${store.all().length} session(s), live status ${hooksOn ? 'on' : 'off (hooks not installed)'}`,
+  );
 
   if (!hooksOn && process.platform !== 'win32' && !ctx.globalState.get(PROMPT_DISMISSED_KEY)) {
     void vscode.window

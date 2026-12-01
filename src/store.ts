@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { findProjectDir, stateDir } from './core/paths';
 import { effectiveStatus, HookEvent, isActivityEvent, parseHookPayload, Status } from './core/status';
@@ -18,6 +19,8 @@ export interface SessionView {
   id: string;
   title: string;
   lastActivity: number;
+  /** Last conversation message (or file time) — without hook events. */
+  messageAt: number;
   status: Status;
   event?: HookEvent;
   folderId?: string;
@@ -49,7 +52,10 @@ export class SessionStore implements vscode.Disposable {
   /** What the tree shows; change events fire only when this changes (no flicker on every hook event). */
   private signature = '';
 
-  constructor(private readonly ctx: vscode.ExtensionContext) {
+  constructor(
+    private readonly ctx: vscode.ExtensionContext,
+    private readonly log?: vscode.LogOutputChannel,
+  ) {
     this.state = model.normalize(ctx.workspaceState.get(STATE_KEY));
   }
 
@@ -73,6 +79,11 @@ export class SessionStore implements vscode.Disposable {
     this.projectDirs = folders.filter((f) => f.uri.scheme === 'file').map((f) => findProjectDir(f.uri.fsPath));
   }
 
+  /** Claude Code's transcript folders for the folders open in this window. */
+  get transcriptDirs(): readonly string[] {
+    return this.projectDirs;
+  }
+
   get hasWorkspace(): boolean {
     return this.projectDirs.length > 0;
   }
@@ -86,13 +97,14 @@ export class SessionStore implements vscode.Disposable {
     if (this.watchers.has(dir) || !fs.existsSync(dir)) return;
     try {
       const w = fs.watch(dir, { persistent: false }, () => this.scheduleRefresh(delay));
-      w.on('error', () => {
+      w.on('error', (err) => {
+        this.log?.warn(`Stopped watching ${redact(dir)}: ${err.message} (the 20 s refresh continues)`);
         w.close();
         this.watchers.delete(dir);
       });
       this.watchers.set(dir, w);
-    } catch {
-      /* the 20 s ticker still refreshes */
+    } catch (err) {
+      this.log?.warn(`Cannot watch ${redact(dir)}: ${err instanceof Error ? err.message : err} (the 20 s refresh continues)`);
     }
   }
 
@@ -161,6 +173,7 @@ export class SessionStore implements vscode.Disposable {
         id,
         title,
         lastActivity: Math.max(activityAt, event && isActivityEvent(event) ? event.at : 0),
+        messageAt: activityAt,
         status,
         event,
         folderId: this.state.placement[id],
@@ -259,10 +272,8 @@ export class SessionStore implements vscode.Disposable {
 
   /** Marks finished sessions as seen when their Claude tab is the active one. */
   markSeenByTabLabel(label: string): void {
-    const norm = label.replace(/\s+/g, ' ').trim();
-    const prefix = norm.endsWith('…') ? norm.slice(0, -1) : undefined;
     const ids = this.all()
-      .filter((s) => s.status === 'done' && (s.title === norm || (prefix !== undefined && s.title.startsWith(prefix))))
+      .filter((s) => s.status === 'done' && model.tabShowsTitle(label, s.title))
       .map((s) => s.id);
     if (ids.length) this.markSeen(ids);
   }

@@ -2,7 +2,7 @@
   "name": "session-tree-for-claude-code",
   "displayName": "Session Tree for Claude Code",
   "description": "Organize Claude Code sessions in folders, tag them with labels and see live status: working, waiting for you, done. Unofficial.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -22,6 +22,16 @@
   "activationEvents": [
     "onStartupFinished"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true,
+      "description": "Only reads Claude Code data; nothing from the folder is executed. Claude Code itself stays off until the folder is trusted."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Reads Claude Code transcripts from the local disk."
+    }
+  },
   "contributes": {
     "viewsContainers": {
       "activitybar": [
@@ -117,6 +127,12 @@
         "title": "Settings",
         "category": "Session Tree",
         "icon": "$(gear)"
+      },
+      {
+        "command": "sessionTree.checkSetup",
+        "title": "Check Setup",
+        "category": "Session Tree",
+        "icon": "$(pulse)"
       }
     ],
     "menus": {
@@ -155,6 +171,11 @@
           "command": "sessionTree.openSettings",
           "when": "view == sessionTree.view",
           "group": "8_settings@1"
+        },
+        {
+          "command": "sessionTree.checkSetup",
+          "when": "view == sessionTree.view",
+          "group": "8_settings@2"
         }
       ],
       "view/item/context": [

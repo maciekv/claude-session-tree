@@ -242,6 +242,22 @@ export async function run(): Promise<void> {
     assert.ok(tree.length >= 9);
     step('refresh + view focus');
 
+    // Check Setup: a report in a read-only tab, without conversation content
+    const report = (await vscode.commands.executeCommand('sessionTree.checkSetup')) as { text: string; problems: number; warnings: number };
+    const r = report.text;
+    assert.match(r, /^Session Tree for Claude Code \S+ — Check Setup/);
+    assert.match(r, /✗ Claude Code for VS Code is not installed/, 'test instance runs without Claude Code');
+    assert.match(r, /⚠ Live-status hooks are not installed/);
+    assert.match(r, /✓ The hook runs on this machine — sh, \d+ ms/);
+    assert.match(r, /· Last hook event .* — Stop/, 'newest event = the Stop written by the watcher step');
+    assert.match(r, /✓ Transcripts: .* — \d+ sessions, \d+ with a title/);
+    assert.match(r, /· Sessions in the tree: \d+ — \d+ working, \d+ waiting, \d+ finished/);
+    for (const v of store.all()) assert.ok(!r.includes(v.title), `no session titles in the report (${v.title})`);
+    assert.ok(report.problems >= 1 && report.warnings >= 1);
+    assert.equal(vscode.window.activeTextEditor?.document.uri.scheme, 'session-tree', 'report opened in a tab');
+    assert.equal(vscode.window.activeTextEditor?.document.getText(), r);
+    step('check setup report');
+
     // persisted state survives a reload of the model
     const persisted = model.normalize(JSON.parse(JSON.stringify(store.state)));
     assert.equal(persisted.placement[b.id], sub);

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- **Check Setup** (Command Palette or **…** in the view): a report on Claude Code, the hooks (installed, current, running on this machine, last event), settings that switch hooks off (`disableAllHooks`, managed `allowManagedHooksOnly`), silent hooks, Restricted Mode and the transcripts of this folder — each problem with what to do. **Copy Report** gives text without conversation content, home folder as `~`.
+- A log in the Output panel (*Session Tree for Claude Code*): start, hook install / update / removal, file watcher problems.
+- Declares support for Restricted Mode (only reads Claude Code data) and no support for virtual workspaces.
+
 ## 0.2.0
 
 - **Go to next session waiting for you**: ⌥⌘J (Ctrl+Alt+J), a click on the status bar counter or the bell in the view title. Questions and permission requests first, then finished sessions, longest waiting first; pressing again moves on.

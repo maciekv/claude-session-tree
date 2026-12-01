@@ -42,7 +42,7 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 | Where | Action |
 |---|---|
-| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Settings, Install / Remove hooks |
+| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Settings, Check Setup, Install / Remove hooks |
 | Keyboard | <kbd>⌥⌘J</kbd> / <kbd>Ctrl+Alt+J</kbd> — Go to Next Session Waiting for You |
 | Status bar counter | Click → next session waiting for you; tooltip lists them |
 | Folder (right click) | New Claude Session here, New Folder, Rename, Move to Folder…, Delete Folder |
@@ -61,6 +61,18 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 - `sessionTree.showStatusBar` (true)
 
 Nothing blinks when VS Code's `workbench.reduceMotion` is on.
+
+## Troubleshooting
+
+Run **Session Tree: Check Setup** (Command Palette, or **…** in the view). It opens a report and says what to fix:
+
+- Claude Code installed and active, or off because the folder is in Restricted Mode,
+- the hooks: installed, the current version, actually running on this machine, the last event,
+- settings that switch hooks off (`disableAllHooks`, managed `allowManagedHooksOnly`),
+- whether Claude Code writes to sessions while no hook event arrives,
+- where the transcripts of this folder are and whether their format is still understood.
+
+The report has no titles, prompts or other conversation content, and your home folder is shown as `~` — **Copy Report** and paste it into an [issue](https://github.com/maciekv/claude-session-tree/issues/new?template=bug_report.yml). More detail: Output panel → *Session Tree for Claude Code*.
 
 ## Limitations
 
@@ -82,6 +94,8 @@ code --install-extension session-tree-for-claude-code-<version>.vsix
 ```
 
 CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.
+
+None of what this extension uses from Claude Code is a public API (command ids, the tab type, transcript lines, hook payloads). `npm run compat` checks the installed Claude Code for all of it; the *Claude Code compatibility* workflow does the same every Monday against the latest version from the Marketplace, so a breaking change shows up as a failed run before users notice.
 
 Releasing: bump `version` in `package.json`, add a `## <version>` section to `CHANGELOG.md`, commit, then
 

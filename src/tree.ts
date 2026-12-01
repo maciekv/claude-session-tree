@@ -94,7 +94,12 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   }
 
   isOpenInTab(title: string): boolean {
-    return this.openTabLabels.some((l) => l === title || (l.endsWith('…') && l.length > 1 && title.startsWith(l.slice(0, -1))));
+    return this.openTabLabels.some((l) => model.tabShowsTitle(l, title));
+  }
+
+  /** Claude tabs open in this window (normalized labels). */
+  get openTabs(): readonly string[] {
+    return this.openTabLabels;
   }
 
   /** Idle sessions: a conversation icon (bright = open in a tab, dimmed = history), plain dots, or nothing. */

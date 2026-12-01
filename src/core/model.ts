@@ -166,3 +166,12 @@ export function folderPath(s: TreeState, id: string): string {
   }
   return parts.join(' / ');
 }
+
+/**
+ * Does a Claude Code tab show this session? Claude Code shortens long tab titles with "…",
+ * so the title matches exactly or by the part before the "…".
+ */
+export function tabShowsTitle(tabLabel: string, title: string): boolean {
+  const label = tabLabel.replace(/\s+/g, ' ').trim();
+  return label === title || (label.length > 1 && label.endsWith('…') && title.startsWith(label.slice(0, -1)));
+}
