@@ -4,19 +4,21 @@ Keep many Claude Code sessions under control in VS Code:
 
 - **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete.
 - **Live status** — see at a glance which session is working, waiting for you, or finished:
-  - <span>⟳</span> working
+  - 💬 working (both bubbles blink)
   - 🔔 waiting for you (permission, question, plan approval)
   - ✓ finished — not seen yet (clears when you open the tab)
   - ⌚ no signal for a while (e.g. Claude was stopped)
 - **Labels** — TODO / In progress / Testing / Done, or your own. Shown next to the session and as a coloured title.
 - **One click** opens the session tab (or brings it to front).
+- **Go to next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter: questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
+- **Where it stopped** — hover a session: your last prompt, the beginning of Claude's reply and the git branch.
 - Counters in the status bar and a badge on the activity bar icon when something needs you.
 
 > Unofficial. Not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
 
 ## How it works
 
-- Sessions are read from Claude Code's own transcripts (`~/.claude/projects/…`), only for the folder opened in the current window. Only titles are read — nothing else from your conversations.
+- Sessions are read from Claude Code's own transcripts (`~/.claude/projects/…`), only for the folder opened in the current window. Read: the title, the time of the last message, the git branch, your last prompt and the first ~280 characters of Claude's last reply (for the tooltip — turn off with `sessionTree.showConversationInTooltip`). Only the beginning and the end of each file are read.
 - Live status comes from [Claude Code hooks](https://code.claude.com/docs/en/hooks). On first start the extension offers to add them to `~/.claude/settings.json`:
   - a backup of `settings.json` is saved next to it,
   - your existing hooks are kept,
@@ -30,7 +32,9 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 | Where | Action |
 |---|---|
-| View title | New Claude Session, New Folder, Refresh, … → Install / Remove hooks |
+| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Settings, Install / Remove hooks |
+| Keyboard | <kbd>⌥⌘J</kbd> / <kbd>Ctrl+Alt+J</kbd> — Go to Next Session Waiting for You |
+| Status bar counter | Click → next session waiting for you; tooltip lists them |
 | Folder (right click) | New Claude Session here, New Folder, Rename, Move to Folder…, Delete Folder |
 | Session (right click) | Open, Set Label…, Move to Folder…, Copy Session ID |
 | Drag & drop | Sessions and folders onto a folder or the empty area (top level) |
@@ -41,7 +45,12 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 - `sessionTree.recentDays` (7) — sessions without a folder, inactive longer than this, go under **Older**.
 - `sessionTree.staleMinutes` (15) — a working session with no signal for this long is shown as "no signal".
+- `sessionTree.idleIcon` (conversation) — icon of idle sessions: `conversation` (bright when open in a tab, dimmed when only history), `dot` or `none`.
+- `sessionTree.showConversationInTooltip` (true) — last prompt and reply in the tooltip; turn off if you share your screen.
+- `sessionTree.animateWorkingTitle` (false) — the title of a working session blinks in changing colours.
 - `sessionTree.showStatusBar` (true)
+
+Nothing blinks when VS Code's `workbench.reduceMotion` is on.
 
 ## Limitations
 
@@ -55,7 +64,11 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 ```sh
 npm install
-npm test          # compiles and runs unit tests (node:test)
-npx @vscode/vsce package --allow-missing-repository
-code --install-extension session-tree-for-claude-code-0.1.0.vsix
+npm test                      # compile + unit tests (node:test)
+npm run test:integration      # a throw-away VS Code with fake Claude data
+VSCODE_VERSION=1.90.0 npm run test:integration   # the oldest supported VS Code (downloaded)
+npm run package               # → session-tree-for-claude-code-<version>.vsix
+code --install-extension session-tree-for-claude-code-<version>.vsix
 ```
+
+CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.

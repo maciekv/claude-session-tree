@@ -106,6 +106,13 @@ export async function run(): Promise<void> {
     assert.equal(badge('Session D'), '4w');
     const tip = provider.resolveTreeItem(provider.getTreeItem({ kind: 'session', id: byTitle('Session B')!.id }), { kind: 'session', id: byTitle('Session B')!.id });
     assert.ok(tip.tooltip instanceof vscode.MarkdownString && tip.tooltip.value.includes('Waiting for you'));
+    const aNode: Node = { kind: 'session', id: byTitle('Session A')!.id };
+    const aTip = () => (provider.resolveTreeItem(provider.getTreeItem(aNode), aNode).tooltip as vscode.MarkdownString).value;
+    assert.ok(aTip().includes('$(git-branch) feature/x'), 'git branch');
+    assert.ok(aTip().includes('**You:** hello') && aTip().includes('**Claude:** Working on it'), `where it stopped:\n${aTip()}`);
+    await vscode.workspace.getConfiguration('sessionTree').update('showConversationInTooltip', false, vscode.ConfigurationTarget.Global);
+    assert.ok(!aTip().includes('**You:**') && aTip().includes('feature/x'), 'conversation hidden when sharing the screen');
+    await vscode.workspace.getConfiguration('sessionTree').update('showConversationInTooltip', undefined, vscode.ConfigurationTarget.Global);
     step('time badges + tooltip');
 
     // working session: title blinking is off by default; switched on it changes colours; off again → plain

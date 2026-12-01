@@ -18,11 +18,16 @@ export interface SessionInfo {
    * appends title / owner / cost lines (without timestamps) whenever it restores a session.
    */
   lastMessageAt?: number;
+  /** Where the conversation stopped (tooltip): your last prompt, the start of Claude's reply to it, the git branch. */
+  lastPrompt?: string;
+  lastReply?: string;
+  gitBranch?: string;
 }
 
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 256 * 1024;
 const MAX_TITLE = 120;
+const MAX_PREVIEW = 280;
 
 function readRange(fd: number, start: number, length: number): string {
   const buf = Buffer.alloc(length);
@@ -130,6 +135,91 @@ export function lastMessageTime(lines: string[]): number | undefined {
   return undefined;
 }
 
+/** One line of plain text from markdown: no code blocks, emphasis, links or list markers. */
+export function plainPreview(text: string, max = MAX_PREVIEW): string {
+  const plain = text
+    .replace(/```[\s\S]*?(```|$)/g, ' ⟨code⟩ ')
+    .replace(/`([^`\n]*)`/g, '$1')
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+    .replace(/(\*\*|__|~~)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain.length > max ? plain.slice(0, max - 1).trimEnd() + '…' : plain;
+}
+
+function textParts(o: any): string[] {
+  const c = o?.message?.content;
+  if (typeof c === 'string') return [c];
+  if (!Array.isArray(c)) return [];
+  return c.filter((p: any) => p && p.type === 'text' && typeof p.text === 'string').map((p: any) => p.text);
+}
+
+/** Your own prompt — not a tool result, a reminder, a compaction summary or "[Request interrupted…]". */
+function humanPrompt(o: any): string | undefined {
+  if (o?.type !== 'user' || o.isMeta || o.isCompactSummary || o.isSidechain) return undefined;
+  const text = textParts(o)
+    .map((t) => t.trim())
+    .filter((t) => t && !t.startsWith('<') && !t.startsWith('[Request interrupted'))
+    .join('\n');
+  if (!text) return undefined;
+  return o.origin && o.origin.kind && o.origin.kind !== 'human' ? undefined : text;
+}
+
+export interface Resume {
+  lastPrompt?: string;
+  lastReply?: string;
+  gitBranch?: string;
+}
+
+/**
+ * Where a session stopped, from the tail of its transcript. The prompt itself is often far
+ * before the tail (tool output is large), but Claude Code keeps re-writing a "last-prompt" line.
+ * A reply older than the last prompt belongs to the previous question, so it is left out.
+ */
+export function extractResume(tail: string[]): Resume {
+  const r: Resume = {};
+  let promptIdx = -1;
+  let promptText: string | undefined;
+  let replyIdx = -1;
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const l = tail[i];
+    const isUser = l.includes('"type":"user"');
+    const isAssistant = l.includes('"type":"assistant"');
+    const isLastPrompt = !r.lastPrompt && l.includes('"last-prompt"');
+    if (!isUser && !isAssistant && !isLastPrompt) continue;
+    let o: any;
+    try {
+      o = JSON.parse(l);
+    } catch {
+      continue;
+    }
+    if (o.type === 'last-prompt' && typeof o.lastPrompt === 'string' && o.lastPrompt.trim()) {
+      r.lastPrompt = plainPreview(o.lastPrompt);
+      continue;
+    }
+    if ((o.type === 'user' || o.type === 'assistant') && !r.gitBranch && typeof o.gitBranch === 'string' && o.gitBranch) r.gitBranch = o.gitBranch;
+    if (o.type === 'assistant' && replyIdx < 0 && !o.isSidechain && !o.isApiErrorMessage) {
+      const text = textParts(o).join(' ').trim();
+      if (text) {
+        replyIdx = i;
+        r.lastReply = plainPreview(text);
+      }
+    }
+    if (o.type === 'user' && promptIdx < 0) {
+      const t = humanPrompt(o);
+      if (t) {
+        promptIdx = i;
+        promptText = t;
+      }
+    }
+    if (r.lastPrompt && r.gitBranch && replyIdx >= 0 && promptIdx >= 0) break;
+  }
+  if (!r.lastPrompt && promptText) r.lastPrompt = plainPreview(promptText);
+  if (promptIdx > replyIdx) delete r.lastReply; // Claude has not answered the last prompt yet
+  return r;
+}
+
 function isSidechain(head: string[]): boolean {
   for (const l of head.slice(0, 5)) {
     if (l.includes('"isSidechain":true')) return true;
@@ -169,6 +259,7 @@ export class TranscriptCache {
             title: extractTitle(head, tail) ?? 'Untitled session',
             interrupted: isInterrupted(tail),
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
+            ...extractResume(tail),
           };
         }
       } finally {

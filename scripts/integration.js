@@ -40,6 +40,7 @@ for (const s of sessions) {
     { type: 'user', message: { role: 'user', content: 'hello' }, sessionId: sid },
     { type: 'ai-title', aiTitle: s.title, sessionId: sid },
   ];
+  if (s.n === 1) lines.push({ type: 'assistant', gitBranch: 'feature/x', message: { role: 'assistant', content: [{ type: 'text', text: 'Working on **it**' }] } });
   if (s.interrupted) lines.push({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
   fs.writeFileSync(file, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   const tAgo = s.old ? 30 * 24 * 3600 : s.staleMin ? s.staleMin * 60 : s.interrupted ? 5 : 30;

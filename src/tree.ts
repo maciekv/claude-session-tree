@@ -283,8 +283,18 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}`);
     if (v.event) md.appendMarkdown(` — last signal ${ago(v.event.at)} ago (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
     md.appendMarkdown('\n\n');
-    if (v.label) md.appendMarkdown(`$(tag) ${escapeMd(v.label.name)}\n\n`);
-    md.appendMarkdown(this.isOpenInTab(v.title) ? '$(window) Open in a tab\n\n' : '$(history) Not open in a tab\n\n');
+    const facts: string[] = [];
+    if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);
+    if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);
+    facts.push(this.isOpenInTab(v.title) ? '$(window) Open in a tab' : '$(history) Not open in a tab');
+    md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
+    const showConversation = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showConversationInTooltip', true);
+    if (showConversation && (v.resume?.lastPrompt || v.resume?.lastReply)) {
+      md.appendMarkdown('---\n\n');
+      if (v.resume.lastPrompt) md.appendMarkdown(`**You:** ${escapeMd(v.resume.lastPrompt)}\n\n`);
+      if (v.resume.lastReply) md.appendMarkdown(`**Claude:** ${escapeMd(v.resume.lastReply)}\n\n`);
+      md.appendMarkdown('---\n\n');
+    }
     const when = ago(v.lastActivity);
     md.appendMarkdown(`Last activity: ${when === 'now' ? 'now' : `${when} ago`} (${new Date(v.lastActivity).toLocaleString()})\n\n`);
     md.appendMarkdown(`\`${v.id}\``);

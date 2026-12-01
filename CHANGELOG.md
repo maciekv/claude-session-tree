@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0
+
+- **Go to next session waiting for you**: ⌥⌘J (Ctrl+Alt+J), a click on the status bar counter or the bell in the view title. Questions and permission requests first, then finished sessions, longest waiting first; pressing again moves on.
+- Status bar tooltip lists the sessions that need you.
+- Session tooltip shows where it stopped: your last prompt, the beginning of Claude's reply (only when it answers that prompt) and the git branch. Setting `sessionTree.showConversationInTooltip` turns the conversation part off.
+- Tested on VS Code 1.90.0 (the oldest supported) and the latest stable in CI.
+
 ## 0.1.8
 
 - Title blinking is off by default (`sessionTree.animateWorkingTitle`); the blinking icon stays.

@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import * as model from './core/model';
 import { findProjectDir, stateDir } from './core/paths';
 import { effectiveStatus, HookEvent, isActivityEvent, parseHookPayload, Status } from './core/status';
-import { listTranscripts, TranscriptCache } from './core/transcripts';
+import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
 
 const STATE_KEY = 'sessionTree.state.v1';
 /** State files of sessions idle for this long are deleted (they are recreated on the next event). */
@@ -22,6 +22,8 @@ export interface SessionView {
   event?: HookEvent;
   folderId?: string;
   label?: model.LabelDef;
+  /** Last prompt, start of the last reply, git branch — for the tooltip. */
+  resume?: Resume;
 }
 
 export class SessionStore implements vscode.Disposable {
@@ -146,7 +148,7 @@ export class SessionStore implements vscode.Disposable {
     const dirSet = new Set(this.projectDirs);
 
     /** activityAt = last conversation message (or file time when the transcript has none). */
-    const build = (id: string, title: string, activityAt: number, interrupted: boolean): SessionView => {
+    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume): SessionView => {
       const event = this.events.get(id);
       const status = effectiveStatus(event, {
         now,
@@ -163,13 +165,17 @@ export class SessionStore implements vscode.Disposable {
         event,
         folderId: this.state.placement[id],
         label: labelId ? this.state.labelDefs.find((l) => l.id === labelId) : undefined,
+        resume,
       };
     };
 
     for (const dir of this.projectDirs) {
       for (const file of listTranscripts(dir)) {
         const info = this.transcripts.read(file);
-        if (info) next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted));
+        if (info) {
+          const resume = { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch };
+          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume));
+        }
       }
     }
     // Sessions that already sent events but have no transcript yet (opened, nothing asked).

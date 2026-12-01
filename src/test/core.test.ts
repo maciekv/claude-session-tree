@@ -10,7 +10,7 @@ import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
 import { effectiveStatus, isActivityEvent, parseHookPayload, statusFromEvent } from '../core/status';
 import { compactAgo } from '../core/time';
-import { chunkLines, extractTitle, isInterrupted, lastMessageTime, TranscriptCache } from '../core/transcripts';
+import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, plainPreview, TranscriptCache } from '../core/transcripts';
 
 const SID = '11111111-2222-4333-8444-555555555555';
 
@@ -393,4 +393,40 @@ test('next session: repeated presses cycle, a handled session drops out', () => 
   assert.equal(nextInCycle(['a', 'b', 'c'], 'c'), 'a', 'wraps around');
   assert.equal(nextInCycle(['b', 'c'], 'a'), 'b', 'last one was handled → most urgent again');
   assert.equal(nextInCycle(['a'], 'a'), 'a', 'only one: stays on it');
+});
+
+test('resume: last prompt from Claude Code\'s last-prompt line, reply, git branch', () => {
+  const L = (o: object) => JSON.stringify(o);
+  const tail = [
+    L({ type: 'user', origin: { kind: 'human' }, gitBranch: 'main', message: { role: 'user', content: [{ type: 'text', text: '<ide_selection>x</ide_selection>' }, { type: 'text', text: 'Fix the **login** bug' }] } }),
+    L({ type: 'assistant', gitBranch: 'main', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hmm' }] } }),
+    L({ type: 'assistant', gitBranch: 'main', message: { role: 'assistant', content: [{ type: 'text', text: '## Done\n\n- fixed `login()` in [auth.ts](src/auth.ts)\n```ts\ncode\n```' }] } }),
+    L({ type: 'last-prompt', lastPrompt: 'Fix the login bug', sessionId: 'x' }),
+    L({ type: 'user', gitBranch: 'feat/x', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'output' }] } }),
+  ];
+  const r = extractResume(tail);
+  assert.equal(r.lastPrompt, 'Fix the login bug');
+  assert.equal(r.lastReply, 'Done fixed login() in auth.ts ⟨code⟩');
+  assert.equal(r.gitBranch, 'feat/x', 'branch of the newest line');
+});
+
+test('resume: no reply shown while Claude has not answered the newest prompt', () => {
+  const L = (o: object) => JSON.stringify(o);
+  const tail = [
+    L({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'Answer to the old question' }] } }),
+    L({ type: 'user', isMeta: true, message: { role: 'user', content: 'meta text' } }),
+    L({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user]' }] } }),
+    L({ type: 'user', message: { role: 'user', content: 'New question' } }),
+    L({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }),
+  ];
+  const r = extractResume(tail);
+  assert.equal(r.lastPrompt, 'New question', 'falls back to the message when there is no last-prompt line');
+  assert.equal(r.lastReply, undefined);
+  assert.deepEqual(extractResume([]), {});
+});
+
+test('plain preview: one line, no markdown, cut with …', () => {
+  assert.equal(plainPreview('**Bold** and __x__ ~~y~~\n\n1. one\n2. two'), 'Bold and x y one two');
+  assert.equal(plainPreview('a '.repeat(200), 20), 'a a a a a a a a a a…');
+  assert.equal(plainPreview('```js\nnever closed'), '⟨code⟩');
 });
