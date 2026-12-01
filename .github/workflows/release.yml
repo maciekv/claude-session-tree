@@ -1,0 +1,89 @@
+name: Release
+
+# Push a version tag (git tag -a v1.2.3 -m v1.2.3 && git push origin v1.2.3) → tests, .vsix,
+# build provenance and a GitHub Release with the CHANGELOG section as notes.
+# "Run workflow" (workflow_dispatch) releases an existing tag, e.g. one created before this file.
+on:
+  push:
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, e.g. v0.2.0
+        required: true
+
+permissions:
+  contents: write # create the release
+  id-token: write # sign the build provenance
+  attestations: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Tag matches package.json
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::Not a version tag: $TAG"; exit 1; }
+          version=$(node -p 'require("./package.json").version')
+          [ "v$version" = "$TAG" ] || { echo "::error::Tag $TAG does not match package.json version $version"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Install zsh (the hook test runs in sh, bash and zsh)
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh
+      - name: Unit tests
+        run: npm test
+      - name: Integration test
+        run: xvfb-run -a npm run test:integration
+
+      - name: Package
+        run: |
+          npm run package
+          vsix="session-tree-for-claude-code-$VERSION.vsix"
+          [ -f "$vsix" ] || { echo "::error::$vsix was not built"; exit 1; }
+          echo "VSIX=$vsix" >> "$GITHUB_ENV"
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="$VERSION" '/^## / { if (found) exit; if ($2 == v) { found = 1; next } } found' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "::error::CHANGELOG.md has no section \"## $VERSION\""; exit 1; }
+          cat >> notes.md <<EOF
+
+          ---
+
+          **Install:** download \`$VSIX\` below, then in VS Code *Extensions → … → Install from VSIX…* (or \`code --install-extension $VSIX\`).
+
+          Built by GitHub Actions from this tag. Check it with \`gh attestation verify $VSIX --repo $GITHUB_REPOSITORY\`.
+          EOF
+
+      - name: Build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: ${{ env.VSIX }}
+
+      - name: GitHub Release
+        run: |
+          prerelease=()
+          [[ "$TAG" == *-* ]] && prerelease=(--prerelease)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$VSIX" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$VSIX" --verify-tag --title "$TAG" --notes-file notes.md "${prerelease[@]}" --repo "$GITHUB_REPOSITORY"
+          fi

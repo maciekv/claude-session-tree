@@ -16,6 +16,16 @@ Keep many Claude Code sessions under control in VS Code:
 
 > Unofficial. Not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
 
+## Install
+
+Until it is on the Marketplace: download the `.vsix` from the [latest release](https://github.com/maciekv/claude-session-tree/releases/latest), then in VS Code **Extensions → … → Install from VSIX…** (or `code --install-extension session-tree-for-claude-code-<version>.vsix`).
+
+Every release is built by GitHub Actions from its tag, with signed build provenance:
+
+```sh
+gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv/claude-session-tree
+```
+
 ## How it works
 
 - Sessions are read from Claude Code's own transcripts (`~/.claude/projects/…`), only for the folder opened in the current window. Read: the title, the time of the last message, the git branch, your last prompt and the first ~280 characters of Claude's last reply (for the tooltip — turn off with `sessionTree.showConversationInTooltip`). Only the beginning and the end of each file are read.
@@ -72,3 +82,11 @@ code --install-extension session-tree-for-claude-code-<version>.vsix
 ```
 
 CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.
+
+Releasing: bump `version` in `package.json`, add a `## <version>` section to `CHANGELOG.md`, commit, then
+
+```sh
+git tag -a v<version> -m v<version> && git push origin v<version>
+```
+
+The Release workflow checks that the tag matches `package.json`, runs the tests, builds the `.vsix`, signs its build provenance and publishes a GitHub Release with the CHANGELOG section as notes. A tag with a suffix (`v1.2.0-beta.1`) becomes a pre-release.
