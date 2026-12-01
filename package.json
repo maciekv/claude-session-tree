@@ -1,0 +1,283 @@
+{
+  "name": "session-tree-for-claude-code",
+  "displayName": "Session Tree for Claude Code",
+  "description": "Organize Claude Code sessions in folders, tag them with labels and see live status: working, waiting for you, done. Unofficial.",
+  "version": "0.1.8",
+  "publisher": "local-dev",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "claude",
+    "claude code",
+    "sessions",
+    "ai",
+    "agents"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "sessionTree",
+          "title": "Claude Sessions",
+          "icon": "media/tree.svg"
+        }
+      ]
+    },
+    "views": {
+      "sessionTree": [
+        {
+          "id": "sessionTree.view",
+          "name": "Sessions"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "sessionTree.view",
+        "contents": "No Claude Code sessions for this folder yet.\n[New Claude Session](command:sessionTree.newSession)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "sessionTree.newSession",
+        "title": "New Claude Session",
+        "category": "Session Tree",
+        "icon": "$(add)"
+      },
+      {
+        "command": "sessionTree.newFolder",
+        "title": "New Folder…",
+        "category": "Session Tree",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "sessionTree.renameFolder",
+        "title": "Rename Folder…",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.deleteFolder",
+        "title": "Delete Folder",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.open",
+        "title": "Open Session",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.setLabel",
+        "title": "Set Label…",
+        "category": "Session Tree",
+        "icon": "$(tag)"
+      },
+      {
+        "command": "sessionTree.moveTo",
+        "title": "Move to Folder…",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.copyId",
+        "title": "Copy Session ID",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.refresh",
+        "title": "Refresh",
+        "category": "Session Tree",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "sessionTree.installHooks",
+        "title": "Install Claude Code Hooks (live status)",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.uninstallHooks",
+        "title": "Remove Claude Code Hooks",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.openSettings",
+        "title": "Settings",
+        "category": "Session Tree",
+        "icon": "$(gear)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "sessionTree.newSession",
+          "when": "view == sessionTree.view",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sessionTree.newFolder",
+          "when": "view == sessionTree.view",
+          "group": "navigation@2"
+        },
+        {
+          "command": "sessionTree.refresh",
+          "when": "view == sessionTree.view",
+          "group": "navigation@3"
+        },
+        {
+          "command": "sessionTree.installHooks",
+          "when": "view == sessionTree.view",
+          "group": "9_hooks@1"
+        },
+        {
+          "command": "sessionTree.uninstallHooks",
+          "when": "view == sessionTree.view",
+          "group": "9_hooks@2"
+        },
+        {
+          "command": "sessionTree.openSettings",
+          "when": "view == sessionTree.view",
+          "group": "8_settings@1"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "sessionTree.newSession",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "inline@1"
+        },
+        {
+          "command": "sessionTree.newSession",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "1_new@1"
+        },
+        {
+          "command": "sessionTree.newFolder",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "1_new@2"
+        },
+        {
+          "command": "sessionTree.renameFolder",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "sessionTree.moveTo",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "sessionTree.deleteFolder",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "3_delete@1"
+        },
+        {
+          "command": "sessionTree.setLabel",
+          "when": "view == sessionTree.view && viewItem == session",
+          "group": "inline@1"
+        },
+        {
+          "command": "sessionTree.open",
+          "when": "view == sessionTree.view && viewItem == session",
+          "group": "1_open@1"
+        },
+        {
+          "command": "sessionTree.setLabel",
+          "when": "view == sessionTree.view && viewItem == session",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "sessionTree.moveTo",
+          "when": "view == sessionTree.view && viewItem == session",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "sessionTree.copyId",
+          "when": "view == sessionTree.view && viewItem == session",
+          "group": "3_copy@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "sessionTree.open",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.renameFolder",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.deleteFolder",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.setLabel",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.moveTo",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.copyId",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Session Tree for Claude Code",
+      "properties": {
+        "sessionTree.recentDays": {
+          "type": "number",
+          "default": 7,
+          "minimum": 0,
+          "description": "Sessions without a folder that were inactive for longer than this many days are moved under \"Older\"."
+        },
+        "sessionTree.staleMinutes": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "description": "A working session with no signal from Claude Code for this many minutes is shown as \"no signal\"."
+        },
+        "sessionTree.idleIcon": {
+          "type": "string",
+          "enum": ["conversation", "dot", "none"],
+          "enumDescriptions": [
+            "Conversation icon: bright when the session is open in a tab, dimmed when it is only history.",
+            "A plain circle.",
+            "No icon for idle sessions (only working / waiting / done get one)."
+          ],
+          "default": "conversation",
+          "description": "Icon of sessions that are not working, waiting or finished-unseen."
+        },
+        "sessionTree.animateWorkingTitle": {
+          "type": "boolean",
+          "default": false,
+          "description": "Blink the title of a working session in changing colours (off automatically when \"workbench.reduceMotion\" is on)."
+        },
+        "sessionTree.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show counters (working / waiting / done) in the status bar."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -watch -p .",
+    "test": "npm run compile && node --test out/test/",
+    "package": "vsce package --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "1.90.0",
+    "typescript": "^5.6.0"
+  }
+}

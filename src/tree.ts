@@ -1,0 +1,432 @@
+import * as vscode from 'vscode';
+import * as model from './core/model';
+import { Status } from './core/status';
+import { ago, compactAgo } from './core/time';
+import { SessionStore, SessionView, SORT_WINDOW_MS } from './store';
+
+export type Node = { kind: 'folder'; id: string } | { kind: 'session'; id: string } | { kind: 'older' } | { kind: 'setup' };
+
+const MIME = 'application/vnd.code.tree.sessiontree.view';
+export const SESSION_SCHEME = 'claude-session';
+const FOLDER_SCHEME = 'claude-session-folder';
+
+const STATUS: Record<Status, { icon: string; color?: string; text: string }> = {
+  running: { icon: 'comment-discussion', color: 'charts.blue', text: 'Working' },
+  waiting: { icon: 'bell-dot', color: 'charts.orange', text: 'Waiting for you' },
+  done: { icon: 'pass-filled', color: 'charts.green', text: 'Finished — not seen yet' },
+  stale: { icon: 'watch', color: 'charts.yellow', text: 'No signal from Claude Code' },
+  idle: { icon: 'circle-outline', text: 'Idle' },
+};
+
+/** VS Code's "reduce motion" setting: when on, nothing blinks (static icon, plain title). */
+export function reduceMotion(): boolean {
+  return vscode.workspace.getConfiguration('workbench').get<string>('reduceMotion', 'auto') === 'on';
+}
+
+/** Title colours of a working session — the theme versions of the colours in the blinking icon. */
+export const BLINK_COLORS = ['charts.blue', 'charts.orange', 'charts.green', 'charts.purple', 'charts.yellow'];
+
+/** Number of generated variants in media/working (keep in sync with scripts/working-icons.js). */
+const WORKING_VARIANTS = 8;
+
+/** Shared element objects: VS Code finds tree elements by identity, which row-level refreshes rely on. */
+const OLDER: Node = { kind: 'older' };
+const SETUP: Node = { kind: 'setup' };
+
+const isLive = (s: SessionView): boolean => s.status === 'running' || s.status === 'waiting' || s.status === 'done' || s.status === 'stale';
+
+export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscode.TreeDragAndDropController<Node> {
+  readonly dragMimeTypes = [MIME];
+  readonly dropMimeTypes = [MIME];
+
+  private readonly changed = new vscode.EventEmitter<Node | Node[] | undefined | void>();
+  readonly onDidChangeTreeData = this.changed.event;
+
+  private setupRow = false;
+  /** Labels of the Claude Code tabs open in this window (to tell open sessions from history). */
+  private openTabLabels: string[] = [];
+  private sessionNodes = new Map<string, Node>();
+  private folderNodes = new Map<string, Node>();
+  private last?: { layout: string; rows: Map<string, string>; folders: Map<string, string> };
+
+  constructor(
+    private readonly store: SessionStore,
+    private readonly extensionUri?: vscode.Uri,
+  ) {
+    store.onDidChange(() => this.onStoreChange());
+  }
+
+  /** Working: the conversation icon with both bubbles blinking in changing colours (media/working, scripts/working-icons.js). */
+  private workingIcon(sessionId: string): vscode.TreeItem['iconPath'] {
+    if (!this.extensionUri || reduceMotion()) return new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('charts.blue'));
+    let h = 0;
+    for (let i = 0; i < sessionId.length; i++) h = (h * 31 + sessionId.charCodeAt(i)) >>> 0;
+    const n = h % WORKING_VARIANTS; // each session its own rhythm and colours, always the same one
+    return {
+      light: vscode.Uri.joinPath(this.extensionUri, 'media', 'working', `w${n}-light.svg`),
+      dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'working', `w${n}-dark.svg`),
+    };
+  }
+
+  sessionNode(id: string): Node {
+    let n = this.sessionNodes.get(id);
+    if (!n) this.sessionNodes.set(id, (n = { kind: 'session', id }));
+    return n;
+  }
+
+  folderNode(id: string): Node {
+    let n = this.folderNodes.get(id);
+    if (!n) this.folderNodes.set(id, (n = { kind: 'folder', id }));
+    return n;
+  }
+
+  /** Claude tab labels in this window; idle sessions that are open get a brighter icon. */
+  setOpenTabLabels(labels: string[]): void {
+    const next = labels.map((l) => l.replace(/\s+/g, ' ').trim()).sort();
+    if (next.join('\u0001') === this.openTabLabels.join('\u0001')) return;
+    this.openTabLabels = next;
+    this.changed.fire(); // tabs open / close rarely — a full refresh is fine
+  }
+
+  /** Re-render everything (e.g. after the icon setting changed). */
+  refreshAll(): void {
+    this.changed.fire();
+  }
+
+  isOpenInTab(title: string): boolean {
+    return this.openTabLabels.some((l) => l === title || (l.endsWith('…') && l.length > 1 && title.startsWith(l.slice(0, -1))));
+  }
+
+  /** Idle sessions: a conversation icon (bright = open in a tab, dimmed = history), plain dots, or nothing. */
+  private idleIcon(v: SessionView): vscode.ThemeIcon {
+    const style = vscode.workspace.getConfiguration('sessionTree').get<string>('idleIcon', 'conversation');
+    if (style === 'dot') return new vscode.ThemeIcon('circle-outline');
+    if (style === 'none') return new vscode.ThemeIcon('blank');
+    return this.isOpenInTab(v.title)
+      ? new vscode.ThemeIcon('comment-discussion')
+      : new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('disabledForeground'));
+  }
+
+  /** Shows a clickable "Turn on live status" row at the top while the hooks are missing. */
+  setSetupRow(show: boolean): void {
+    if (show === this.setupRow) return;
+    this.setupRow = show;
+    this.onStoreChange();
+  }
+
+  /** Which sessions sit where, in which order — a change here needs a full refresh. */
+  private layoutKey(): string {
+    const s = this.store.state;
+    const parts = [this.setupRow ? 'setup' : '', JSON.stringify(s.folders), JSON.stringify(s.labelDefs)];
+    for (const container of [null, ...Object.keys(s.folders)]) parts.push(this.sessionsIn(container).map((v) => v.id).join(','));
+    parts.push(this.olderSessions().map((v) => v.id).join(','));
+    return parts.join('\u0002');
+  }
+
+  /**
+   * Refreshes as little as possible: a status / title / label change re-renders that one row
+   * (plus the folder whose "2 working" changed); only layout changes refresh the whole tree.
+   */
+  private onStoreChange(): void {
+    const layout = this.layoutKey();
+    const rows = new Map(this.store.all().map((v) => [v.id, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}`]));
+    const folders = new Map(Object.keys(this.store.state.folders).map((id) => [id, this.folderDescription(id)]));
+    const prev = this.last;
+    this.last = { layout, rows, folders };
+    if (!prev || prev.layout !== layout) {
+      this.changed.fire();
+      return;
+    }
+    const nodes: Node[] = [];
+    for (const [id, k] of rows) if (prev.rows.get(id) !== k) nodes.push(this.sessionNode(id));
+    for (const [id, d] of folders) if (prev.folders.get(id) !== d) nodes.push(this.folderNode(id));
+    if (nodes.length) this.changed.fire(nodes);
+  }
+
+  private folderDescription(folderId: string): string {
+    const c = this.folderCounts(folderId);
+    const parts: string[] = [];
+    if (c.waiting) parts.push(`${c.waiting} waiting`);
+    if (c.running) parts.push(`${c.running} working`);
+    if (c.done) parts.push(`${c.done} done`);
+    return parts.join(' · ');
+  }
+
+  private recentCutoff(): number {
+    const days = vscode.workspace.getConfiguration('sessionTree').get<number>('recentDays', 7);
+    return Date.now() - Math.max(0, days) * 24 * 3600 * 1000;
+  }
+
+  private sessionsIn(folderId: string | null): SessionView[] {
+    return this.store
+      .all()
+      .filter((s) => (s.folderId ?? null) === folderId)
+      .sort(
+        (a, b) =>
+          Math.floor(b.lastActivity / SORT_WINDOW_MS) - Math.floor(a.lastActivity / SORT_WINDOW_MS) ||
+          a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' }) ||
+          a.id.localeCompare(b.id),
+      );
+  }
+
+  private olderSessions(): SessionView[] {
+    const cutoff = this.recentCutoff();
+    return this.sessionsIn(null).filter((s) => s.lastActivity < cutoff && !isLive(s));
+  }
+
+  /** Recursive status counts for a folder's description. */
+  private folderCounts(folderId: string): Record<Status, number> {
+    const c: Record<Status, number> = { running: 0, waiting: 0, done: 0, stale: 0, idle: 0 };
+    for (const s of this.store.all()) {
+      if (s.folderId && model.isDescendant(this.store.state, s.folderId, folderId)) c[s.status]++;
+    }
+    return c;
+  }
+
+  getChildren(node?: Node): Node[] {
+    const s = this.store.state;
+    if (!node) {
+      const cutoff = this.recentCutoff();
+      const folders: Node[] = model.childFolders(s, null).map((id) => this.folderNode(id));
+      const loose: Node[] = this.sessionsIn(null)
+        .filter((x) => x.lastActivity >= cutoff || isLive(x))
+        .map((x) => this.sessionNode(x.id));
+      const older: Node[] = this.olderSessions().length ? [OLDER] : [];
+      const setup: Node[] = this.setupRow ? [SETUP] : [];
+      return [...setup, ...folders, ...loose, ...older];
+    }
+    if (node.kind === 'folder') {
+      return [
+        ...model.childFolders(s, node.id).map((id) => this.folderNode(id)),
+        ...this.sessionsIn(node.id).map((x) => this.sessionNode(x.id)),
+      ];
+    }
+    if (node.kind === 'older') return this.olderSessions().map((x) => this.sessionNode(x.id));
+    return [];
+  }
+
+  getParent(node: Node): Node | undefined {
+    const s = this.store.state;
+    if (node.kind === 'folder') {
+      const p = s.folders[node.id]?.parent;
+      return p ? this.folderNode(p) : undefined;
+    }
+    if (node.kind === 'session') {
+      const v = this.store.get(node.id);
+      if (v?.folderId) return this.folderNode(v.folderId);
+      if (v && v.lastActivity < this.recentCutoff() && !isLive(v)) return OLDER;
+    }
+    return undefined;
+  }
+
+  getTreeItem(node: Node): vscode.TreeItem {
+    if (node.kind === 'setup') {
+      const item = new vscode.TreeItem('Turn on live status', vscode.TreeItemCollapsibleState.None);
+      item.id = 'setup';
+      item.description = 'working · waiting · done';
+      item.iconPath = new vscode.ThemeIcon('zap', new vscode.ThemeColor('charts.yellow'));
+      item.tooltip = 'Installs small Claude Code hooks so the tree shows which sessions are working, waiting for you or done. Click to review and install.';
+      item.command = { command: 'sessionTree.installHooks', title: 'Install Claude Code Hooks' };
+      item.contextValue = 'setup';
+      return item;
+    }
+    if (node.kind === 'older') {
+      const n = this.olderSessions().length;
+      const item = new vscode.TreeItem('Older', vscode.TreeItemCollapsibleState.Collapsed);
+      item.id = 'older';
+      item.description = String(n);
+      // A folder icon like real folders: a different icon on a collapsible row makes VS Code
+      // indent top-level sessions differently from sessions inside folders.
+      item.iconPath = vscode.ThemeIcon.Folder;
+      item.resourceUri = vscode.Uri.from({ scheme: FOLDER_SCHEME, path: '/older' });
+      item.tooltip = 'Sessions without a folder, inactive for a while. Drag one into a folder to keep it at hand.';
+      item.contextValue = 'older';
+      return item;
+    }
+    if (node.kind === 'folder') {
+      const f = this.store.state.folders[node.id];
+      const item = new vscode.TreeItem(f?.name ?? '?', vscode.TreeItemCollapsibleState.Expanded);
+      item.id = `f:${node.id}`;
+      item.contextValue = 'folder';
+      item.iconPath = vscode.ThemeIcon.Folder;
+      item.resourceUri = vscode.Uri.from({ scheme: FOLDER_SCHEME, path: `/${node.id}` });
+      item.description = this.folderDescription(node.id);
+      return item;
+    }
+    const v = this.store.get(node.id);
+    const item = new vscode.TreeItem(v?.title ?? node.id, vscode.TreeItemCollapsibleState.None);
+    item.id = `s:${node.id}`;
+    item.contextValue = 'session';
+    if (!v) return item;
+    const st = STATUS[v.status];
+    item.iconPath =
+      v.status === 'idle'
+        ? this.idleIcon(v)
+        : v.status === 'running'
+          ? this.workingIcon(v.id)
+          : new vscode.ThemeIcon(st.icon, st.color ? new vscode.ThemeColor(st.color) : undefined);
+    item.resourceUri = sessionUri(v.id);
+    // The time is a decoration badge (see SessionDecorations) so it stays visible in a narrow view.
+    item.description = v.label?.name ?? '';
+    item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [node] };
+    return item;
+  }
+
+  /** Tooltip is built on hover, so it is always current and never forces a re-render. */
+  resolveTreeItem(item: vscode.TreeItem, node: Node): vscode.TreeItem {
+    if (node.kind !== 'session') return item;
+    const v = this.store.get(node.id);
+    if (!v) return item;
+    const st = STATUS[v.status];
+    const md = new vscode.MarkdownString(undefined, true);
+    md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
+    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}`);
+    if (v.event) md.appendMarkdown(` — last signal ${ago(v.event.at)} ago (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
+    md.appendMarkdown('\n\n');
+    if (v.label) md.appendMarkdown(`$(tag) ${escapeMd(v.label.name)}\n\n`);
+    md.appendMarkdown(this.isOpenInTab(v.title) ? '$(window) Open in a tab\n\n' : '$(history) Not open in a tab\n\n');
+    const when = ago(v.lastActivity);
+    md.appendMarkdown(`Last activity: ${when === 'now' ? 'now' : `${when} ago`} (${new Date(v.lastActivity).toLocaleString()})\n\n`);
+    md.appendMarkdown(`\`${v.id}\``);
+    item.tooltip = md;
+    return item;
+  }
+
+  handleDrag(source: readonly Node[], data: vscode.DataTransfer): void {
+    const nodes = source.filter((n) => n.kind === 'folder' || n.kind === 'session');
+    if (nodes.length) data.set(MIME, new vscode.DataTransferItem(nodes));
+  }
+
+  handleDrop(target: Node | undefined, data: vscode.DataTransfer): void {
+    const item = data.get(MIME);
+    if (!item) return;
+    const nodes = item.value as Node[];
+    let dest: string | null = null;
+    if (target?.kind === 'folder') dest = target.id;
+    else if (target?.kind === 'session') dest = this.store.get(target.id)?.folderId ?? null;
+    let rejected = 0;
+    for (const n of nodes) {
+      if (n.kind === 'folder') {
+        if (!model.moveFolder(this.store.state, n.id, dest)) rejected++;
+      } else if (n.kind === 'session') {
+        model.placeSession(this.store.state, n.id, dest);
+      }
+    }
+    this.store.commit();
+    if (rejected) void vscode.window.showWarningMessage('A folder cannot be moved into itself.');
+  }
+}
+
+/**
+ * Right-edge badge with the time since the last activity (stays visible when the view is narrow)
+ * and, for labelled sessions, the title in the label's colour.
+ */
+export class SessionDecorations implements vscode.FileDecorationProvider, vscode.Disposable {
+  private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
+  readonly onDidChangeFileDecorations = this.changed.event;
+  private shown = new Map<string, string>();
+  /** Working sessions: current title colour and when it changes next (random, per session). */
+  private blink = new Map<string, { color: string; next: number }>();
+  private timer?: NodeJS.Timeout;
+  private readonly configListener: vscode.Disposable;
+
+  constructor(private readonly store: SessionStore) {
+    store.onDidRefresh(() => this.fireChanged());
+    this.configListener = vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('sessionTree.animateWorkingTitle') || e.affectsConfiguration('workbench.reduceMotion')) {
+        this.shown.clear();
+        this.fireChanged();
+      }
+    });
+  }
+
+  dispose(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    this.configListener.dispose();
+    this.changed.dispose();
+  }
+
+  private animateTitles(): boolean {
+    return vscode.workspace.getConfiguration('sessionTree').get<boolean>('animateWorkingTitle', false) && !reduceMotion();
+  }
+
+  /** The timer runs only while some session is working (and blinking is on). */
+  private syncTimer(): void {
+    const needed = this.animateTitles() && this.store.all().some((v) => v.status === 'running');
+    if (needed && !this.timer) this.timer = setInterval(() => this.tick(), 300);
+    if (!needed && this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  /** Each working session gets a new random colour after a random 0.9–2.2 s. */
+  tick(now = Date.now()): void {
+    const changed: vscode.Uri[] = [];
+    const live = new Set<string>();
+    if (this.animateTitles()) {
+      for (const v of this.store.all()) {
+        if (v.status !== 'running') continue;
+        live.add(v.id);
+        const b = this.blink.get(v.id);
+        if (b && b.next > now) continue;
+        let color = BLINK_COLORS[Math.floor(Math.random() * BLINK_COLORS.length)];
+        if (b && color === b.color) color = BLINK_COLORS[(BLINK_COLORS.indexOf(color) + 1) % BLINK_COLORS.length];
+        this.blink.set(v.id, { color, next: now + 900 + Math.random() * 1300 });
+        changed.push(sessionUri(v.id));
+      }
+    }
+    for (const id of [...this.blink.keys()]) {
+      if (!live.has(id)) {
+        this.blink.delete(id); // stopped working → back to the label colour
+        changed.push(sessionUri(id));
+      }
+    }
+    if (changed.length) this.changed.fire(changed);
+    if (!live.size) this.syncTimer();
+  }
+
+  private key(v: SessionView): string {
+    return `${compactAgo(v.lastActivity)}|${v.label?.name ?? ''}|${v.label?.color ?? ''}|${v.status === 'running' ? 'run' : ''}`;
+  }
+
+  /** Only rows whose badge or colour really changed are re-decorated — re-decorating everything made labelled rows blink. */
+  private fireChanged(): void {
+    const changed: vscode.Uri[] = [];
+    const seen = new Set<string>();
+    for (const v of this.store.all()) {
+      seen.add(v.id);
+      const k = this.key(v);
+      if (this.shown.get(v.id) !== k) {
+        this.shown.set(v.id, k);
+        changed.push(sessionUri(v.id));
+      }
+    }
+    for (const id of [...this.shown.keys()]) {
+      if (!seen.has(id)) {
+        this.shown.delete(id);
+        changed.push(sessionUri(id));
+      }
+    }
+    if (changed.length) this.changed.fire(changed);
+    this.syncTimer();
+    if (this.timer) this.tick(); // a session just started working: first colour right away
+  }
+
+  provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    if (uri.scheme !== SESSION_SCHEME) return undefined;
+    const v = this.store.get(uri.path.slice(1));
+    if (!v) return undefined;
+    this.shown.set(v.id, this.key(v));
+    const blink = v.status === 'running' && this.animateTitles() ? this.blink.get(v.id) : undefined;
+    const color = blink ? blink.color : v.label?.color;
+    return new vscode.FileDecoration(compactAgo(v.lastActivity), v.label?.name, color ? new vscode.ThemeColor(color) : undefined);
+  }
+}
+
+export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
+
+function escapeMd(s: string): string {
+  return s.replace(/[\\`*_{}\[\]()#+\-.!|<>$]/g, (c) => `\\${c}`);
+}

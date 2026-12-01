@@ -1,0 +1,41 @@
+# Changelog
+
+## 0.1.8
+
+- Title blinking is off by default (`sessionTree.animateWorkingTitle`); the blinking icon stays.
+- "Settings" in the view's … menu opens this extension's settings.
+
+## 0.1.7
+
+- The title of a working session blinks in changing colours at random moments (setting `sessionTree.animateWorkingTitle`); nothing blinks when `workbench.reduceMotion` is on.
+
+## 0.1.6
+
+- Working sessions: the conversation icon with both bubbles blinking alternately in changing colours, each session with its own rhythm (8 variants) — instead of a loading spinner.
+
+## 0.1.5
+
+- Idle sessions show a conversation icon: bright when the session is open in a tab, dimmed when it is only history (setting `sessionTree.idleIcon`: conversation / dot / none).
+
+## 0.1.4
+
+- A window reload no longer resets session status: SessionStart (sent when Claude Code restores its tabs) keeps the status a session already has.
+- Hooks installed by an older version are updated automatically (only this extension's entries; backup next to settings.json).
+
+## 0.1.3
+
+- Last activity comes from the last conversation message, not the file time: after a window reload Claude Code appends metadata to restored sessions, which made every session look active "1m" ago. Session start / end events no longer count as activity.
+
+## 0.1.2
+
+- Refreshes only what changed: a status change re-renders one row (and its folder's counts), a time badge updates only its own row; the whole tree refreshes only when the layout changes.
+
+## 0.1.1
+
+- Time since last activity is a right-edge badge (1m, ½h, 5h, 4d…), visible in a narrow view.
+- "Turn on live status" row instead of a hint to the menu.
+- No more blinking: the tree and colours refresh only when something visible changes; stable order of active sessions.
+
+## 0.1.0
+
+- Folders (nested, drag & drop), labels, live status from Claude Code hooks, status bar counters.
