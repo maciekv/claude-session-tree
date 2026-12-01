@@ -1,5 +1,8 @@
 {
-  "sidebar": { "dark": ["#181818", "#252526"], "light": ["#f8f8f8", "#f3f3f3"] },
+  "sidebar": {
+    "dark": ["#181818", "#252526"],
+    "light": ["#f8f8f8", "#f3f3f3"]
+  },
   "status": {
     "dark": { "fg": "#cccccc", "orange": "#e8912d", "green": "#6fd0a8", "yellow": "#cca700" },
     "light": { "fg": "#3b3b3b", "orange": "#c26100", "green": "#13744f", "yellow": "#8a6a00" }
@@ -7,5 +10,9 @@
   "working": {
     "dark": ["#4d8dff", "#3fc8e0", "#b180d7", "#e06bce"],
     "light": ["#0057d9", "#00758f", "#7a3fb0", "#b0249b"]
+  },
+  "folder": {
+    "dark": { "red": "#f87171", "orange": "#fb923c", "yellow": "#facc15", "green": "#4ade80", "blue": "#60a5fa", "purple": "#c084fc", "pink": "#f472b6", "gray": "#a1a1aa" },
+    "light": { "red": "#c42b2b", "orange": "#b84a0a", "yellow": "#8a6400", "green": "#16733a", "blue": "#1f5fd6", "purple": "#8a3fd1", "pink": "#c0266d", "gray": "#5f6068" }
   }
 }

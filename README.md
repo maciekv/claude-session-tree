@@ -2,7 +2,9 @@
 
 Keep many Claude Code sessions under control in VS Code:
 
-- **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete.
+- **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete. **+** and the folder button on a folder add a session or a sub-folder inside it.
+- **Folder colours** — eight colours (right-click → *Folder Colour…*): the folder icon is filled with it and the name is shown in it. (VS Code does not let extensions colour the row background.)
+- **A collapsed folder shows what is going on inside** — instead of the folder icon, the most urgent state of its sessions: waiting for you, then finished, then working (blinking), then no signal. The folder remembers whether it is collapsed.
 - **Live status** — the same conversation icon in every state:
   - both bubbles blink — working
   - orange bubble with "?" — waiting for you (permission, question, plan approval)
@@ -33,7 +35,7 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - a backup of `settings.json` is saved next to it,
   - your existing hooks are kept,
   - each hook is one shell command that writes the latest event of a session to `~/.claude/session-tree/state/<session id>.json` (first 8 KB, overwritten every time), prints nothing and always exits 0.
-- Folders, labels and "seen" state are stored in VS Code's workspace storage.
+- Folders (with their colour and collapsed state), labels and "seen" state are stored in VS Code's workspace storage.
 - Nothing leaves your computer. No telemetry.
 
 Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
@@ -96,7 +98,7 @@ code --install-extension session-tree-for-claude-code-<version>.vsix
 
 CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.
 
-Icon colours are checked by `npm test`: at least 3:1 contrast with the sidebar (Dark / Light Modern and Dark+ / Light+), the working animation uses only cool hues (green, orange and yellow mean finished, waiting and no signal), and finished vs waiting stay apart under simulated deuteranopia and protanopia — their glyphs (✓, ?) differ as well.
+Icon colours are checked by `npm test` (folder colours too — at least 4.5:1, as they colour the folder name): at least 3:1 contrast with the sidebar (Dark / Light Modern and Dark+ / Light+), the working animation uses only cool hues (green, orange and yellow mean finished, waiting and no signal), and finished vs waiting stay apart under simulated deuteranopia and protanopia — their glyphs (✓, ?) differ as well.
 
 None of what this extension uses from Claude Code is a public API (command ids, the tab type, transcript lines, hook payloads). `npm run compat` checks the installed Claude Code for all of it; the *Claude Code compatibility* workflow does the same every Monday against the latest version from the Marketplace, so a breaking change shows up as a failed run before users notice.
 

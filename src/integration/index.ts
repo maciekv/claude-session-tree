@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as model from '../core/model';
 import type { Api } from '../extension';
-import { BLINK_COLORS, sessionUri, type Node, type SessionTreeProvider } from '../tree';
+import { BLINK_COLORS, folderUri, sessionUri, type Node, type SessionTreeProvider } from '../tree';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -31,6 +31,11 @@ function walk(p: SessionTreeProvider, node?: Node, out: { node: Node; item: vsco
 }
 
 const iconId = (item: vscode.TreeItem) => (item.iconPath instanceof vscode.ThemeIcon ? item.iconPath.id : undefined);
+/** File name of an SVG icon (dark variant), e.g. "waiting-dark.svg". */
+const iconFile = (item: vscode.TreeItem) => {
+  const p = item.iconPath as { dark?: vscode.Uri } | undefined;
+  return p && p.dark instanceof vscode.Uri ? path.basename(p.dark.path) : undefined;
+};
 
 export async function run(): Promise<void> {
   const log: string[] = [];
@@ -65,7 +70,7 @@ export async function run(): Promise<void> {
     assert.equal(rootKinds[0], 'setup', '"Turn on live status" row first while hooks are missing');
     assert.equal(provider.getTreeItem({ kind: 'setup' }).command?.command, 'sessionTree.installHooks');
     assert.ok(rootKinds.includes('older'), 'Older node');
-    assert.equal(iconId(provider.getTreeItem({ kind: 'older' })), 'folder', 'Older looks like a folder (same indentation)');
+    assert.equal(iconFile(provider.getTreeItem({ kind: 'older' })), 'closed-dark.svg', 'Older looks like a folder (same indentation)');
     for (const t of tree) {
       if (t.node.kind !== 'folder' && t.node.kind !== 'older' && t.item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
         throw new Error('only folders may be collapsible');
@@ -247,6 +252,28 @@ export async function run(): Promise<void> {
     assert.ok(tree.length >= 9);
     step('refresh + view focus');
 
+    // folders: own icons; a collapsed folder shows the most urgent thing inside; colour on icon + name
+    const workRow = () => provider.getTreeItem(provider.folderNode(work));
+    assert.equal(iconFile(workRow()), 'opened-dark.svg');
+    assert.equal(workRow().collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+    await vscode.commands.executeCommand('workbench.actions.treeView.sessionTree.view.collapseAll');
+    await until(() => store.state.collapsed[work] === true, 'collapse event for the folder');
+    assert.equal(iconFile(workRow()), 'waiting-dark.svg', 'collapsed folder with a session waiting for you');
+    assert.equal(workRow().collapsibleState, vscode.TreeItemCollapsibleState.Collapsed, 'collapsed state remembered');
+    assert.match(String((provider.resolveTreeItem(workRow(), provider.folderNode(work)).tooltip as vscode.MarkdownString).value), /Waiting for you: 1/);
+    assert.ok(api.view.visible, 'view visible');
+    await api.view.reveal(provider.sessionNode(b.id), { select: true, focus: false }); // like "go to next": expands Work and Sub
+    await until(() => store.state.collapsed[work] === false, 'expand event for the folder');
+    assert.equal(iconFile(workRow()), 'opened-dark.svg', 'expanded again: a plain open folder');
+    model.setFolderColor(store.state, work, 'purple');
+    store.commit();
+    assert.equal(iconFile(workRow()), 'purple-opened-dark.svg');
+    assert.equal((decorations.provideFileDecoration(folderUri(work))?.color as { id?: string } | undefined)?.id, 'sessionTree.folder.purple', 'name in the colour');
+    model.setFolderColor(store.state, work, null);
+    store.commit();
+    assert.equal(decorations.provideFileDecoration(folderUri(work)), undefined);
+    step('folder icons, collapsed folder status, folder colour');
+
     // Check Setup: a report in a read-only tab, without conversation content
     const report = (await vscode.commands.executeCommand('sessionTree.checkSetup')) as { text: string; problems: number; warnings: number };
     const r = report.text;
@@ -266,6 +293,7 @@ export async function run(): Promise<void> {
     // persisted state survives a reload of the model
     const persisted = model.normalize(JSON.parse(JSON.stringify(store.state)));
     assert.equal(persisted.placement[b.id], sub);
+    assert.equal(persisted.collapsed[work], false);
     step('state round-trip');
 
     fs.writeFileSync(resultFile, JSON.stringify({ ok: true, log }, null, 2));

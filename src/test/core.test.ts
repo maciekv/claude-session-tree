@@ -481,3 +481,26 @@ test('check setup: report lines, fixes and summary; newest hook event', () => {
   assert.equal(latestEvent(dir)?.event, 'PreToolUse');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('folders: colour and collapsed state are kept, checked and cleaned up', () => {
+  const s = model.emptyState();
+  const a = model.addFolder(s, 'A', null);
+  const b = model.addFolder(s, 'B', a);
+  assert.equal(model.isCollapsed(s, a), false, 'folders start open');
+  assert.equal(model.isCollapsed(s, model.OLDER_KEY), true, '"Older" starts closed');
+  model.setFolderColor(s, a, 'purple');
+  s.collapsed[a] = true;
+  s.collapsed[b] = true;
+  const back = model.normalize(JSON.parse(JSON.stringify(s)));
+  assert.equal(back.folders[a].color, 'purple');
+  assert.equal(model.isCollapsed(back, a), true);
+  model.setFolderColor(s, a, null);
+  assert.equal('color' in s.folders[a], false);
+  model.setFolderColor(s, a, 'magenta' as any);
+  assert.equal('color' in s.folders[a], false, 'unknown colour = no colour');
+  model.deleteFolder(s, b);
+  assert.equal(b in s.collapsed, false);
+  const junk = model.normalize({ folders: { f1: { name: 'X', parent: null, color: 'chartreuse' } }, collapsed: { f1: 'yes', gone: true, older: false } });
+  assert.equal('color' in junk.folders.f1, false);
+  assert.deepEqual(junk.collapsed, { older: false });
+});

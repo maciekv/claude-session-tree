@@ -19,6 +19,7 @@ export interface Api {
   store: SessionStore;
   provider: SessionTreeProvider;
   decorations: SessionDecorations;
+  view: vscode.TreeView<Node>;
   /** For tests only. */
   setOpener(fn: (id: string) => Promise<void>): void;
 }
@@ -38,7 +39,16 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   status.name = 'Session Tree for Claude Code';
 
   const decorations = new SessionDecorations(store);
-  ctx.subscriptions.push(store, view, status, decorations, vscode.window.registerFileDecorationProvider(decorations));
+  ctx.subscriptions.push(
+    store,
+    view,
+    status,
+    decorations,
+    vscode.window.registerFileDecorationProvider(decorations),
+    // remembered per folder: a collapsed folder shows what is going on inside
+    view.onDidCollapseElement((e) => provider.setCollapsed(e.element, true)),
+    view.onDidExpandElement((e) => provider.setCollapsed(e.element, false)),
+  );
 
   let hooksOn = checkHooks();
 
@@ -188,6 +198,33 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const name = await vscode.window.showInputBox({ prompt: 'Rename folder', value: f.name, validateInput: (v) => (v.trim() ? undefined : 'Enter a name') });
     if (!name) return;
     model.renameFolder(store.state, n.id, name);
+    store.commit();
+  });
+
+  reg('sessionTree.setFolderColor', async (node?: Node, nodes?: Node[]) => {
+    const folders = selection(node, nodes).flatMap((n) => (n.kind === 'folder' && store.state.folders[n.id] ? [n.id] : []));
+    if (!folders.length) return;
+    const current = folders.length === 1 ? store.state.folders[folders[0]].color : undefined;
+    type Item = vscode.QuickPickItem & { color: model.FolderColor | null };
+    const icon = (c: string) => ({
+      light: vscode.Uri.joinPath(ctx.extensionUri, 'media', 'folder', `${c}-closed-light.svg`),
+      dark: vscode.Uri.joinPath(ctx.extensionUri, 'media', 'folder', `${c}-closed-dark.svg`),
+    });
+    const items: Item[] = [
+      ...model.FOLDER_COLORS.map((c): Item => ({
+        label: model.FOLDER_COLOR_NAMES[c],
+        description: c === current ? 'current' : undefined,
+        iconPath: icon(c),
+        color: c,
+      })),
+      { label: '', kind: vscode.QuickPickItemKind.Separator, color: null },
+      { label: 'No colour', description: current ? undefined : 'current', iconPath: new vscode.ThemeIcon('folder'), color: null },
+    ];
+    const pick = await vscode.window.showQuickPick(items, {
+      placeHolder: folders.length > 1 ? `Colour for ${folders.length} folders` : `Colour for “${store.state.folders[folders[0]].name}”`,
+    });
+    if (!pick) return;
+    for (const id of folders) model.setFolderColor(store.state, id, pick.color);
     store.commit();
   });
 
@@ -384,6 +421,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     store,
     provider,
     decorations,
+    view,
     setOpener: (fn) => {
       openSession = fn;
     },

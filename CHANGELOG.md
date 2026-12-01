@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- **+ on a folder adds a sub-folder too**: next to "New Claude Session" there is "New Folder…", which creates the folder inside it.
+- **Folder colours**: right-click a folder → *Folder Colour…* — red, orange, yellow, green, blue, purple, pink or grey (several folders at once too). The folder icon is filled with the colour and the name is shown in it; readable on light and dark themes. VS Code does not let extensions colour the row background, so this is the closest it gets.
+- **A collapsed folder shows what is going on inside**: its icon becomes the icon of the most urgent session in it (sub-folders included) — waiting for you, finished, working (blinking) or no signal — so you know when to open it. The tooltip lists the counts.
+- Folders remember whether they are collapsed (VS Code itself forgets it on reload).
+- Folders have their own icons, drawn like the session icons; sessions line up with folders at every level.
+- The folder summary also counts sessions with no signal.
+
 ## 0.3.3
 
 - Status colours readable on light themes too: waiting and no signal were below 3:1 contrast; every icon colour is now at least 3.7:1 on Dark / Light Modern and Dark+ / Light+.

@@ -8,7 +8,11 @@ export type Node = { kind: 'folder'; id: string } | { kind: 'session'; id: strin
 
 const MIME = 'application/vnd.code.tree.sessiontree.view';
 export const SESSION_SCHEME = 'claude-session';
-const FOLDER_SCHEME = 'claude-session-folder';
+export const FOLDER_SCHEME = 'claude-session-folder';
+
+/** What a collapsed folder shows instead of its icon — the most urgent thing inside first. */
+const INSIDE_ORDER = ['waiting', 'done', 'running', 'stale'] as const;
+type Inside = (typeof INSIDE_ORDER)[number];
 
 const STATUS: Record<Status, { icon: string; color?: string; text: string }> = {
   running: { icon: 'comment-discussion', color: 'charts.blue', text: 'Working' },
@@ -70,6 +74,18 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       light: vscode.Uri.joinPath(this.extensionUri, 'media', 'status', `${status}-light.svg`),
       dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'status', `${status}-dark.svg`),
     };
+  }
+
+  /**
+   * Folders: own SVGs (media/folder, scripts/icons.js) — closed / opened, plain or filled with the
+   * folder's colour. Every folder row needs an icon of the same kind: VS Code indents sessions
+   * differently when only some folders have one.
+   */
+  private folderIcon(open: boolean, color?: model.FolderColor): vscode.TreeItem['iconPath'] {
+    const kind = open ? 'opened' : 'closed';
+    if (!this.extensionUri) return new vscode.ThemeIcon(open ? 'folder-opened' : 'folder', color ? new vscode.ThemeColor(folderColorId(color)) : undefined);
+    const file = (theme: string) => vscode.Uri.joinPath(this.extensionUri!, 'media', 'folder', `${color ? `${color}-` : ''}${kind}-${theme}.svg`);
+    return { light: file('light'), dark: file('dark') };
   }
 
   /** Working: the conversation icon with both bubbles blinking in changing colours (media/working, scripts/icons.js). */
@@ -151,7 +167,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   private onStoreChange(): void {
     const layout = this.layoutKey();
     const rows = new Map(this.store.all().map((v) => [v.id, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}`]));
-    const folders = new Map(Object.keys(this.store.state.folders).map((id) => [id, this.folderDescription(id)]));
+    const folders = new Map(Object.keys(this.store.state.folders).map((id) => [id, `${this.folderDescription(id)}\u0001${this.folderInside(id) ?? ''}`]));
     const prev = this.last;
     this.last = { layout, rows, folders };
     if (!prev || prev.layout !== layout) {
@@ -170,7 +186,26 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (c.waiting) parts.push(`${c.waiting} waiting`);
     if (c.running) parts.push(`${c.running} working`);
     if (c.done) parts.push(`${c.done} done`);
+    if (c.stale) parts.push(`${c.stale} no signal`);
     return parts.join(' · ');
+  }
+
+  /** The most urgent state among the sessions inside (sub-folders included) — shown by a collapsed folder. */
+  folderInside(folderId: string): Inside | undefined {
+    const c = this.folderCounts(folderId);
+    return INSIDE_ORDER.find((st) => c[st] > 0);
+  }
+
+  /** Collapsing / expanding a folder in the view: remembered (VS Code forgets it on reload) and the icon follows. */
+  setCollapsed(node: Node, collapsed: boolean): void {
+    if (node.kind !== 'folder' && node.kind !== 'older') return;
+    const key = node.kind === 'folder' ? node.id : model.OLDER_KEY;
+    if (node.kind === 'folder' && !this.store.state.folders[key]) return;
+    if (model.isCollapsed(this.store.state, key) !== collapsed) {
+      this.store.state.collapsed[key] = collapsed;
+      this.store.persist();
+    }
+    this.changed.fire([node]);
   }
 
   private recentCutoff(): number {
@@ -256,9 +291,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       const item = new vscode.TreeItem('Older', vscode.TreeItemCollapsibleState.Collapsed);
       item.id = 'older';
       item.description = String(n);
-      // A folder icon like real folders: a different icon on a collapsible row makes VS Code
-      // indent top-level sessions differently from sessions inside folders.
-      item.iconPath = vscode.ThemeIcon.Folder;
+      item.collapsibleState = model.isCollapsed(this.store.state, model.OLDER_KEY)
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.Expanded;
+      // The same folder icon as real folders (see folderIcon): sessions in "Older" sit like sessions in a folder.
+      item.iconPath = this.folderIcon(item.collapsibleState === vscode.TreeItemCollapsibleState.Expanded);
       item.resourceUri = vscode.Uri.from({ scheme: FOLDER_SCHEME, path: '/older' });
       item.tooltip = 'Sessions without a folder, inactive for a while. Drag one into a folder to keep it at hand.';
       item.contextValue = 'older';
@@ -266,11 +303,16 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     }
     if (node.kind === 'folder') {
       const f = this.store.state.folders[node.id];
-      const item = new vscode.TreeItem(f?.name ?? '?', vscode.TreeItemCollapsibleState.Expanded);
+      const collapsed = model.isCollapsed(this.store.state, node.id);
+      const item = new vscode.TreeItem(f?.name ?? '?', collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
       item.id = `f:${node.id}`;
       item.contextValue = 'folder';
-      item.iconPath = vscode.ThemeIcon.Folder;
-      item.resourceUri = vscode.Uri.from({ scheme: FOLDER_SCHEME, path: `/${node.id}` });
+      // Collapsed with something going on inside: the session icon of the most urgent state
+      // (blinking while working) — a call to open it. Otherwise a closed / opened folder.
+      const inside = collapsed ? this.folderInside(node.id) : undefined;
+      item.iconPath =
+        inside === 'running' ? this.workingIcon(`f:${node.id}`) : inside ? this.statusIcon(inside) : this.folderIcon(!collapsed, f?.color);
+      item.resourceUri = folderUri(node.id); // name in the folder's colour (SessionDecorations)
       item.description = this.folderDescription(node.id);
       return item;
     }
@@ -289,6 +331,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   /** Tooltip is built on hover, so it is always current and never forces a re-render. */
   resolveTreeItem(item: vscode.TreeItem, node: Node): vscode.TreeItem {
+    if (node.kind === 'folder') return this.folderTooltip(item, node.id);
     if (node.kind !== 'session') return item;
     const v = this.store.get(node.id);
     if (!v) return item;
@@ -313,6 +356,18 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const when = ago(v.lastActivity);
     md.appendMarkdown(`Last activity: ${when === 'now' ? 'now' : `${when} ago`} (${new Date(v.lastActivity).toLocaleString()})\n\n`);
     md.appendMarkdown(`\`${v.id}\``);
+    item.tooltip = md;
+    return item;
+  }
+
+  private folderTooltip(item: vscode.TreeItem, folderId: string): vscode.TreeItem {
+    if (!this.store.state.folders[folderId]) return item;
+    const c = this.folderCounts(folderId);
+    const md = new vscode.MarkdownString(undefined, true);
+    md.appendMarkdown(`**${escapeMd(model.folderPath(this.store.state, folderId))}**\n\n`);
+    const lines = INSIDE_ORDER.filter((st) => c[st]).map((st) => `$(${STATUS[st].icon}) ${STATUS[st].text}: ${c[st]}`);
+    md.appendMarkdown(lines.length ? lines.join('  \n') : 'Nothing going on inside');
+    if (lines.length && model.isCollapsed(this.store.state, folderId)) md.appendMarkdown('\n\nExpand the folder to see the sessions.');
     item.tooltip = md;
     return item;
   }
@@ -350,6 +405,8 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
   private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
   readonly onDidChangeFileDecorations = this.changed.event;
   private shown = new Map<string, string>();
+  /** Folder id → colour shown on its name. */
+  private shownFolders = new Map<string, string>();
   /** Working sessions: current title colour and when it changes next (random, per session). */
   private blink = new Map<string, { color: string; next: number }>();
   private timer?: NodeJS.Timeout;
@@ -434,12 +491,25 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
         changed.push(sessionUri(id));
       }
     }
+    const folders = this.store.state.folders;
+    for (const [id, f] of Object.entries(folders)) {
+      if ((this.shownFolders.get(id) ?? '') !== (f.color ?? '')) {
+        this.shownFolders.set(id, f.color ?? '');
+        changed.push(folderUri(id));
+      }
+    }
+    for (const id of [...this.shownFolders.keys()]) if (!folders[id]) this.shownFolders.delete(id);
     if (changed.length) this.changed.fire(changed);
     this.syncTimer();
     if (this.timer) this.tick(); // a session just started working: first colour right away
   }
 
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    if (uri.scheme === FOLDER_SCHEME) {
+      const color = this.store.state.folders[uri.path.slice(1)]?.color;
+      this.shownFolders.set(uri.path.slice(1), color ?? '');
+      return color ? new vscode.FileDecoration(undefined, undefined, new vscode.ThemeColor(folderColorId(color))) : undefined;
+    }
     if (uri.scheme !== SESSION_SCHEME) return undefined;
     const v = this.store.get(uri.path.slice(1));
     if (!v) return undefined;
@@ -451,6 +521,9 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
 }
 
 export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
+export const folderUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: FOLDER_SCHEME, path: `/${id}` });
+/** Theme colour contributed in package.json (contributes.colors) — the same hex as the folder icons. */
+export const folderColorId = (color: model.FolderColor): string => `sessionTree.folder.${color}`;
 
 export function escapeMd(s: string): string {
   return s.replace(/[\\`*_{}\[\]()#+\-.!|<>$]/g, (c) => `\\${c}`);

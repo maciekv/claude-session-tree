@@ -2,10 +2,29 @@
  * Folders, placement of sessions and labels. Pure data + operations (mutate in place),
  * persisted by the extension in workspaceState. No VS Code imports, unit-tested.
  */
+/** Colours a folder can have (icon filled in it, name in it); ids of contributed theme colours. */
+export const FOLDER_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;
+export type FolderColor = (typeof FOLDER_COLORS)[number];
+export const FOLDER_COLOR_NAMES: Record<FolderColor, string> = {
+  red: 'Red',
+  orange: 'Orange',
+  yellow: 'Yellow',
+  green: 'Green',
+  blue: 'Blue',
+  purple: 'Purple',
+  pink: 'Pink',
+  gray: 'Grey',
+};
+export const isFolderColor = (x: unknown): x is FolderColor => (FOLDER_COLORS as readonly unknown[]).includes(x);
+
 export interface FolderDef {
   name: string;
   parent: string | null;
+  color?: FolderColor;
 }
+
+/** Key of the "Older" group in TreeState.collapsed (folder ids start with "f", so it cannot clash). */
+export const OLDER_KEY = 'older';
 
 export interface LabelDef {
   id: string;
@@ -24,6 +43,8 @@ export interface TreeState {
   /** sessionId → when the user last looked at it (ms) */
   seen: Record<string, number>;
   labelDefs: LabelDef[];
+  /** folderId (or OLDER_KEY) → collapsed in the tree; missing = folders open, "Older" closed */
+  collapsed: Record<string, boolean>;
 }
 
 export const LABEL_COLORS = [
@@ -44,7 +65,7 @@ export const DEFAULT_LABELS: LabelDef[] = [
 ];
 
 export function emptyState(): TreeState {
-  return { v: 1, folders: {}, placement: {}, labels: {}, seen: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })) };
+  return { v: 1, folders: {}, placement: {}, labels: {}, seen: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
 }
 
 const isObj = (x: unknown): x is Record<string, any> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -57,6 +78,7 @@ export function normalize(raw: unknown): TreeState {
     for (const [id, f] of Object.entries(raw.folders)) {
       if (isObj(f) && typeof f.name === 'string') {
         s.folders[id] = { name: f.name, parent: typeof f.parent === 'string' ? f.parent : null };
+        if (isFolderColor(f.color)) s.folders[id].color = f.color;
       }
     }
     // parents that no longer exist, and cycles, go to the root
@@ -77,6 +99,9 @@ export function normalize(raw: unknown): TreeState {
       (l: any) => isObj(l) && typeof l.id === 'string' && typeof l.name === 'string' && typeof l.color === 'string',
     ) as LabelDef[];
     if (defs.length) s.labelDefs = defs.map((l) => ({ id: l.id, name: l.name, color: l.color }));
+  }
+  if (isObj(raw.collapsed)) {
+    for (const [k, v] of Object.entries(raw.collapsed)) if (typeof v === 'boolean' && (k === OLDER_KEY || s.folders[k])) s.collapsed[k] = v;
   }
   for (const [sid, fid] of Object.entries(s.placement)) if (!s.folders[fid]) delete s.placement[sid];
   for (const [sid, lid] of Object.entries(s.labels)) if (!s.labelDefs.some((l) => l.id === lid)) delete s.labels[sid];
@@ -120,6 +145,19 @@ export function deleteFolder(s: TreeState, id: string): void {
     else delete s.placement[sid];
   }
   delete s.folders[id];
+  delete s.collapsed[id];
+}
+
+export function setFolderColor(s: TreeState, id: string, color: FolderColor | null): void {
+  const f = s.folders[id];
+  if (!f) return;
+  if (color && isFolderColor(color)) f.color = color;
+  else delete f.color;
+}
+
+/** Is this folder (or OLDER_KEY) collapsed in the tree? Folders start open, "Older" closed. */
+export function isCollapsed(s: TreeState, key: string): boolean {
+  return s.collapsed[key] ?? key === OLDER_KEY;
 }
 
 /** Returns false (and changes nothing) when the move would put a folder inside itself. */

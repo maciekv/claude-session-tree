@@ -2,7 +2,7 @@
   "name": "session-tree-for-claude-code",
   "displayName": "Session Tree for Claude Code",
   "description": "Organize Claude Code sessions in folders, tag them with labels and see live status: working, waiting for you, done. Unofficial.",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -79,6 +79,12 @@
         "command": "sessionTree.renameFolder",
         "title": "Rename Folder…",
         "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.setFolderColor",
+        "title": "Folder Colour…",
+        "category": "Session Tree",
+        "icon": "$(symbol-color)"
       },
       {
         "command": "sessionTree.deleteFolder",
@@ -185,6 +191,11 @@
           "group": "inline@1"
         },
         {
+          "command": "sessionTree.newFolder",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "inline@2"
+        },
+        {
           "command": "sessionTree.newSession",
           "when": "view == sessionTree.view && viewItem == folder",
           "group": "1_new@1"
@@ -200,9 +211,14 @@
           "group": "2_edit@1"
         },
         {
-          "command": "sessionTree.moveTo",
+          "command": "sessionTree.setFolderColor",
           "when": "view == sessionTree.view && viewItem == folder",
           "group": "2_edit@2"
+        },
+        {
+          "command": "sessionTree.moveTo",
+          "when": "view == sessionTree.view && viewItem == folder",
+          "group": "2_edit@3"
         },
         {
           "command": "sessionTree.deleteFolder",
@@ -258,6 +274,10 @@
         },
         {
           "command": "sessionTree.copyId",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.setFolderColor",
           "when": "false"
         }
       ]
@@ -315,6 +335,88 @@
         "key": "ctrl+alt+j",
         "mac": "cmd+alt+j",
         "when": "!notebookEditorFocused"
+      }
+    ],
+    "colors": [
+      {
+        "id": "sessionTree.folder.red",
+        "description": "Name of a folder coloured “red” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#f87171",
+          "light": "#c42b2b",
+          "highContrast": "#f87171",
+          "highContrastLight": "#c42b2b"
+        }
+      },
+      {
+        "id": "sessionTree.folder.orange",
+        "description": "Name of a folder coloured “orange” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#fb923c",
+          "light": "#b84a0a",
+          "highContrast": "#fb923c",
+          "highContrastLight": "#b84a0a"
+        }
+      },
+      {
+        "id": "sessionTree.folder.yellow",
+        "description": "Name of a folder coloured “yellow” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#facc15",
+          "light": "#8a6400",
+          "highContrast": "#facc15",
+          "highContrastLight": "#8a6400"
+        }
+      },
+      {
+        "id": "sessionTree.folder.green",
+        "description": "Name of a folder coloured “green” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#4ade80",
+          "light": "#16733a",
+          "highContrast": "#4ade80",
+          "highContrastLight": "#16733a"
+        }
+      },
+      {
+        "id": "sessionTree.folder.blue",
+        "description": "Name of a folder coloured “blue” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#60a5fa",
+          "light": "#1f5fd6",
+          "highContrast": "#60a5fa",
+          "highContrastLight": "#1f5fd6"
+        }
+      },
+      {
+        "id": "sessionTree.folder.purple",
+        "description": "Name of a folder coloured “purple” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#c084fc",
+          "light": "#8a3fd1",
+          "highContrast": "#c084fc",
+          "highContrastLight": "#8a3fd1"
+        }
+      },
+      {
+        "id": "sessionTree.folder.pink",
+        "description": "Name of a folder coloured “pink” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#f472b6",
+          "light": "#c0266d",
+          "highContrast": "#f472b6",
+          "highContrastLight": "#c0266d"
+        }
+      },
+      {
+        "id": "sessionTree.folder.gray",
+        "description": "Name of a folder coloured “grey” in Session Tree (the icon uses the same colour).",
+        "defaults": {
+          "dark": "#a1a1aa",
+          "light": "#5f6068",
+          "highContrast": "#a1a1aa",
+          "highContrastLight": "#5f6068"
+        }
       }
     ]
   },
