@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      dev-dependencies:
+        patterns: ['*']
+    ignore:
+      # follows engines.vscode (the oldest supported VS Code), not the latest
+      - dependency-name: '@types/vscode'
+      # new majors need Node 22+; CI and local builds use Node 20
+      - dependency-name: '@vscode/test-electron'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@vscode/vsce'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']

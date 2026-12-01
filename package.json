@@ -302,7 +302,8 @@
     "watch": "tsc -watch -p .",
     "test": "npm run compile && node --test out/test/",
     "package": "vsce package",
-    "test:integration": "npm run compile && node scripts/integration.js"
+    "test:integration": "npm run compile && node scripts/integration.js",
+    "compat": "npm run compile && node scripts/compat-check.js"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
