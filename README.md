@@ -3,10 +3,10 @@
 Keep many Claude Code sessions under control in VS Code:
 
 - **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete.
-- **Live status** — the same conversation icon in every state, with one sign:
+- **Live status** — the same conversation icon in every state:
   - both bubbles blink — working
-  - orange dot — waiting for you (permission, question, plan approval)
-  - green check — finished, not seen yet (clears when you open the tab)
+  - orange bubble with "?" — waiting for you (permission, question, plan approval)
+  - green bubble with a check — finished, not seen yet (clears when you open the tab)
   - dashed amber outline — no signal for a while (Claude Code may have stopped)
 - **Labels** — TODO / In progress / Testing / Done, or your own. Shown next to the session and as a coloured title.
 - **One click** opens the session tab (or brings it to front).

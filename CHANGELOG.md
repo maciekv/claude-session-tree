@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- Waiting and finished are easier to spot: the front bubble lights up — orange with "?", green with a check (cut out, so it works on any theme) — instead of a small corner badge.
+
 ## 0.3.1
 
 - One icon set: waiting, finished and no signal are the conversation icon with one sign — an orange dot, a green check badge, a dashed amber outline — instead of a bell, a filled green circle and a watch.

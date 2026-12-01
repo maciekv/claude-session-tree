@@ -6,9 +6,9 @@
  * media/working/w<N>-<dark|light>.svg — working: both bubbles blink alternately in changing colours.
  *   SVG images cannot run scripts, so "random" = each bubble has its own period (the rhythm never
  *   repeats exactly) and every session gets one of VARIANTS variants picked by its id.
- * media/status/<state>-<dark|light>.svg — the same bubbles in the theme's icon colour plus one sign:
- *   waiting = orange dot in the corner (like a notification), done = green check badge in the same
- *   corner, stale = dashed amber outline (the connection broke off).
+ * media/status/<state>-<dark|light>.svg — the same bubbles; the state lights up the front bubble:
+ *   waiting = filled orange with "?" cut out (Claude asks you), done = filled green with a check cut
+ *   out, stale = dashed amber outline (the connection broke off).
  */
 const fs = require('fs');
 const path = require('path');
@@ -76,28 +76,41 @@ console.log(`${VARIANTS * 2} icons in ${out}`);
 // ---- status icons -------------------------------------------------------------------------------
 // VS Code's default icon colour and its chart colours (charts.orange / green / yellow) per theme.
 const STATUS_COLORS = {
-  dark: { fg: '#c5c5c5', orange: '#d18616', green: '#89d185', yellow: '#cca700', onGreen: '#1e1e1e' },
-  light: { fg: '#424242', orange: '#d18616', green: '#388a34', yellow: '#bf8803', onGreen: '#ffffff' },
+  dark: { fg: '#c5c5c5', orange: '#d18616', green: '#89d185', yellow: '#cca700' },
+  light: { fg: '#424242', orange: '#d18616', green: '#388a34', yellow: '#bf8803' },
 };
-const BADGE = { cx: 13, cy: 3, r: 3, gap: 3.6 }; // top-right corner, clear of the front bubble
+
+// Glyphs cut out of the filled front bubble (the background shows through, like codicon pass-filled).
+const GLYPH = {
+  done: '<path d="M3.6 9.15L5.35 10.9L8.45 7.4" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
+  waiting:
+    '<path d="M4.65 7.75C4.65 6.95 5.25 6.45 6 6.45C6.75 6.45 7.35 6.95 7.35 7.65C7.35 8.5 6 8.6 6 9.55" fill="none" stroke="#000" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<circle cx="6" cy="11.05" r=".8" fill="#000"/>',
+};
 
 function statusSvg(state, c) {
-  const badge = state === 'waiting' || state === 'done';
-  const stroke = state === 'stale' ? c.yellow : c.fg;
-  const dash = state === 'stale' ? ' stroke-dasharray="2 1.5"' : '';
-  const gap = badge ? `<circle cx="${BADGE.cx}" cy="${BADGE.cy}" r="${BADGE.gap}" fill="#000"/>` : '';
-  let s =
+  const head =
     `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n` +
-    `  <mask id="b"><rect width="16" height="16" fill="#fff"/><path d="${FRONT}" fill="#000" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/>${gap}</mask>\n` +
-    (badge ? `  <mask id="f"><rect width="16" height="16" fill="#fff"/>${gap}</mask>\n` : '') +
-    `  <path d="${BACK}" fill="none" stroke="${stroke}" stroke-width="1" stroke-linejoin="round"${dash} mask="url(#b)"/>\n` +
-    `  <path d="${FRONT}" fill="none" stroke="${stroke}" stroke-width="1" stroke-linejoin="round"${dash}${badge ? ' mask="url(#f)"' : ''}/>\n`;
-  if (state === 'waiting') s += `  <circle cx="${BADGE.cx}" cy="${BADGE.cy}" r="${BADGE.r}" fill="${c.orange}"/>\n`;
-  if (state === 'done') {
-    s += `  <circle cx="${BADGE.cx}" cy="${BADGE.cy}" r="${BADGE.r}" fill="${c.green}"/>\n`;
-    s += `  <path d="M11.6 3.05L12.6 4.05L14.4 2.15" fill="none" stroke="${c.onGreen}" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>\n`;
+    `  <mask id="b"><rect width="16" height="16" fill="#fff"/><path d="${FRONT}" fill="#000" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/></mask>\n`;
+  if (state === 'stale') {
+    // dashed amber outline: the connection broke off
+    const dash = ' stroke-dasharray="2 1.5"';
+    return (
+      head +
+      `  <path d="${BACK}" fill="none" stroke="${c.yellow}" stroke-width="1" stroke-linejoin="round"${dash} mask="url(#b)"/>\n` +
+      `  <path d="${FRONT}" fill="none" stroke="${c.yellow}" stroke-width="1" stroke-linejoin="round"${dash}/>\n` +
+      `</svg>\n`
+    );
   }
-  return s + `</svg>\n`;
+  // waiting / done: the front bubble lights up (filled), with a glyph cut out of it
+  const color = state === 'done' ? c.green : c.orange;
+  return (
+    head +
+    `  <mask id="g"><rect width="16" height="16" fill="#fff"/>${GLYPH[state]}</mask>\n` +
+    `  <path d="${BACK}" fill="none" stroke="${c.fg}" stroke-width="1" stroke-linejoin="round" mask="url(#b)"/>\n` +
+    `  <path d="${FRONT}" fill="${color}" stroke="${color}" stroke-width="1" stroke-linejoin="round" mask="url(#g)"/>\n` +
+    `</svg>\n`
+  );
 }
 
 const statusOut = path.join(__dirname, '..', 'media', 'status');

@@ -2,7 +2,7 @@
   "name": "session-tree-for-claude-code",
   "displayName": "Session Tree for Claude Code",
   "description": "Organize Claude Code sessions in folders, tag them with labels and see live status: working, waiting for you, done. Unofficial.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {

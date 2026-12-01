@@ -57,8 +57,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   }
 
   /**
-   * Waiting / done / no signal: the same two bubbles plus one sign — orange dot, green check badge,
-   * dashed amber outline (media/status, scripts/icons.js), so every state looks like one set.
+   * Waiting / done / no signal: the same two bubbles — front bubble lit orange with "?", lit green
+   * with a check, or a dashed amber outline (media/status, scripts/icons.js), so every state looks like one set.
    */
   private statusIcon(status: 'waiting' | 'done' | 'stale'): vscode.TreeItem['iconPath'] {
     const st = STATUS[status];
