@@ -54,6 +54,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "sessionTree.nextAttention",
+        "title": "Go to Next Session Waiting for You",
+        "category": "Session Tree",
+        "icon": "$(bell-dot)"
+      },
+      {
         "command": "sessionTree.newFolder",
         "title": "New Folder…",
         "category": "Session Tree",
@@ -115,6 +121,11 @@
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "sessionTree.nextAttention",
+          "when": "view == sessionTree.view && sessionTree.attention",
+          "group": "navigation@0"
+        },
         {
           "command": "sessionTree.newSession",
           "when": "view == sessionTree.view",
@@ -271,7 +282,15 @@
           "description": "Show counters (working / waiting / done) in the status bar."
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "sessionTree.nextAttention",
+        "key": "ctrl+alt+j",
+        "mac": "cmd+alt+j",
+        "when": "!notebookEditorFocused"
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p .",

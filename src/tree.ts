@@ -427,6 +427,6 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
 
 export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
 
-function escapeMd(s: string): string {
+export function escapeMd(s: string): string {
   return s.replace(/[\\`*_{}\[\]()#+\-.!|<>$]/g, (c) => `\\${c}`);
 }

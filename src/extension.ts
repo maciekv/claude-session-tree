@@ -1,15 +1,27 @@
 import * as vscode from 'vscode';
+import { attentionOrder, nextInCycle } from './core/attention';
 import * as hooks from './core/hooks';
 import * as model from './core/model';
 import { settingsFile } from './core/paths';
 import { SessionStore } from './store';
-import { Node, SessionDecorations, SessionTreeProvider } from './tree';
+import { escapeMd, Node, SessionDecorations, SessionTreeProvider } from './tree';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
 const CLAUDE_NEW_SESSION = 'claude-vscode.editor.open';
 const PROMPT_DISMISSED_KEY = 'sessionTree.hooksPromptDismissed';
 
-export function activate(ctx: vscode.ExtensionContext): { store: SessionStore; provider: SessionTreeProvider; decorations: SessionDecorations } {
+/** Opens a session tab; tests swap it so nothing leaves the test instance. */
+let openSession: (id: string) => Promise<void> = openClaudeSession;
+
+export interface Api {
+  store: SessionStore;
+  provider: SessionTreeProvider;
+  decorations: SessionDecorations;
+  /** For tests only. */
+  setOpener(fn: (id: string) => Promise<void>): void;
+}
+
+export function activate(ctx: vscode.ExtensionContext): Api {
   const store = new SessionStore(ctx);
   const provider = new SessionTreeProvider(store, ctx.extensionUri);
   const view = vscode.window.createTreeView<Node>('sessionTree.view', {
@@ -20,7 +32,6 @@ export function activate(ctx: vscode.ExtensionContext): { store: SessionStore; p
   });
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   status.name = 'Session Tree for Claude Code';
-  status.command = 'sessionTree.view.focus';
 
   const decorations = new SessionDecorations(store);
   ctx.subscriptions.push(store, view, status, decorations, vscode.window.registerFileDecorationProvider(decorations));
@@ -36,10 +47,12 @@ export function activate(ctx: vscode.ExtensionContext): { store: SessionStore; p
     if (c.running) parts.push(`$(comment-discussion) ${c.running}`);
     if (c.waiting) parts.push(`$(bell-dot) ${c.waiting}`);
     if (c.done) parts.push(`$(pass-filled) ${c.done}`);
+    void vscode.commands.executeCommand('setContext', 'sessionTree.attention', attention > 0);
     const show = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showStatusBar', true);
     if (show && parts.length) {
       status.text = parts.join('  ');
-      status.tooltip = `Claude sessions: ${c.running} working, ${c.waiting} waiting for you, ${c.done} finished`;
+      status.tooltip = statusTooltip(store, c);
+      status.command = attention ? 'sessionTree.nextAttention' : 'sessionTree.view.focus';
       status.backgroundColor = c.waiting ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
       status.show();
     } else {
@@ -119,7 +132,21 @@ export function activate(ctx: vscode.ExtensionContext): { store: SessionStore; p
     const id = node?.kind === 'session' ? node.id : sessionIds()[0];
     if (!id) return;
     store.markSeen([id]);
-    await openClaudeSession(id);
+    await openSession(id);
+  });
+
+  /** Waiting for you first, then finished; pressing again moves on to the next one. */
+  let lastJump: string | undefined;
+  reg('sessionTree.nextAttention', async () => {
+    const id = nextInCycle(attentionOrder(store.all()), lastJump);
+    if (!id) {
+      void vscode.window.setStatusBarMessage('$(check) No Claude session is waiting for you', 3000);
+      return;
+    }
+    lastJump = id;
+    store.markSeen([id]);
+    if (view.visible) view.reveal(provider.sessionNode(id), { select: true, focus: false }).then(undefined, () => undefined);
+    await openSession(id);
   });
 
   reg('sessionTree.newSession', async (node?: Node) => {
@@ -313,11 +340,32 @@ export function activate(ctx: vscode.ExtensionContext): { store: SessionStore; p
         if (pick === "Don't ask again") void ctx.globalState.update(PROMPT_DISMISSED_KEY, true);
       });
   }
-  return { store, provider, decorations };
+  return {
+    store,
+    provider,
+    decorations,
+    setOpener: (fn) => {
+      openSession = fn;
+    },
+  };
 }
 
 export function deactivate(): void {
   /* disposables handle cleanup */
+}
+
+/** Status bar tooltip: which sessions need you, most urgent first. */
+function statusTooltip(store: SessionStore, c: { running: number; waiting: number; done: number }): vscode.MarkdownString {
+  const md = new vscode.MarkdownString(undefined, true);
+  md.appendMarkdown(`Claude sessions: ${c.running} working, ${c.waiting} waiting for you, ${c.done} finished\n\n`);
+  const order = attentionOrder(store.all());
+  for (const id of order.slice(0, 8)) {
+    const v = store.get(id);
+    if (v) md.appendMarkdown(`${v.status === 'waiting' ? '$(bell-dot)' : '$(pass-filled)'} ${escapeMd(v.title)}  \n`);
+  }
+  if (order.length > 8) md.appendMarkdown(`… and ${order.length - 8} more  \n`);
+  if (order.length) md.appendMarkdown('\nClick to open the next one.');
+  return md;
 }
 
 function checkHooks(): boolean {

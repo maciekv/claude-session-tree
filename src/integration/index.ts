@@ -7,8 +7,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as model from '../core/model';
-import type { SessionStore } from '../store';
-import { BLINK_COLORS, sessionUri, type Node, type SessionDecorations, type SessionTreeProvider } from '../tree';
+import type { Api } from '../extension';
+import { BLINK_COLORS, sessionUri, type Node, type SessionTreeProvider } from '../tree';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -39,12 +39,12 @@ export async function run(): Promise<void> {
   try {
     const ext = vscode.extensions.getExtension('local-dev.session-tree-for-claude-code');
     assert.ok(ext, 'extension found');
-    const api = (await ext.activate()) as { store: SessionStore; provider: SessionTreeProvider; decorations: SessionDecorations };
+    const api = (await ext.activate()) as Api;
     const { store, provider, decorations } = api;
     step('activated');
 
     const cmds = await vscode.commands.getCommands(true);
-    for (const c of ['sessionTree.open', 'sessionTree.newFolder', 'sessionTree.setLabel', 'sessionTree.moveTo', 'sessionTree.installHooks', 'sessionTree.refresh']) {
+    for (const c of ['sessionTree.open', 'sessionTree.newFolder', 'sessionTree.setLabel', 'sessionTree.moveTo', 'sessionTree.installHooks', 'sessionTree.refresh', 'sessionTree.nextAttention']) {
       assert.ok(cmds.includes(c), `command ${c}`);
     }
     step('commands registered');
@@ -176,8 +176,23 @@ export async function run(): Promise<void> {
     assert.equal(decorations.provideFileDecoration(sessionUri(b.id))?.tooltip, 'Testing');
     step('labels');
 
-    // seen
+    // go to next session waiting for you: waiting first, then finished; pressing again moves on
+    const opened: string[] = [];
+    api.setOpener(async (id) => {
+      opened.push(id);
+    });
     const c = byTitle('Session C')!;
+    for (let i = 0; i < 4; i++) await vscode.commands.executeCommand('sessionTree.nextAttention');
+    assert.deepEqual(
+      opened.map((id) => store.get(id)?.title),
+      ['Session B', 'Session C', 'Session B', 'Session B'],
+      'B (waiting) → C (finished, now seen) → back to B, the only one left',
+    );
+    assert.equal(store.get(c.id)?.status, 'idle', 'opened finished session counts as seen');
+    assert.equal(store.get(b.id)?.status, 'waiting', 'opening does not answer the question');
+    step('go to next waiting session');
+
+    // seen
     store.markSeen([c.id]);
     assert.equal(store.get(c.id)?.status, 'idle');
     step('seen');

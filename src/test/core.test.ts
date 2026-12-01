@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import { attentionOrder, nextInCycle } from '../core/attention';
 import * as hooks from '../core/hooks';
 import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
@@ -370,4 +371,26 @@ test('hook command is one line without characters that break JSON settings', () 
   assert.ok(hooks.HOOK_COMMAND.includes(hooks.MARKER));
   // sanity: valid POSIX sh syntax
   execFileSync('sh', ['-n', '-c', hooks.HOOK_COMMAND]);
+});
+
+test('next session: waiting first, then finished, each longest-waiting first', () => {
+  const order = attentionOrder([
+    { id: 'run', status: 'running', lastActivity: 1 },
+    { id: 'done-late', status: 'done', lastActivity: 50, event: { at: 50 } },
+    { id: 'wait-late', status: 'waiting', lastActivity: 40, event: { at: 40 } },
+    { id: 'done-early', status: 'done', lastActivity: 10, event: { at: 10 } },
+    { id: 'wait-early', status: 'waiting', lastActivity: 30, event: { at: 20 } },
+    { id: 'idle', status: 'idle', lastActivity: 5 },
+    { id: 'stale', status: 'stale', lastActivity: 5 },
+  ]);
+  assert.deepEqual(order, ['wait-early', 'wait-late', 'done-early', 'done-late']);
+});
+
+test('next session: repeated presses cycle, a handled session drops out', () => {
+  assert.equal(nextInCycle([]), undefined);
+  assert.equal(nextInCycle(['a', 'b', 'c']), 'a');
+  assert.equal(nextInCycle(['a', 'b', 'c'], 'a'), 'b');
+  assert.equal(nextInCycle(['a', 'b', 'c'], 'c'), 'a', 'wraps around');
+  assert.equal(nextInCycle(['b', 'c'], 'a'), 'b', 'last one was handled → most urgent again');
+  assert.equal(nextInCycle(['a'], 'a'), 'a', 'only one: stays on it');
 });
