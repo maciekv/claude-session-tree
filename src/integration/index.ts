@@ -49,7 +49,7 @@ export async function run(): Promise<void> {
     step('activated');
 
     const cmds = await vscode.commands.getCommands(true);
-    for (const c of ['sessionTree.open', 'sessionTree.newFolder', 'sessionTree.setLabel', 'sessionTree.moveTo', 'sessionTree.installHooks', 'sessionTree.refresh', 'sessionTree.nextAttention']) {
+    for (const c of ['sessionTree.open', 'sessionTree.newFolder', 'sessionTree.setLabel', 'sessionTree.manageLabels', 'sessionTree.moveTo', 'sessionTree.installHooks', 'sessionTree.refresh', 'sessionTree.nextAttention']) {
       assert.ok(cmds.includes(c), `command ${c}`);
     }
     step('commands registered');
@@ -191,6 +191,12 @@ export async function run(): Promise<void> {
     assert.equal(store.get(b.id)?.label?.name, 'Testing');
     assert.equal(provider.getTreeItem({ kind: 'session', id: b.id }).description, 'Testing');
     assert.equal(decorations.provideFileDecoration(sessionUri(b.id))?.tooltip, 'Testing');
+    assert.equal((decorations.provideFileDecoration(sessionUri(b.id))?.color as { id?: string } | undefined)?.id, 'sessionTree.color.yellow', 'title in the label colour');
+    model.setLabel(store.state, b.id, 'todo');
+    store.commit();
+    assert.equal(decorations.provideFileDecoration(sessionUri(b.id))?.color, undefined, '"To do" keeps the normal text colour');
+    model.setLabel(store.state, b.id, 'testing');
+    store.commit();
     step('labels');
 
     // go to next session waiting for you: waiting first, then finished; pressing again moves on
@@ -268,7 +274,7 @@ export async function run(): Promise<void> {
     model.setFolderColor(store.state, work, 'purple');
     store.commit();
     assert.equal(iconFile(workRow()), 'purple-opened-dark.svg');
-    assert.equal((decorations.provideFileDecoration(folderUri(work))?.color as { id?: string } | undefined)?.id, 'sessionTree.folder.purple', 'name in the colour');
+    assert.equal((decorations.provideFileDecoration(folderUri(work))?.color as { id?: string } | undefined)?.id, 'sessionTree.color.purple', 'name in the colour');
     model.setFolderColor(store.state, work, null);
     store.commit();
     assert.equal(decorations.provideFileDecoration(folderUri(work)), undefined);

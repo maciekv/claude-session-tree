@@ -86,11 +86,11 @@ test('icons: files in media/ use exactly the palette (run npm run icons after ed
     const allowed = new Set([
       ...Object.values(palette.status[t] as Record<string, string>),
       ...(palette.working[t] as string[]),
-      ...Object.values(palette.folder[t] as Record<string, string>),
+      ...Object.values(palette.colors[t] as Record<string, string>),
       '#000',
       '#fff',
     ]);
-    for (const dir of ['working', 'status', 'folder']) {
+    for (const dir of ['working', 'status', 'folder', 'label']) {
       for (const f of fs.readdirSync(path.join(root, 'media', dir)).filter((n) => n.endsWith(`-${t}.svg`))) {
         const svg = fs.readFileSync(path.join(root, 'media', dir, f), 'utf8');
         for (const c of svg.match(/#[0-9a-fA-F]{3,6}\b/g) ?? []) assert.ok(allowed.has(c.toLowerCase()), `${dir}/${f}: ${c} is not in the palette`);
@@ -99,9 +99,9 @@ test('icons: files in media/ use exactly the palette (run npm run icons after ed
   }
 });
 
-test('folder colours: the name is text — at least 4.5:1 with the sidebar (WCAG 1.4.3)', () => {
+test('folder and label colours: they colour names (text) — at least 4.5:1 with the sidebar (WCAG 1.4.3)', () => {
   for (const t of THEMES) {
-    for (const [name, c] of Object.entries(palette.folder[t] as Record<string, string>)) {
+    for (const [name, c] of Object.entries(palette.colors[t] as Record<string, string>)) {
       for (const bg of palette.sidebar[t] as string[]) {
         assert.ok(contrast(c, bg) >= 4.5, `${t}: ${name} ${c} on ${bg} is ${contrast(c, bg).toFixed(2)}:1`);
       }
@@ -109,21 +109,39 @@ test('folder colours: the name is text — at least 4.5:1 with the sidebar (WCAG
   }
 });
 
-test('folder colours: icons, theme colours in package.json and the model list agree', () => {
+test('folder and label colours: icons, theme colours in package.json and the model list agree', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   const contributed = new Map<string, any>(pkg.contributes.colors.map((c: any) => [c.id, c.defaults]));
-  const { FOLDER_COLORS } = require('../core/model');
-  assert.deepEqual(Object.keys(palette.folder.dark), [...FOLDER_COLORS]);
-  assert.deepEqual(Object.keys(palette.folder.light), [...FOLDER_COLORS]);
-  for (const name of FOLDER_COLORS as string[]) {
-    const d = contributed.get(`sessionTree.folder.${name}`);
-    assert.ok(d, `package.json: no colour sessionTree.folder.${name}`);
-    assert.equal(d.dark, palette.folder.dark[name]);
-    assert.equal(d.light, palette.folder.light[name]);
-    for (const kind of ['closed', 'opened']) {
-      for (const t of THEMES) {
-        const svg = fs.readFileSync(path.join(root, 'media', 'folder', `${name}-${kind}-${t}.svg`), 'utf8');
-        assert.ok(svg.includes(palette.folder[t][name]), `${name}-${kind}-${t}.svg does not use ${palette.folder[t][name]}`);
+  const { COLORS } = require('../core/model');
+  assert.deepEqual(Object.keys(palette.colors.dark), [...COLORS]);
+  assert.deepEqual(Object.keys(palette.colors.light), [...COLORS]);
+  for (const name of COLORS as string[]) {
+    const d = contributed.get(`sessionTree.color.${name}`);
+    assert.ok(d, `package.json: no colour sessionTree.color.${name}`);
+    assert.equal(d.dark, palette.colors.dark[name]);
+    assert.equal(d.light, palette.colors.light[name]);
+    for (const t of THEMES) {
+      const files = [`folder/${name}-closed-${t}.svg`, `folder/${name}-opened-${t}.svg`, `label/${name}-${t}.svg`];
+      for (const f of files) {
+        const svg = fs.readFileSync(path.join(root, 'media', f), 'utf8');
+        assert.ok(svg.includes(palette.colors[t][name]), `${f} does not use ${palette.colors[t][name]}`);
+      }
+    }
+  }
+});
+
+test('default labels: every two of them stay apart, also with red-green colour blindness', () => {
+  const { DEFAULT_LABELS } = require('../core/model');
+  const visions: [string, number[][] | null][] = [['normal vision', null], ...Object.entries(CVD)];
+  for (const t of THEMES) {
+    // null = the normal text colour of the theme
+    const cols = DEFAULT_LABELS.map((l: any) => [l.name, l.color ? palette.colors[t][l.color] : palette.status[t].fg]);
+    for (const [vision, m] of visions) {
+      for (let i = 0; i < cols.length; i++) {
+        for (let j = i + 1; j < cols.length; j++) {
+          const d = deltaE(m ? simulate(cols[i][1], m) : rgb(cols[i][1]), m ? simulate(cols[j][1], m) : rgb(cols[j][1]));
+          assert.ok(d >= 15, `${t}, ${vision}: ${cols[i][0]} vs ${cols[j][0]} ΔE ${d.toFixed(0)} < 15`);
+        }
       }
     }
   }

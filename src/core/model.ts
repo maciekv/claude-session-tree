@@ -2,10 +2,13 @@
  * Folders, placement of sessions and labels. Pure data + operations (mutate in place),
  * persisted by the extension in workspaceState. No VS Code imports, unit-tested.
  */
-/** Colours a folder can have (icon filled in it, name in it); ids of contributed theme colours. */
-export const FOLDER_COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;
-export type FolderColor = (typeof FOLDER_COLORS)[number];
-export const FOLDER_COLOR_NAMES: Record<FolderColor, string> = {
+/**
+ * The colours of folders (icon filled in it, name in it) and labels (session name in it) — one
+ * palette, contributed as theme colours "sessionTree.color.<name>" (see scripts/icon-palette.json).
+ */
+export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;
+export type ColorName = (typeof COLORS)[number];
+export const COLOR_NAMES: Record<ColorName, string> = {
   red: 'Red',
   orange: 'Orange',
   yellow: 'Yellow',
@@ -15,12 +18,12 @@ export const FOLDER_COLOR_NAMES: Record<FolderColor, string> = {
   pink: 'Pink',
   gray: 'Grey',
 };
-export const isFolderColor = (x: unknown): x is FolderColor => (FOLDER_COLORS as readonly unknown[]).includes(x);
+export const isColorName = (x: unknown): x is ColorName => (COLORS as readonly unknown[]).includes(x);
 
 export interface FolderDef {
   name: string;
   parent: string | null;
-  color?: FolderColor;
+  color?: ColorName;
 }
 
 /** Key of the "Older" group in TreeState.collapsed (folder ids start with "f", so it cannot clash). */
@@ -29,12 +32,13 @@ export const OLDER_KEY = 'older';
 export interface LabelDef {
   id: string;
   name: string;
-  /** VS Code theme colour id used for the label (git decoration colours read well in every theme). */
-  color: string;
+  /** Colour of the session name; null = the normal text colour. */
+  color: ColorName | null;
 }
 
 export interface TreeState {
-  v: 1;
+  /** 1 = labels with git decoration colours (0.1–0.4), 2 = palette colours */
+  v: 2;
   folders: Record<string, FolderDef>;
   /** sessionId → folderId */
   placement: Record<string, string>;
@@ -47,25 +51,43 @@ export interface TreeState {
   collapsed: Record<string, boolean>;
 }
 
-export const LABEL_COLORS = [
-  'gitDecoration.submoduleResourceForeground',
-  'gitDecoration.modifiedResourceForeground',
-  'gitDecoration.conflictingResourceForeground',
-  'gitDecoration.addedResourceForeground',
-  'gitDecoration.deletedResourceForeground',
-  'gitDecoration.renamedResourceForeground',
-  'gitDecoration.stageModifiedResourceForeground',
+/**
+ * Board columns. Only the stages where something is happening get a colour: "To do" keeps the
+ * normal text colour and "Done" is dimmed (like a struck-through card), so they do not compete with
+ * the status icons — orange (waiting for you) and green (finished, not seen) are left out on purpose.
+ * src/test/icons.test.ts checks that these colours stay apart, also for colour blindness.
+ */
+export const DEFAULT_LABELS: LabelDef[] = [
+  { id: 'todo', name: 'To do', color: null },
+  { id: 'progress', name: 'In progress', color: 'blue' },
+  { id: 'review', name: 'In review', color: 'pink' },
+  { id: 'testing', name: 'Testing', color: 'yellow' },
+  { id: 'done', name: 'Done', color: 'gray' },
 ];
 
-export const DEFAULT_LABELS: LabelDef[] = [
-  { id: 'todo', name: 'TODO', color: LABEL_COLORS[0] },
-  { id: 'progress', name: 'In progress', color: LABEL_COLORS[1] },
-  { id: 'testing', name: 'Testing', color: LABEL_COLORS[2] },
-  { id: 'done', name: 'Done', color: LABEL_COLORS[3] },
-];
+/** New labels get the first free colour in this order — status hues (orange, green) last. */
+const SUGGEST_ORDER: ColorName[] = ['red', 'purple', 'blue', 'pink', 'yellow', 'gray', 'orange', 'green'];
+
+/** Version 1 stored git decoration theme colours. */
+const V1_COLORS: Record<string, ColorName> = {
+  'gitDecoration.submoduleResourceForeground': 'blue',
+  'gitDecoration.modifiedResourceForeground': 'yellow',
+  'gitDecoration.conflictingResourceForeground': 'red',
+  'gitDecoration.addedResourceForeground': 'green',
+  'gitDecoration.deletedResourceForeground': 'red',
+  'gitDecoration.renamedResourceForeground': 'green',
+  'gitDecoration.stageModifiedResourceForeground': 'yellow',
+};
+/** The default labels of version 1 as they were created (they could not be renamed or recoloured). */
+const V1_DEFAULTS: Record<string, [string, string]> = {
+  todo: ['TODO', 'gitDecoration.submoduleResourceForeground'],
+  progress: ['In progress', 'gitDecoration.modifiedResourceForeground'],
+  testing: ['Testing', 'gitDecoration.conflictingResourceForeground'],
+  done: ['Done', 'gitDecoration.addedResourceForeground'],
+};
 
 export function emptyState(): TreeState {
-  return { v: 1, folders: {}, placement: {}, labels: {}, seen: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
+  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
 }
 
 const isObj = (x: unknown): x is Record<string, any> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -78,7 +100,7 @@ export function normalize(raw: unknown): TreeState {
     for (const [id, f] of Object.entries(raw.folders)) {
       if (isObj(f) && typeof f.name === 'string') {
         s.folders[id] = { name: f.name, parent: typeof f.parent === 'string' ? f.parent : null };
-        if (isFolderColor(f.color)) s.folders[id].color = f.color;
+        if (isColorName(f.color)) s.folders[id].color = f.color;
       }
     }
     // parents that no longer exist, and cycles, go to the root
@@ -95,10 +117,22 @@ export function normalize(raw: unknown): TreeState {
     for (const [k, v] of Object.entries(raw.seen)) if (typeof v === 'number') s.seen[k] = v;
   }
   if (Array.isArray(raw.labelDefs)) {
-    const defs = raw.labelDefs.filter(
-      (l: any) => isObj(l) && typeof l.id === 'string' && typeof l.name === 'string' && typeof l.color === 'string',
-    ) as LabelDef[];
-    if (defs.length) s.labelDefs = defs.map((l) => ({ id: l.id, name: l.name, color: l.color }));
+    const v1 = raw.v !== 2;
+    const defs: LabelDef[] = [];
+    for (const l of raw.labelDefs) {
+      if (!isObj(l) || typeof l.id !== 'string' || typeof l.name !== 'string' || defs.some((d) => d.id === l.id)) continue;
+      const old = V1_DEFAULTS[l.id];
+      if (v1 && old && l.name === old[0] && l.color === old[1]) {
+        defs.push({ ...DEFAULT_LABELS.find((d) => d.id === l.id)! }); // untouched default of 0.1–0.4 → today's default
+        continue;
+      }
+      const color = isColorName(l.color) ? l.color : typeof l.color === 'string' ? V1_COLORS[l.color] ?? null : null;
+      defs.push({ id: l.id, name: l.name, color });
+    }
+    // 0.1–0.4 had no "In review" column
+    const progress = defs.findIndex((d) => d.id === 'progress');
+    if (v1 && progress >= 0 && !defs.some((d) => d.id === 'review')) defs.splice(progress + 1, 0, { ...DEFAULT_LABELS.find((d) => d.id === 'review')! });
+    if (defs.length) s.labelDefs = defs;
   }
   if (isObj(raw.collapsed)) {
     for (const [k, v] of Object.entries(raw.collapsed)) if (typeof v === 'boolean' && (k === OLDER_KEY || s.folders[k])) s.collapsed[k] = v;
@@ -148,10 +182,10 @@ export function deleteFolder(s: TreeState, id: string): void {
   delete s.collapsed[id];
 }
 
-export function setFolderColor(s: TreeState, id: string, color: FolderColor | null): void {
+export function setFolderColor(s: TreeState, id: string, color: ColorName | null): void {
   const f = s.folders[id];
   if (!f) return;
-  if (color && isFolderColor(color)) f.color = color;
+  if (color && isColorName(color)) f.color = color;
   else delete f.color;
 }
 
@@ -178,12 +212,50 @@ export function setLabel(s: TreeState, sessionId: string, labelId: string | null
   else delete s.labels[sessionId];
 }
 
-export function addLabel(s: TreeState, name: string): LabelDef {
-  const existing = s.labelDefs.find((l) => l.name.toLowerCase() === name.trim().toLowerCase());
+export function findLabelByName(s: TreeState, name: string): LabelDef | undefined {
+  return s.labelDefs.find((l) => l.name.toLowerCase() === name.trim().toLowerCase());
+}
+
+/** A colour no label uses yet (status hues last); all taken → round robin. */
+export function suggestLabelColor(s: TreeState): ColorName {
+  const used = new Set(s.labelDefs.map((l) => l.color));
+  return SUGGEST_ORDER.find((c) => !used.has(c)) ?? SUGGEST_ORDER[s.labelDefs.length % SUGGEST_ORDER.length];
+}
+
+/** A label with this name (case-insensitive) is returned as it is. */
+export function addLabel(s: TreeState, name: string, color?: ColorName | null): LabelDef {
+  const existing = findLabelByName(s, name);
   if (existing) return existing;
-  const def: LabelDef = { id: newId('l'), name: name.trim(), color: LABEL_COLORS[s.labelDefs.length % LABEL_COLORS.length] };
+  const def: LabelDef = { id: newId('l'), name: name.trim(), color: color === undefined ? suggestLabelColor(s) : isColorName(color) ? color : null };
   s.labelDefs.push(def);
   return def;
+}
+
+/** false: empty name or another label already has it. */
+export function renameLabel(s: TreeState, id: string, name: string): boolean {
+  const def = s.labelDefs.find((l) => l.id === id);
+  const other = findLabelByName(s, name);
+  if (!def || !name.trim() || (other && other.id !== id)) return false;
+  def.name = name.trim();
+  return true;
+}
+
+export function setLabelColor(s: TreeState, id: string, color: ColorName | null): void {
+  const def = s.labelDefs.find((l) => l.id === id);
+  if (def) def.color = isColorName(color) ? color : null;
+}
+
+/** Removes the label from the list and from every session; returns how many sessions had it. */
+export function deleteLabel(s: TreeState, id: string): number {
+  let n = 0;
+  for (const [sid, lid] of Object.entries(s.labels)) {
+    if (lid === id) {
+      delete s.labels[sid];
+      n++;
+    }
+  }
+  s.labelDefs = s.labelDefs.filter((l) => l.id !== id);
+  return n;
 }
 
 export function childFolders(s: TreeState, parent: string | null): string[] {

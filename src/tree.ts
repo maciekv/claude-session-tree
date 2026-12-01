@@ -81,9 +81,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
    * folder's colour. Every folder row needs an icon of the same kind: VS Code indents sessions
    * differently when only some folders have one.
    */
-  private folderIcon(open: boolean, color?: model.FolderColor): vscode.TreeItem['iconPath'] {
+  private folderIcon(open: boolean, color?: model.ColorName): vscode.TreeItem['iconPath'] {
     const kind = open ? 'opened' : 'closed';
-    if (!this.extensionUri) return new vscode.ThemeIcon(open ? 'folder-opened' : 'folder', color ? new vscode.ThemeColor(folderColorId(color)) : undefined);
+    if (!this.extensionUri) return new vscode.ThemeIcon(open ? 'folder-opened' : 'folder', color ? new vscode.ThemeColor(colorId(color)) : undefined);
     const file = (theme: string) => vscode.Uri.joinPath(this.extensionUri!, 'media', 'folder', `${color ? `${color}-` : ''}${kind}-${theme}.svg`);
     return { light: file('light'), dark: file('dark') };
   }
@@ -508,22 +508,22 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
     if (uri.scheme === FOLDER_SCHEME) {
       const color = this.store.state.folders[uri.path.slice(1)]?.color;
       this.shownFolders.set(uri.path.slice(1), color ?? '');
-      return color ? new vscode.FileDecoration(undefined, undefined, new vscode.ThemeColor(folderColorId(color))) : undefined;
+      return color ? new vscode.FileDecoration(undefined, undefined, new vscode.ThemeColor(colorId(color))) : undefined;
     }
     if (uri.scheme !== SESSION_SCHEME) return undefined;
     const v = this.store.get(uri.path.slice(1));
     if (!v) return undefined;
     this.shown.set(v.id, this.key(v));
     const blink = v.status === 'running' && this.animateTitles() ? this.blink.get(v.id) : undefined;
-    const color = blink ? blink.color : v.label?.color;
+    const color = blink ? blink.color : v.label?.color ? colorId(v.label.color) : undefined;
     return new vscode.FileDecoration(compactAgo(v.lastActivity), v.label?.name, color ? new vscode.ThemeColor(color) : undefined);
   }
 }
 
 export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
 export const folderUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: FOLDER_SCHEME, path: `/${id}` });
-/** Theme colour contributed in package.json (contributes.colors) — the same hex as the folder icons. */
-export const folderColorId = (color: model.FolderColor): string => `sessionTree.folder.${color}`;
+/** Theme colour contributed in package.json (contributes.colors) — the same hex as the icons in media/. */
+export const colorId = (color: model.ColorName): string => `sessionTree.color.${color}`;
 
 export function escapeMd(s: string): string {
   return s.replace(/[\\`*_{}\[\]()#+\-.!|<>$]/g, (c) => `\\${c}`);

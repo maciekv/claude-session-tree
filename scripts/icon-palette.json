@@ -11,8 +11,8 @@
     "dark": ["#4d8dff", "#3fc8e0", "#b180d7", "#e06bce"],
     "light": ["#0057d9", "#00758f", "#7a3fb0", "#b0249b"]
   },
-  "folder": {
-    "dark": { "red": "#f87171", "orange": "#fb923c", "yellow": "#facc15", "green": "#4ade80", "blue": "#60a5fa", "purple": "#c084fc", "pink": "#f472b6", "gray": "#a1a1aa" },
-    "light": { "red": "#c42b2b", "orange": "#b84a0a", "yellow": "#8a6400", "green": "#16733a", "blue": "#1f5fd6", "purple": "#8a3fd1", "pink": "#c0266d", "gray": "#5f6068" }
+  "colors": {
+    "dark": { "red": "#f87171", "orange": "#fb923c", "yellow": "#facc15", "green": "#4ade80", "blue": "#60a5fa", "purple": "#c084fc", "pink": "#ec93d6", "gray": "#909098" },
+    "light": { "red": "#c42b2b", "orange": "#b84a0a", "yellow": "#8a6400", "green": "#16733a", "blue": "#1f5fd6", "purple": "#8a3fd1", "pink": "#c5169a", "gray": "#62626a" }
   }
 }

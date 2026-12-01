@@ -2,7 +2,7 @@
   "name": "session-tree-for-claude-code",
   "displayName": "Session Tree for Claude Code",
   "description": "Organize Claude Code sessions in folders, tag them with labels and see live status: working, waiting for you, done. Unofficial.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -103,6 +103,12 @@
         "icon": "$(tag)"
       },
       {
+        "command": "sessionTree.manageLabels",
+        "title": "Manage Labels…",
+        "category": "Session Tree",
+        "icon": "$(tag)"
+      },
+      {
         "command": "sessionTree.moveTo",
         "title": "Move to Folder…",
         "category": "Session Tree"
@@ -172,6 +178,11 @@
           "command": "sessionTree.uninstallHooks",
           "when": "view == sessionTree.view",
           "group": "9_hooks@2"
+        },
+        {
+          "command": "sessionTree.manageLabels",
+          "when": "view == sessionTree.view",
+          "group": "7_labels@1"
         },
         {
           "command": "sessionTree.openSettings",
@@ -339,8 +350,8 @@
     ],
     "colors": [
       {
-        "id": "sessionTree.folder.red",
-        "description": "Name of a folder coloured “red” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.red",
+        "description": "Colour “red” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
           "dark": "#f87171",
           "light": "#c42b2b",
@@ -349,8 +360,8 @@
         }
       },
       {
-        "id": "sessionTree.folder.orange",
-        "description": "Name of a folder coloured “orange” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.orange",
+        "description": "Colour “orange” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
           "dark": "#fb923c",
           "light": "#b84a0a",
@@ -359,8 +370,8 @@
         }
       },
       {
-        "id": "sessionTree.folder.yellow",
-        "description": "Name of a folder coloured “yellow” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.yellow",
+        "description": "Colour “yellow” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
           "dark": "#facc15",
           "light": "#8a6400",
@@ -369,8 +380,8 @@
         }
       },
       {
-        "id": "sessionTree.folder.green",
-        "description": "Name of a folder coloured “green” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.green",
+        "description": "Colour “green” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
           "dark": "#4ade80",
           "light": "#16733a",
@@ -379,8 +390,8 @@
         }
       },
       {
-        "id": "sessionTree.folder.blue",
-        "description": "Name of a folder coloured “blue” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.blue",
+        "description": "Colour “blue” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
           "dark": "#60a5fa",
           "light": "#1f5fd6",
@@ -389,8 +400,8 @@
         }
       },
       {
-        "id": "sessionTree.folder.purple",
-        "description": "Name of a folder coloured “purple” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.purple",
+        "description": "Colour “purple” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
           "dark": "#c084fc",
           "light": "#8a3fd1",
@@ -399,23 +410,23 @@
         }
       },
       {
-        "id": "sessionTree.folder.pink",
-        "description": "Name of a folder coloured “pink” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.pink",
+        "description": "Colour “pink” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
-          "dark": "#f472b6",
-          "light": "#c0266d",
-          "highContrast": "#f472b6",
-          "highContrastLight": "#c0266d"
+          "dark": "#ec93d6",
+          "light": "#c5169a",
+          "highContrast": "#ec93d6",
+          "highContrastLight": "#c5169a"
         }
       },
       {
-        "id": "sessionTree.folder.gray",
-        "description": "Name of a folder coloured “grey” in Session Tree (the icon uses the same colour).",
+        "id": "sessionTree.color.gray",
+        "description": "Colour “grey” of folders and labels in Session Tree: the folder icon, the folder name and the name of a labelled session.",
         "defaults": {
-          "dark": "#a1a1aa",
-          "light": "#5f6068",
-          "highContrast": "#a1a1aa",
-          "highContrastLight": "#5f6068"
+          "dark": "#909098",
+          "light": "#62626a",
+          "highContrast": "#909098",
+          "highContrastLight": "#62626a"
         }
       }
     ]

@@ -201,30 +201,60 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     store.commit();
   });
 
+  /** Icon of a palette colour: a filled folder (folder colours) or a dot (labels). */
+  const colorIcon = (kind: 'folder' | 'label', c: model.ColorName) => {
+    const file = (theme: string) =>
+      vscode.Uri.joinPath(ctx.extensionUri, 'media', kind, kind === 'folder' ? `${c}-closed-${theme}.svg` : `${c}-${theme}.svg`);
+    return { light: file('light'), dark: file('dark') };
+  };
+
+  /**
+   * The colour picker of folders and labels. Opens on the current colour (or the suggested one).
+   * undefined = cancelled, null = no colour.
+   */
+  const pickColor = (kind: 'folder' | 'label', title: string, current?: model.ColorName | null, suggested?: model.ColorName | null) =>
+    new Promise<model.ColorName | null | undefined>((resolve) => {
+      type Item = vscode.QuickPickItem & { color: model.ColorName | null };
+      const items: Item[] = [
+        ...model.COLORS.map((c): Item => ({
+          label: model.COLOR_NAMES[c],
+          description: c === current ? 'current' : c === suggested && current === undefined ? 'suggested' : undefined,
+          iconPath: colorIcon(kind, c),
+          color: c,
+        })),
+        { label: '', kind: vscode.QuickPickItemKind.Separator, color: null },
+        {
+          label: kind === 'folder' ? 'No colour' : 'No colour (normal text)',
+          description: current === null ? 'current' : undefined,
+          iconPath: new vscode.ThemeIcon(kind === 'folder' ? 'folder' : 'circle-outline'),
+          color: null,
+        },
+      ];
+      const qp = vscode.window.createQuickPick<Item>();
+      qp.items = items;
+      qp.placeholder = title;
+      const active = items.find((it) => it.kind !== vscode.QuickPickItemKind.Separator && it.color === (current !== undefined ? current : suggested));
+      if (active) qp.activeItems = [active];
+      let picked: model.ColorName | null | undefined;
+      qp.onDidAccept(() => {
+        picked = qp.selectedItems[0]?.color;
+        qp.hide();
+      });
+      qp.onDidHide(() => {
+        qp.dispose();
+        resolve(picked);
+      });
+      qp.show();
+    });
+
   reg('sessionTree.setFolderColor', async (node?: Node, nodes?: Node[]) => {
     const folders = selection(node, nodes).flatMap((n) => (n.kind === 'folder' && store.state.folders[n.id] ? [n.id] : []));
     if (!folders.length) return;
-    const current = folders.length === 1 ? store.state.folders[folders[0]].color : undefined;
-    type Item = vscode.QuickPickItem & { color: model.FolderColor | null };
-    const icon = (c: string) => ({
-      light: vscode.Uri.joinPath(ctx.extensionUri, 'media', 'folder', `${c}-closed-light.svg`),
-      dark: vscode.Uri.joinPath(ctx.extensionUri, 'media', 'folder', `${c}-closed-dark.svg`),
-    });
-    const items: Item[] = [
-      ...model.FOLDER_COLORS.map((c): Item => ({
-        label: model.FOLDER_COLOR_NAMES[c],
-        description: c === current ? 'current' : undefined,
-        iconPath: icon(c),
-        color: c,
-      })),
-      { label: '', kind: vscode.QuickPickItemKind.Separator, color: null },
-      { label: 'No colour', description: current ? undefined : 'current', iconPath: new vscode.ThemeIcon('folder'), color: null },
-    ];
-    const pick = await vscode.window.showQuickPick(items, {
-      placeHolder: folders.length > 1 ? `Colour for ${folders.length} folders` : `Colour for “${store.state.folders[folders[0]].name}”`,
-    });
-    if (!pick) return;
-    for (const id of folders) model.setFolderColor(store.state, id, pick.color);
+    const current = folders.length === 1 ? store.state.folders[folders[0]].color ?? null : undefined;
+    const title = folders.length > 1 ? `Colour for ${folders.length} folders` : `Colour for “${store.state.folders[folders[0]].name}”`;
+    const color = await pickColor('folder', title, current);
+    if (color === undefined) return;
+    for (const id of folders) model.setFolderColor(store.state, id, color);
     store.commit();
   });
 
@@ -260,29 +290,110 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     if (rejected) void vscode.window.showWarningMessage('A folder cannot be moved into itself.');
   });
 
+  const labelIcon = (l: model.LabelDef) => (l.color ? colorIcon('label', l.color) : new vscode.ThemeIcon('circle-outline'));
+  const labelUse = (id: string) => Object.values(store.state.labels).filter((l) => l === id).length;
+
+  /** Name, then colour (the first free one suggested). undefined = cancelled. */
+  const createLabel = async (): Promise<model.LabelDef | undefined> => {
+    const s = store.state;
+    const name = await vscode.window.showInputBox({
+      prompt: 'New label',
+      placeHolder: 'e.g. Blocked, Waiting for testing',
+      validateInput: (v) => (!v.trim() ? 'Enter a name' : model.findLabelByName(s, v) ? 'A label with this name already exists' : undefined),
+    });
+    if (!name) return undefined;
+    const color = await pickColor('label', `Colour for “${name.trim()}”`, undefined, model.suggestLabelColor(s));
+    if (color === undefined) return undefined;
+    return model.addLabel(s, name, color);
+  };
+
   reg('sessionTree.setLabel', async (node?: Node, nodes?: Node[]) => {
     const ids = sessionIds(node, nodes);
     if (!ids.length) return;
     const s = store.state;
     const current = ids.length === 1 ? s.labels[ids[0]] : undefined;
-    type Item = vscode.QuickPickItem & { action: 'set' | 'clear' | 'new'; id?: string };
+    type Item = vscode.QuickPickItem & { action: 'set' | 'clear' | 'new' | 'manage'; id?: string };
     const items: Item[] = [
-      ...s.labelDefs.map((l): Item => ({ label: `${l.id === current ? '$(check)' : '$(tag)'} ${l.name}`, action: 'set', id: l.id })),
+      ...s.labelDefs.map((l): Item => ({ label: l.name, description: l.id === current ? 'current' : undefined, iconPath: labelIcon(l), action: 'set', id: l.id })),
       { label: '', kind: vscode.QuickPickItemKind.Separator, action: 'set' },
-      { label: '$(close) No label', action: 'clear' },
-      { label: '$(add) New label…', action: 'new' },
+      { label: 'No label', iconPath: new vscode.ThemeIcon('close'), action: 'clear' },
+      { label: 'New label…', iconPath: new vscode.ThemeIcon('add'), action: 'new' },
+      { label: 'Manage labels…', iconPath: new vscode.ThemeIcon('edit'), action: 'manage' },
     ];
     const pick = await vscode.window.showQuickPick(items, { placeHolder: ids.length > 1 ? `Label for ${ids.length} sessions` : 'Label' });
     if (!pick) return;
+    if (pick.action === 'manage') return vscode.commands.executeCommand('sessionTree.manageLabels');
     let labelId: string | null = null;
     if (pick.action === 'set') labelId = pick.id ?? null;
     if (pick.action === 'new') {
-      const name = await vscode.window.showInputBox({ prompt: 'New label', placeHolder: 'e.g. Blocked', validateInput: (v) => (v.trim() ? undefined : 'Enter a name') });
-      if (!name) return;
-      labelId = model.addLabel(s, name).id;
+      const def = await createLabel();
+      if (!def) return;
+      labelId = def.id;
     }
     for (const id of ids) model.setLabel(s, id, labelId);
     store.commit();
+  });
+
+  /** Rename, recolour or delete labels; the list comes back after each change until Esc. */
+  reg('sessionTree.manageLabels', async () => {
+    for (;;) {
+      const s = store.state;
+      type Item = vscode.QuickPickItem & { id?: string };
+      const items: Item[] = [
+        ...s.labelDefs.map((l): Item => {
+          const n = labelUse(l.id);
+          return { label: l.name, description: n ? `${n} session${n > 1 ? 's' : ''}` : undefined, iconPath: labelIcon(l), id: l.id };
+        }),
+        { label: '', kind: vscode.QuickPickItemKind.Separator },
+        { label: 'New label…', iconPath: new vscode.ThemeIcon('add') },
+      ];
+      const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Labels — pick one to rename, recolour or delete' });
+      if (!pick) return;
+      if (!pick.id) {
+        if (await createLabel()) store.commit();
+        continue;
+      }
+      const def = s.labelDefs.find((l) => l.id === pick.id);
+      if (!def) continue;
+      const action = await vscode.window.showQuickPick(
+        [
+          { label: 'Rename…', iconPath: new vscode.ThemeIcon('edit'), a: 'rename' as const },
+          { label: 'Change colour…', iconPath: new vscode.ThemeIcon('symbol-color'), a: 'color' as const },
+          { label: 'Delete', iconPath: new vscode.ThemeIcon('trash'), a: 'delete' as const },
+        ],
+        { placeHolder: `Label “${def.name}”` },
+      );
+      if (!action) continue;
+      if (action.a === 'rename') {
+        const name = await vscode.window.showInputBox({
+          prompt: `Rename label “${def.name}”`,
+          value: def.name,
+          validateInput: (v) => {
+            const other = model.findLabelByName(s, v);
+            return !v.trim() ? 'Enter a name' : other && other.id !== def.id ? 'A label with this name already exists' : undefined;
+          },
+        });
+        if (name && model.renameLabel(s, def.id, name)) store.commit();
+      } else if (action.a === 'color') {
+        const color = await pickColor('label', `Colour for “${def.name}”`, def.color);
+        if (color !== undefined) {
+          model.setLabelColor(s, def.id, color);
+          store.commit();
+        }
+      } else {
+        const n = labelUse(def.id);
+        if (n) {
+          const ok = await vscode.window.showWarningMessage(
+            `Delete label “${def.name}”?`,
+            { modal: true, detail: `It is removed from ${n} session${n > 1 ? 's' : ''}. The sessions stay.` },
+            'Delete',
+          );
+          if (ok !== 'Delete') continue;
+        }
+        model.deleteLabel(s, def.id);
+        store.commit();
+      }
+    }
   });
 
   reg('sessionTree.copyId', async (node?: Node, nodes?: Node[]) => {

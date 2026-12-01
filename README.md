@@ -3,14 +3,14 @@
 Keep many Claude Code sessions under control in VS Code:
 
 - **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete. **+** and the folder button on a folder add a session or a sub-folder inside it.
-- **Folder colours** — eight colours (right-click → *Folder Colour…*): the folder icon is filled with it and the name is shown in it. (VS Code does not let extensions colour the row background.)
+- **Folder colours** — the same eight colours as labels (right-click → *Folder Colour…*): the folder icon is filled with it and the name is shown in it. (VS Code does not let extensions colour the row background.) Themes can change them: `sessionTree.color.*` in `workbench.colorCustomizations`.
 - **A collapsed folder shows what is going on inside** — instead of the folder icon, the most urgent state of its sessions: waiting for you, then finished, then working (blinking), then no signal. The folder remembers whether it is collapsed.
 - **Live status** — the same conversation icon in every state:
   - both bubbles blink — working
   - orange bubble with "?" — waiting for you (permission, question, plan approval)
   - green bubble with a check — finished, not seen yet (clears when you open the tab)
   - dashed amber outline — no signal for a while (Claude Code may have stopped)
-- **Labels** — TODO / In progress / Testing / Done, or your own. Shown next to the session and as a coloured title.
+- **Labels** — board columns: To do / In progress / In review / Testing / Done, or your own. Shown next to the session and as the colour of its name. Only the stages where something is happening are coloured: To do keeps the normal text colour, Done is dimmed, and orange / green are left to the live status. Every label can be renamed, recoloured or deleted (*Manage Labels…*); a new label asks for its colour.
 - **One click** opens the session tab (or brings it to front).
 - **Go to next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter: questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
 - **Where it stopped** — hover a session: your last prompt, the beginning of Claude's reply and the git branch.
@@ -98,7 +98,7 @@ code --install-extension session-tree-for-claude-code-<version>.vsix
 
 CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.
 
-Icon colours are checked by `npm test` (folder colours too — at least 4.5:1, as they colour the folder name): at least 3:1 contrast with the sidebar (Dark / Light Modern and Dark+ / Light+), the working animation uses only cool hues (green, orange and yellow mean finished, waiting and no signal), and finished vs waiting stay apart under simulated deuteranopia and protanopia — their glyphs (✓, ?) differ as well.
+Icon colours are checked by `npm test` (folder and label colours too — at least 4.5:1, as they colour names; the default labels stay apart in pairs also under simulated deuteranopia and protanopia): at least 3:1 contrast with the sidebar (Dark / Light Modern and Dark+ / Light+), the working animation uses only cool hues (green, orange and yellow mean finished, waiting and no signal), and finished vs waiting stay apart under simulated deuteranopia and protanopia — their glyphs (✓, ?) differ as well.
 
 None of what this extension uses from Claude Code is a public API (command ids, the tab type, transcript lines, hook payloads). `npm run compat` checks the installed Claude Code for all of it; the *Claude Code compatibility* workflow does the same every Monday against the latest version from the Marketplace, so a breaking change shows up as a failed run before users notice.
 

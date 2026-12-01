@@ -121,7 +121,7 @@ console.log(`6 icons in ${statusOut}`);
 // Every folder row has an SVG icon — closed or opened, plain (outline like codicon folder) or in the
 // colour picked for it (filled) — and a collapsed folder shows the status of what is inside instead:
 // VS Code indents sessions differently when only some folders have an icon, so all of them must.
-const FOLDER_COLORS = COLORS.folder;
+const FOLDER_COLORS = COLORS.colors; // shared with labels
 const CLOSED = 'M1.5 12.5V3.5A1 1 0 0 1 2.5 2.5H5.79L7.29 4H13.5A1 1 0 0 1 14.5 5V12.5A1 1 0 0 1 13.5 13.5H2.5A1 1 0 0 1 1.5 12.5Z';
 const CLOSED_LINE = 'M1.5 6.5H14.5'; // where the tab meets the body
 const OPENED_BACK = 'M1.5 12.5V3.5A1 1 0 0 1 2.5 2.5H5.79L7.29 4H12.5A1 1 0 0 1 13.5 5V6.5';
@@ -158,3 +158,18 @@ for (const kind of ['closed', 'opened']) {
   }
 }
 console.log(`${folderIcons} icons in ${folderOut}`);
+
+// ---- label colours ------------------------------------------------------------------------------
+// A dot per palette colour for the label and colour pickers (the label itself colours the session name).
+const labelOut = path.join(__dirname, '..', 'media', 'label');
+fs.rmSync(labelOut, { recursive: true, force: true });
+fs.mkdirSync(labelOut, { recursive: true });
+for (const theme of ['dark', 'light']) {
+  for (const [name, c] of Object.entries(FOLDER_COLORS[theme])) {
+    fs.writeFileSync(
+      path.join(labelOut, `${name}-${theme}.svg`),
+      `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n  <circle cx="8" cy="8" r="4.5" fill="${c}"/>\n</svg>\n`,
+    );
+  }
+}
+console.log(`${Object.keys(FOLDER_COLORS.dark).length * 2} icons in ${labelOut}`);

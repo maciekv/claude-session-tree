@@ -209,13 +209,16 @@ test('folders: add, nest, refuse cycles, delete moves content up', () => {
 
 test('labels: defaults, custom, invalid ids ignored', () => {
   const s = model.emptyState();
-  assert.deepEqual(s.labelDefs.map((l) => l.name), ['TODO', 'In progress', 'Testing', 'Done']);
+  assert.deepEqual(s.labelDefs.map((l) => l.name), ['To do', 'In progress', 'In review', 'Testing', 'Done']);
+  assert.deepEqual(s.labelDefs.map((l) => l.color), [null, 'blue', 'pink', 'yellow', 'gray'], 'no orange / green — status colours');
   model.setLabel(s, 'S1', 'testing');
   assert.equal(s.labels.S1, 'testing');
   model.setLabel(s, 'S1', 'nope');
   assert.equal(s.labels.S1, undefined);
   const blocked = model.addLabel(s, 'Blocked');
+  assert.equal(blocked.color, 'red', 'first free colour suggested');
   assert.equal(model.addLabel(s, ' blocked ').id, blocked.id, 'same name → same label');
+  assert.equal(model.addLabel(s, 'Waiting', null).color, null);
   model.setLabel(s, 'S2', blocked.id);
   assert.equal(s.labels.S2, blocked.id);
 });
@@ -503,4 +506,59 @@ test('folders: colour and collapsed state are kept, checked and cleaned up', () 
   const junk = model.normalize({ folders: { f1: { name: 'X', parent: null, color: 'chartreuse' } }, collapsed: { f1: 'yes', gone: true, older: false } });
   assert.equal('color' in junk.folders.f1, false);
   assert.deepEqual(junk.collapsed, { older: false });
+});
+
+test('labels: rename, recolour, delete (also from sessions)', () => {
+  const s = model.emptyState();
+  model.setLabel(s, 'S1', 'review');
+  model.setLabel(s, 'S2', 'review');
+  model.setLabel(s, 'S3', 'done');
+  assert.equal(model.renameLabel(s, 'review', '  In code review '), true);
+  assert.equal(s.labelDefs.find((l) => l.id === 'review')!.name, 'In code review');
+  assert.equal(model.renameLabel(s, 'review', 'done'), false, 'name of another label');
+  assert.equal(model.renameLabel(s, 'review', '  '), false);
+  assert.equal(model.renameLabel(s, 'review', 'IN CODE REVIEW'), true, 'own name in other case is fine');
+  model.setLabelColor(s, 'review', 'purple');
+  assert.equal(s.labelDefs.find((l) => l.id === 'review')!.color, 'purple');
+  model.setLabelColor(s, 'review', 'magenta' as any);
+  assert.equal(s.labelDefs.find((l) => l.id === 'review')!.color, null);
+  assert.equal(model.deleteLabel(s, 'review'), 2);
+  assert.equal(s.labels.S1, undefined);
+  assert.equal(s.labels.S3, 'done');
+  assert.ok(!s.labelDefs.some((l) => l.id === 'review'));
+  const back = model.normalize(JSON.parse(JSON.stringify(s)));
+  assert.ok(!back.labelDefs.some((l) => l.id === 'review'), 'a deleted default does not come back');
+});
+
+test('labels: state of 0.1–0.4 (git colours) is migrated once', () => {
+  const v1 = {
+    v: 1,
+    labels: { S1: 'done', S2: 'l1', S3: 'testing' },
+    labelDefs: [
+      { id: 'todo', name: 'TODO', color: 'gitDecoration.submoduleResourceForeground' },
+      { id: 'progress', name: 'In progress', color: 'gitDecoration.modifiedResourceForeground' },
+      { id: 'testing', name: 'Testing', color: 'gitDecoration.conflictingResourceForeground' },
+      { id: 'done', name: 'Done', color: 'gitDecoration.addedResourceForeground' },
+      { id: 'l1', name: 'Blocked', color: 'gitDecoration.deletedResourceForeground' },
+      { id: 'l2', name: 'Odd', color: 'some.unknown.colour' },
+    ],
+  };
+  const s = model.normalize(v1);
+  assert.deepEqual(
+    s.labelDefs.map((l) => [l.id, l.name, l.color]),
+    [
+      ['todo', 'To do', null],
+      ['progress', 'In progress', 'blue'],
+      ['review', 'In review', 'pink'],
+      ['testing', 'Testing', 'yellow'],
+      ['done', 'Done', 'gray'],
+      ['l1', 'Blocked', 'red'],
+      ['l2', 'Odd', null],
+    ],
+  );
+  assert.deepEqual(s.labels, { S1: 'done', S2: 'l1', S3: 'testing' }, 'sessions keep their labels');
+  assert.equal(s.v, 2);
+  // once migrated, a v2 state is taken as it is
+  s.labelDefs = s.labelDefs.filter((l) => l.id !== 'review');
+  assert.ok(!model.normalize(JSON.parse(JSON.stringify(s))).labelDefs.some((l) => l.id === 'review'));
 });

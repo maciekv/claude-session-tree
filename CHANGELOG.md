@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- **Labels as board columns**: To do, In progress, **In review** (new), Testing, Done. Only the stages where something is happening are coloured — In progress blue, In review pink, Testing yellow; To do keeps the normal text colour and Done is dimmed, like a struck-through card. Orange and green stay reserved for the live status (waiting for you, finished), so a "Done" session no longer looks like a finished one.
+- **Choose the colour of a label**: a new label asks for its colour (a free one is suggested), and *Manage Labels…* (in the label picker and the **…** menu of the view) renames, recolours or deletes labels. The pickers show the colours.
+- Folders and labels share one palette of eight colours; pink and grey are adjusted so every two default labels stay apart also for red-green colour blindness (checked by `npm test`). The theme colour ids are now `sessionTree.color.*` (were `sessionTree.folder.*` in 0.4.0).
+- Labels of earlier versions are converted once: unchanged default labels get the new names and colours ("TODO" → "To do"), "In review" is added, your own labels keep their name and get the nearest palette colour.
+
 ## 0.4.0
 
 - **+ on a folder adds a sub-folder too**: next to "New Claude Session" there is "New Folder…", which creates the folder inside it.
