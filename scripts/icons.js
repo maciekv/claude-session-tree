@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 /*
- * Generates media/working/w<N>-<dark|light>.svg — the "working" icon: the same two speech bubbles
- * as the idle conversation icon, blinking alternately in changing colours. SVG images cannot run
- * scripts, so "random" = each bubble has its own period (the rhythm never repeats exactly) and
- * every session gets one of VARIANTS variants (colour order, tempo, phase) picked by its id.
+ * Generates every session icon from one drawing: the two speech bubbles of the idle conversation
+ * icon (codicon comment-discussion), so all states look like one set.
+ *
+ * media/working/w<N>-<dark|light>.svg — working: both bubbles blink alternately in changing colours.
+ *   SVG images cannot run scripts, so "random" = each bubble has its own period (the rhythm never
+ *   repeats exactly) and every session gets one of VARIANTS variants picked by its id.
+ * media/status/<state>-<dark|light>.svg — the same bubbles in the theme's icon colour plus one sign:
+ *   waiting = orange dot in the corner (like a notification), done = green check badge in the same
+ *   corner, stale = dashed amber outline (the connection broke off).
  */
 const fs = require('fs');
 const path = require('path');
@@ -67,3 +72,37 @@ for (let v = 0; v < VARIANTS; v++) {
   }
 }
 console.log(`${VARIANTS * 2} icons in ${out}`);
+
+// ---- status icons -------------------------------------------------------------------------------
+// VS Code's default icon colour and its chart colours (charts.orange / green / yellow) per theme.
+const STATUS_COLORS = {
+  dark: { fg: '#c5c5c5', orange: '#d18616', green: '#89d185', yellow: '#cca700', onGreen: '#1e1e1e' },
+  light: { fg: '#424242', orange: '#d18616', green: '#388a34', yellow: '#bf8803', onGreen: '#ffffff' },
+};
+const BADGE = { cx: 13, cy: 3, r: 3, gap: 3.6 }; // top-right corner, clear of the front bubble
+
+function statusSvg(state, c) {
+  const badge = state === 'waiting' || state === 'done';
+  const stroke = state === 'stale' ? c.yellow : c.fg;
+  const dash = state === 'stale' ? ' stroke-dasharray="2 1.5"' : '';
+  const gap = badge ? `<circle cx="${BADGE.cx}" cy="${BADGE.cy}" r="${BADGE.gap}" fill="#000"/>` : '';
+  let s =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n` +
+    `  <mask id="b"><rect width="16" height="16" fill="#fff"/><path d="${FRONT}" fill="#000" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/>${gap}</mask>\n` +
+    (badge ? `  <mask id="f"><rect width="16" height="16" fill="#fff"/>${gap}</mask>\n` : '') +
+    `  <path d="${BACK}" fill="none" stroke="${stroke}" stroke-width="1" stroke-linejoin="round"${dash} mask="url(#b)"/>\n` +
+    `  <path d="${FRONT}" fill="none" stroke="${stroke}" stroke-width="1" stroke-linejoin="round"${dash}${badge ? ' mask="url(#f)"' : ''}/>\n`;
+  if (state === 'waiting') s += `  <circle cx="${BADGE.cx}" cy="${BADGE.cy}" r="${BADGE.r}" fill="${c.orange}"/>\n`;
+  if (state === 'done') {
+    s += `  <circle cx="${BADGE.cx}" cy="${BADGE.cy}" r="${BADGE.r}" fill="${c.green}"/>\n`;
+    s += `  <path d="M11.6 3.05L12.6 4.05L14.4 2.15" fill="none" stroke="${c.onGreen}" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>\n`;
+  }
+  return s + `</svg>\n`;
+}
+
+const statusOut = path.join(__dirname, '..', 'media', 'status');
+fs.mkdirSync(statusOut, { recursive: true });
+for (const state of ['waiting', 'done', 'stale']) {
+  for (const theme of ['dark', 'light']) fs.writeFileSync(path.join(statusOut, `${state}-${theme}.svg`), statusSvg(state, STATUS_COLORS[theme]));
+}
+console.log(`6 icons in ${statusOut}`);

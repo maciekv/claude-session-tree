@@ -3,11 +3,11 @@
 Keep many Claude Code sessions under control in VS Code:
 
 - **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete.
-- **Live status** — see at a glance which session is working, waiting for you, or finished:
-  - 💬 working (both bubbles blink)
-  - 🔔 waiting for you (permission, question, plan approval)
-  - ✓ finished — not seen yet (clears when you open the tab)
-  - ⌚ no signal for a while (e.g. Claude was stopped)
+- **Live status** — the same conversation icon in every state, with one sign:
+  - both bubbles blink — working
+  - orange dot — waiting for you (permission, question, plan approval)
+  - green check — finished, not seen yet (clears when you open the tab)
+  - dashed amber outline — no signal for a while (Claude Code may have stopped)
 - **Labels** — TODO / In progress / Testing / Done, or your own. Shown next to the session and as a coloured title.
 - **One click** opens the session tab (or brings it to front).
 - **Go to next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter: questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.

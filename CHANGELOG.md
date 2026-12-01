@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.1
+
+- One icon set: waiting, finished and no signal are the conversation icon with one sign — an orange dot, a green check badge, a dashed amber outline — instead of a bell, a filled green circle and a watch.
+- "No signal" says what it means: Claude Code may have stopped.
+
 ## 0.3.0
 
 - **Check Setup** (Command Palette or **…** in the view): a report on Claude Code, the hooks (installed, current, running on this machine, last event), settings that switch hooks off (`disableAllHooks`, managed `allowManagedHooksOnly`), silent hooks, Restricted Mode and the transcripts of this folder — each problem with what to do. **Copy Report** gives text without conversation content, home folder as `~`.

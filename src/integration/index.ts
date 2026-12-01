@@ -79,9 +79,14 @@ export async function run(): Promise<void> {
     assert.ok(fs.existsSync(aIcon.dark.fsPath) && fs.existsSync(aIcon.light.fsPath), 'icon files are packaged');
     const again = provider.getTreeItem({ kind: 'session', id: byTitle('Session A')!.id }).iconPath as { dark: vscode.Uri };
     assert.equal(again.dark.path, aIcon.dark.path, 'same session → same variant');
-    assert.equal(icons['Session B'], 'bell-dot');
-    assert.equal(icons['Session C'], 'pass-filled');
-    assert.equal(icons['Session S'], 'watch');
+    const statusFile = (title: string) => {
+      const ic = provider.getTreeItem({ kind: 'session', id: byTitle(title)!.id }).iconPath as { light: vscode.Uri; dark: vscode.Uri };
+      assert.ok(fs.existsSync(ic.dark.fsPath) && fs.existsSync(ic.light.fsPath), `${title}: icon files are packaged`);
+      return path.basename(ic.dark.path);
+    };
+    assert.equal(statusFile('Session B'), 'waiting-dark.svg', 'waiting = bubbles + orange dot');
+    assert.equal(statusFile('Session C'), 'done-dark.svg', 'done = bubbles + green check');
+    assert.equal(statusFile('Session S'), 'stale-dark.svg', 'no signal = dashed bubbles');
     assert.equal(icons['Session D'], 'comment-discussion', 'idle = conversation icon');
     const d = byTitle('Session D')!;
     const dimmed = (id: string) => {

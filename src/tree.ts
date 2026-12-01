@@ -14,7 +14,7 @@ const STATUS: Record<Status, { icon: string; color?: string; text: string }> = {
   running: { icon: 'comment-discussion', color: 'charts.blue', text: 'Working' },
   waiting: { icon: 'bell-dot', color: 'charts.orange', text: 'Waiting for you' },
   done: { icon: 'pass-filled', color: 'charts.green', text: 'Finished — not seen yet' },
-  stale: { icon: 'watch', color: 'charts.yellow', text: 'No signal from Claude Code' },
+  stale: { icon: 'debug-disconnect', color: 'charts.yellow', text: 'No signal for a while — Claude Code may have stopped' },
   idle: { icon: 'circle-outline', text: 'Idle' },
 };
 
@@ -26,7 +26,7 @@ export function reduceMotion(): boolean {
 /** Title colours of a working session — the theme versions of the colours in the blinking icon. */
 export const BLINK_COLORS = ['charts.blue', 'charts.orange', 'charts.green', 'charts.purple', 'charts.yellow'];
 
-/** Number of generated variants in media/working (keep in sync with scripts/working-icons.js). */
+/** Number of generated variants in media/working (keep in sync with scripts/icons.js). */
 const WORKING_VARIANTS = 8;
 
 /** Shared element objects: VS Code finds tree elements by identity, which row-level refreshes rely on. */
@@ -56,7 +56,20 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     store.onDidChange(() => this.onStoreChange());
   }
 
-  /** Working: the conversation icon with both bubbles blinking in changing colours (media/working, scripts/working-icons.js). */
+  /**
+   * Waiting / done / no signal: the same two bubbles plus one sign — orange dot, green check badge,
+   * dashed amber outline (media/status, scripts/icons.js), so every state looks like one set.
+   */
+  private statusIcon(status: 'waiting' | 'done' | 'stale'): vscode.TreeItem['iconPath'] {
+    const st = STATUS[status];
+    if (!this.extensionUri) return new vscode.ThemeIcon(st.icon, st.color ? new vscode.ThemeColor(st.color) : undefined);
+    return {
+      light: vscode.Uri.joinPath(this.extensionUri, 'media', 'status', `${status}-light.svg`),
+      dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'status', `${status}-dark.svg`),
+    };
+  }
+
+  /** Working: the conversation icon with both bubbles blinking in changing colours (media/working, scripts/icons.js). */
   private workingIcon(sessionId: string): vscode.TreeItem['iconPath'] {
     if (!this.extensionUri || reduceMotion()) return new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('charts.blue'));
     let h = 0;
@@ -263,13 +276,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     item.id = `s:${node.id}`;
     item.contextValue = 'session';
     if (!v) return item;
-    const st = STATUS[v.status];
-    item.iconPath =
-      v.status === 'idle'
-        ? this.idleIcon(v)
-        : v.status === 'running'
-          ? this.workingIcon(v.id)
-          : new vscode.ThemeIcon(st.icon, st.color ? new vscode.ThemeColor(st.color) : undefined);
+    item.iconPath = v.status === 'idle' ? this.idleIcon(v) : v.status === 'running' ? this.workingIcon(v.id) : this.statusIcon(v.status);
     item.resourceUri = sessionUri(v.id);
     // The time is a decoration badge (see SessionDecorations) so it stays visible in a narrow view.
     item.description = v.label?.name ?? '';
