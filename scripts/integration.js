@@ -5,7 +5,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const CODE = process.env.VSCODE_BIN || '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+const MAC_CODE = '/Applications/Visual Studio Code.app/Contents/MacOS/Code';
+
+/** VSCODE_BIN, the installed VS Code on macOS, or a downloaded one (VSCODE_VERSION, default stable — e.g. in CI). */
+async function codeBinary() {
+  if (process.env.VSCODE_BIN) return process.env.VSCODE_BIN;
+  if (process.platform === 'darwin' && !process.env.VSCODE_VERSION && fs.existsSync(MAC_CODE)) return MAC_CODE;
+  const { downloadAndUnzipVSCode } = require('@vscode/test-electron');
+  return downloadAndUnzipVSCode(process.env.VSCODE_VERSION || 'stable');
+}
 const root = path.resolve(__dirname, '..');
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'st-int-')));
 const ws = path.join(tmp, 'workspace');
@@ -53,28 +61,38 @@ const result = path.join(tmp, 'result.json');
 const env = { ...process.env, CLAUDE_CONFIG_DIR: claude, ST_RESULT: result };
 for (const k of Object.keys(env)) if (k.startsWith('VSCODE_') || k.startsWith('ELECTRON_')) delete env[k];
 
-const r = spawnSync(
-  CODE,
-  [
-    ws,
-    `--extensionDevelopmentPath=${root}`,
-    `--extensionTestsPath=${path.join(root, 'out', 'integration', 'index.js')}`,
-    `--user-data-dir=${path.join(tmp, 'user-data')}`,
-    `--extensions-dir=${path.join(tmp, 'extensions')}`,
-    '--disable-extensions',
-    '--skip-welcome',
-    '--skip-release-notes',
-    '--disable-workspace-trust',
-    '--new-window',
-  ],
-  { env, encoding: 'utf8', timeout: 120_000 },
-);
-const out = fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, 'utf8')) : { ok: false, error: 'no result file' };
-console.log(out.log ? out.log.join('\n') : '');
-if (!out.ok) {
-  console.log('FAILED:', out.error);
-  console.log('exit', r.status, r.signal, (r.stderr || '').split('\n').filter((l) => /error|Error/.test(l)).slice(-10).join('\n'));
-  process.exit(1);
+async function main() {
+  const CODE = await codeBinary();
+  const r = spawnSync(
+    CODE,
+    [
+      // Ubuntu 24.04 blocks the Chromium sandbox for unprivileged users (CI runners).
+      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : []),
+      ws,
+      `--extensionDevelopmentPath=${root}`,
+      `--extensionTestsPath=${path.join(root, 'out', 'integration', 'index.js')}`,
+      `--user-data-dir=${path.join(tmp, 'user-data')}`,
+      `--extensions-dir=${path.join(tmp, 'extensions')}`,
+      '--disable-extensions',
+      '--skip-welcome',
+      '--skip-release-notes',
+      '--disable-workspace-trust',
+      '--new-window',
+    ],
+    { env, encoding: 'utf8', timeout: 120_000 },
+  );
+  const out = fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, 'utf8')) : { ok: false, error: 'no result file' };
+  console.log(out.log ? out.log.join('\n') : '');
+  if (!out.ok) {
+    console.log('FAILED:', out.error);
+    console.log('exit', r.status, r.signal, (r.stderr || '').split('\n').filter((l) => /error|Error/.test(l)).slice(-10).join('\n'));
+    process.exit(1);
+  }
+  console.log(`\nintegration OK (exit ${r.status}) — ${tmp}`);
+  fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(`\nintegration OK (exit ${r.status}) — ${tmp}`);
-fs.rmSync(tmp, { recursive: true, force: true });
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

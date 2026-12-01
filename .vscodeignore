@@ -7,3 +7,5 @@ tsconfig.json
 **/*.ts
 out/integration/**
 scripts/**
+.vscode-test/**
+.github/**

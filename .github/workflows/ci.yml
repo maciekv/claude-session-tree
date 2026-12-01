@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (VS Code ${{ matrix.vscode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1.90.0 = the oldest version package.json promises (engines.vscode)
+        vscode: ['1.90.0', 'stable']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Install zsh (the hook test runs in sh, bash and zsh)
+        run: sudo apt-get update -q && sudo apt-get install -y -q zsh
+      - name: Unit tests
+        run: npm test
+      - name: Integration test (real VS Code, fake Claude data)
+        run: xvfb-run -a npm run test:integration
+        env:
+          VSCODE_VERSION: ${{ matrix.vscode }}
+      - name: Package
+        if: matrix.vscode == 'stable'
+        run: npm run package
+      - uses: actions/upload-artifact@v7
+        if: matrix.vscode == 'stable'
+        with:
+          name: vsix
+          path: '*.vsix'
+          if-no-files-found: error

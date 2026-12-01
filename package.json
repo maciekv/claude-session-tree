@@ -247,7 +247,11 @@
         },
         "sessionTree.idleIcon": {
           "type": "string",
-          "enum": ["conversation", "dot", "none"],
+          "enum": [
+            "conversation",
+            "dot",
+            "none"
+          ],
           "enumDescriptions": [
             "Conversation icon: bright when the session is open in a tab, dimmed when it is only history.",
             "A plain circle.",
@@ -273,11 +277,14 @@
     "compile": "tsc -p .",
     "watch": "tsc -watch -p .",
     "test": "npm run compile && node --test out/test/",
-    "package": "vsce package --allow-missing-repository"
+    "package": "vsce package --allow-missing-repository",
+    "test:integration": "npm run compile && node scripts/integration.js"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
     "@types/vscode": "1.90.0",
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "3.9.2",
     "typescript": "^5.6.0"
   }
 }
