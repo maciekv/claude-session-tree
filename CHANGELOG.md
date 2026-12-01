@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.3
+
+- Status colours readable on light themes too: waiting and no signal were below 3:1 contrast; every icon colour is now at least 3.7:1 on Dark / Light Modern and Dark+ / Light+.
+- Finished is sea-green, so it stays apart from waiting (orange) for red-green colour blindness.
+- The working animation and the blinking title use only cool colours (blue, cyan, violet, magenta), so a working session never flashes the colour of finished, waiting or no signal.
+- Tests guard all of this (`npm test`).
+
 ## 0.3.2
 
 - Waiting and finished are easier to spot: the front bubble lights up — orange with "?", green with a check (cut out, so it works on any theme) — instead of a small corner badge.

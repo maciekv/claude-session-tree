@@ -23,8 +23,11 @@ export function reduceMotion(): boolean {
   return vscode.workspace.getConfiguration('workbench').get<string>('reduceMotion', 'auto') === 'on';
 }
 
-/** Title colours of a working session — the theme versions of the colours in the blinking icon. */
-export const BLINK_COLORS = ['charts.blue', 'charts.orange', 'charts.green', 'charts.purple', 'charts.yellow'];
+/**
+ * Title colours of a working session — cool theme colours like the blinking icon. Never green,
+ * orange or yellow: those mean finished / waiting / no signal.
+ */
+export const BLINK_COLORS = ['charts.blue', 'terminal.ansiCyan', 'charts.purple', 'terminal.ansiMagenta'];
 
 /** Number of generated variants in media/working (keep in sync with scripts/icons.js). */
 const WORKING_VARIANTS = 8;

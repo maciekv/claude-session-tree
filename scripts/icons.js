@@ -14,10 +14,10 @@ const fs = require('fs');
 const path = require('path');
 
 const VARIANTS = 8;
-const PALETTE = {
-  dark: ['#3794ff', '#d97757', '#73c991', '#c586c0', '#e2c08d'],
-  light: ['#0066b8', '#c25e3f', '#2e7d32', '#8f45a8', '#a46b00'],
-};
+// Colours live in scripts/icon-palette.json; src/test/icons.test.ts checks them (contrast with the
+// sidebar, working colours never a status hue, finished vs waiting apart for colour blindness).
+const COLORS = require('./icon-palette.json');
+const PALETTE = COLORS.working; // cool hues only: green / orange / amber are status colours, red is errors
 // back bubble (upper right) and front bubble (lower left), 1 px strokes on half pixels
 const BACK = 'M7 1.5H13A1.5 1.5 0 0 1 14.5 3V7A1.5 1.5 0 0 1 13 8.5V10.5L11 8.5H7A1.5 1.5 0 0 1 5.5 7V3A1.5 1.5 0 0 1 7 1.5Z';
 const FRONT = 'M3 5.5H9A1.5 1.5 0 0 1 10.5 7V11A1.5 1.5 0 0 1 9 12.5H5L3 14.5V12.5A1.5 1.5 0 0 1 1.5 11V7A1.5 1.5 0 0 1 3 5.5Z';
@@ -55,9 +55,9 @@ for (let v = 0; v < VARIANTS; v++) {
   const pFront = 1.2 + r() * 0.8; // 1.2–2.0 s
   let pBack = 1.4 + r() * 0.9; // 1.4–2.3 s
   if (Math.abs(pBack - pFront) < 0.3) pBack += 0.35; // different tempo = alternating, never in sync
-  const order = shuffled([0, 1, 2, 3, 4], r);
-  const frontIdx = order.slice(0, 4);
-  const backIdx = shuffled(order, r).slice(0, 4);
+  const order = shuffled(PALETTE.dark.map((_, i) => i), r);
+  const frontIdx = order;
+  const backIdx = shuffled(order, r);
   const offFront = -r() * pFront;
   const offBack = offFront - pBack / 2; // start half a blink apart: one dims while the other shines
   for (const theme of ['dark', 'light']) {
@@ -74,11 +74,8 @@ for (let v = 0; v < VARIANTS; v++) {
 console.log(`${VARIANTS * 2} icons in ${out}`);
 
 // ---- status icons -------------------------------------------------------------------------------
-// VS Code's default icon colour and its chart colours (charts.orange / green / yellow) per theme.
-const STATUS_COLORS = {
-  dark: { fg: '#c5c5c5', orange: '#d18616', green: '#89d185', yellow: '#cca700' },
-  light: { fg: '#424242', orange: '#d18616', green: '#388a34', yellow: '#bf8803' },
-};
+// fg = VS Code's icon colour (Dark / Light Modern); orange = waiting, green = finished, yellow = no signal.
+const STATUS_COLORS = COLORS.status;
 
 // Glyphs cut out of the filled front bubble (the background shows through, like codicon pass-filled).
 const GLYPH = {

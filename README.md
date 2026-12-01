@@ -90,10 +90,13 @@ npm test                      # compile + unit tests (node:test)
 npm run test:integration      # a throw-away VS Code with fake Claude data
 VSCODE_VERSION=1.90.0 npm run test:integration   # the oldest supported VS Code (downloaded)
 npm run package               # → session-tree-for-claude-code-<version>.vsix
+npm run icons                 # regenerate media/ from scripts/icons.js + scripts/icon-palette.json
 code --install-extension session-tree-for-claude-code-<version>.vsix
 ```
 
 CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.
+
+Icon colours are checked by `npm test`: at least 3:1 contrast with the sidebar (Dark / Light Modern and Dark+ / Light+), the working animation uses only cool hues (green, orange and yellow mean finished, waiting and no signal), and finished vs waiting stay apart under simulated deuteranopia and protanopia — their glyphs (✓, ?) differ as well.
 
 None of what this extension uses from Claude Code is a public API (command ids, the tab type, transcript lines, hook payloads). `npm run compat` checks the installed Claude Code for all of it; the *Claude Code compatibility* workflow does the same every Monday against the latest version from the Marketplace, so a breaking change shows up as a failed run before users notice.
 
