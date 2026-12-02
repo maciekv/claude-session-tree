@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.6.0
+## 0.6.1
+
+(0.6.0 was tagged, but not released: on Linux with VS Code 1.90 a finished sub-agent showed up only after the 20 s refresh. Each sub-agent folder now has its own file watcher.)
 
 - **Sub-agents under their session.** When Claude starts agents (Agent tool, workflows), the session opens up and lists them: the task, the kind (Explore, general-purpose, a workflow phase), what it is doing now — "Bash: Run the tests", "Edit tree.ts" — and how long it has been running. Working ones blink, an agent waiting for your permission shows "?", finished ones get a grey check and fold away after 3 minutes (at most 8 are kept). The session tooltip counts them. Click opens the session. Setting `sessionTree.showSubagents` turns it off.
 - The hook also writes each sub-agent's latest event to `state/<session>.agents/<agent>.json`, and the end of a sub-agent (SubagentStop, newly hooked) only there — it never changes the status of the session. Hooks of earlier versions are updated on start, with a backup of `settings.json`.

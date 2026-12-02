@@ -104,16 +104,10 @@ export class SessionStore implements vscode.Disposable {
     this.timer = setTimeout(() => this.refresh(), delay);
   }
 
-  private watch(dir: string, delay: number, recursive = false): void {
+  private watch(dir: string, delay: number): void {
     if (this.watchers.has(dir) || !fs.existsSync(dir)) return;
     try {
-      let w: fs.FSWatcher;
-      try {
-        w = fs.watch(dir, { persistent: false, recursive }, () => this.scheduleRefresh(delay));
-      } catch (err) {
-        if (!recursive) throw err;
-        w = fs.watch(dir, { persistent: false }, () => this.scheduleRefresh(delay)); // no recursive watching here
-      }
+      const w = fs.watch(dir, { persistent: false }, () => this.scheduleRefresh(delay));
       w.on('error', (err) => {
         this.log?.warn(`Stopped watching ${redact(dir)}: ${err.message} (the 20 s refresh continues)`);
         w.close();
@@ -182,6 +176,8 @@ export class SessionStore implements vscode.Disposable {
       } catch {
         continue;
       }
+      // one plain watcher per folder: recursive watching is unreliable on Linux with older Node
+      this.watch(sub, 150);
       let map = this.agentEvents.get(sid);
       if (!map) this.agentEvents.set(sid, (map = new Map()));
       const alive = new Set<string>();
@@ -218,6 +214,8 @@ export class SessionStore implements vscode.Disposable {
       if (!names.length) {
         try {
           fs.rmdirSync(sub);
+          this.watchers.get(sub)?.close();
+          this.watchers.delete(sub);
         } catch {
           /* not empty any more */
         }
@@ -228,7 +226,7 @@ export class SessionStore implements vscode.Disposable {
   refresh(): void {
     this.timer = undefined;
     for (const dir of this.projectDirs) this.watch(dir, 800);
-    this.watch(stateDir(), 150, true); // recursive: sub-agent events go to <session>.agents/
+    this.watch(stateDir(), 150);
     this.readEvents();
 
     const cfg = vscode.workspace.getConfiguration('sessionTree');
