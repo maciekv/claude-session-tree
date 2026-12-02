@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { findProjectDir, stateDir } from './core/paths';
+import { AgentView, collectAgents, describeAction, MetaIndex, visibleAgents } from './core/agents';
 import { effectiveStatus, HookEvent, isActivityEvent, parseHookPayload, Status } from './core/status';
 import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
 
@@ -12,6 +13,10 @@ const STATE_KEY = 'sessionTree.state.v1';
 const STATE_FILE_TTL_MS = 30 * 24 * 3600 * 1000;
 /** A new session appearing this soon after "New Claude Session" on a folder lands in that folder. */
 const PENDING_PLACEMENT_MS = 3 * 60 * 1000;
+/** Hook files of sub-agents are deleted after this long (state/<session>.agents/<agent>.json). */
+const AGENT_FILE_TTL_MS = 24 * 3600 * 1000;
+/** Sub-agents are looked for in sessions active this recently (or with sub-agent events). */
+const AGENT_SESSION_WINDOW_MS = 3 * 3600 * 1000;
 /** Sessions active within the same window keep a stable (alphabetical) order instead of swapping on every event. */
 export const SORT_WINDOW_MS = 10 * 60 * 1000;
 
@@ -27,6 +32,8 @@ export interface SessionView {
   label?: model.LabelDef;
   /** Last prompt, start of the last reply, git branch — for the tooltip. */
   resume?: Resume;
+  /** Sub-agents shown under the session: working ones and the ones that finished a moment ago. */
+  agents: AgentView[];
 }
 
 export class SessionStore implements vscode.Disposable {
@@ -41,6 +48,10 @@ export class SessionStore implements vscode.Disposable {
   private sessions = new Map<string, SessionView>();
   private events = new Map<string, HookEvent>();
   private eventStamps = new Map<string, number>();
+  /** session id → agent id → latest hook event of that sub-agent */
+  private agentEvents = new Map<string, Map<string, HookEvent>>();
+  private agentIndex = new Map<string, MetaIndex>();
+  private agentFirstSeen = new Map<string, number>();
   private transcripts = new TranscriptCache();
   private projectDirs: string[] = [];
   private watchers = new Map<string, fs.FSWatcher>();
@@ -93,10 +104,16 @@ export class SessionStore implements vscode.Disposable {
     this.timer = setTimeout(() => this.refresh(), delay);
   }
 
-  private watch(dir: string, delay: number): void {
+  private watch(dir: string, delay: number, recursive = false): void {
     if (this.watchers.has(dir) || !fs.existsSync(dir)) return;
     try {
-      const w = fs.watch(dir, { persistent: false }, () => this.scheduleRefresh(delay));
+      let w: fs.FSWatcher;
+      try {
+        w = fs.watch(dir, { persistent: false, recursive }, () => this.scheduleRefresh(delay));
+      } catch (err) {
+        if (!recursive) throw err;
+        w = fs.watch(dir, { persistent: false }, () => this.scheduleRefresh(delay)); // no recursive watching here
+      }
       w.on('error', (err) => {
         this.log?.warn(`Stopped watching ${redact(dir)}: ${err.message} (the 20 s refresh continues)`);
         w.close();
@@ -144,13 +161,74 @@ export class SessionStore implements vscode.Disposable {
         /* being replaced right now — next refresh */
       }
     }
+    this.readAgentEvents(dir, now, present);
     for (const file of [...this.eventStamps.keys()]) if (!present.has(file)) this.eventStamps.delete(file);
+  }
+
+  /** state/<session>.agents/<agent>.json — the latest event of every sub-agent. */
+  private readAgentEvents(dir: string, now: number, present: Set<string>): void {
+    let dirs: string[] = [];
+    try {
+      dirs = fs.readdirSync(dir).filter((n) => n.endsWith('.agents'));
+    } catch {
+      return;
+    }
+    for (const d of dirs) {
+      const sid = d.slice(0, -'.agents'.length);
+      const sub = path.join(dir, d);
+      let names: string[] = [];
+      try {
+        names = fs.readdirSync(sub).filter((n) => n.endsWith('.json'));
+      } catch {
+        continue;
+      }
+      let map = this.agentEvents.get(sid);
+      if (!map) this.agentEvents.set(sid, (map = new Map()));
+      const alive = new Set<string>();
+      for (const name of names) {
+        const file = path.join(sub, name);
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(file);
+        } catch {
+          continue;
+        }
+        if (now - st.mtimeMs > AGENT_FILE_TTL_MS) {
+          try {
+            fs.unlinkSync(file);
+          } catch {
+            /* ignore */
+          }
+          continue;
+        }
+        present.add(file);
+        const aid = name.slice(0, -'.json'.length);
+        alive.add(aid);
+        if (this.eventStamps.get(file) === st.mtimeMs) continue;
+        try {
+          const text = fs.readFileSync(file, 'utf8');
+          const ev = parseHookPayload(text, st.mtimeMs);
+          if (ev) map.set(aid, { ...ev, action: describeAction(text, ev.toolName) });
+          this.eventStamps.set(file, st.mtimeMs);
+        } catch {
+          /* being replaced right now — next refresh */
+        }
+      }
+      for (const aid of [...map.keys()]) if (!alive.has(aid)) map.delete(aid);
+      if (!names.length) {
+        try {
+          fs.rmdirSync(sub);
+        } catch {
+          /* not empty any more */
+        }
+      }
+    }
   }
 
   refresh(): void {
     this.timer = undefined;
     for (const dir of this.projectDirs) this.watch(dir, 800);
-    this.watch(stateDir(), 150);
+    this.watch(stateDir(), 150, true); // recursive: sub-agent events go to <session>.agents/
     this.readEvents();
 
     const cfg = vscode.workspace.getConfiguration('sessionTree');
@@ -159,8 +237,29 @@ export class SessionStore implements vscode.Disposable {
     const next = new Map<string, SessionView>();
     const dirSet = new Set(this.projectDirs);
 
+    const showAgents = cfg.get<boolean>('showSubagents', true);
+    /** Sub-agents of a recently active session (or of one whose agents sent events). */
+    const agentsOf = (id: string, projectDir: string | undefined, activityAt: number, event: HookEvent | undefined, interruptedAt?: number): AgentView[] => {
+      const events = this.agentEvents.get(id) ?? new Map<string, HookEvent>();
+      if (!showAgents || !projectDir || (!events.size && now - activityAt > AGENT_SESSION_WINDOW_MS)) return [];
+      let index = this.agentIndex.get(id);
+      if (!index) this.agentIndex.set(id, (index = new Map()));
+      const all = collectAgents({
+        dir: path.join(projectDir, id, 'subagents'),
+        sessionId: id,
+        events,
+        now,
+        staleAfterMs,
+        parentEvent: event,
+        parentInterruptedAt: interruptedAt,
+        index,
+        firstSeen: this.agentFirstSeen,
+      });
+      return visibleAgents(all, now);
+    };
+
     /** activityAt = last conversation message (or file time when the transcript has none). */
-    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume): SessionView => {
+    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string): SessionView => {
       const event = this.events.get(id);
       const status = effectiveStatus(event, {
         now,
@@ -179,6 +278,7 @@ export class SessionStore implements vscode.Disposable {
         folderId: this.state.placement[id],
         label: labelId ? this.state.labelDefs.find((l) => l.id === labelId) : undefined,
         resume,
+        agents: agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined),
       };
     };
 
@@ -187,7 +287,7 @@ export class SessionStore implements vscode.Disposable {
         const info = this.transcripts.read(file);
         if (info) {
           const resume = { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch };
-          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume));
+          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume, dir));
         }
       }
     }
@@ -196,7 +296,7 @@ export class SessionStore implements vscode.Disposable {
       if (next.has(ev.sessionId) || !ev.transcriptPath) continue;
       if (!dirSet.has(path.dirname(ev.transcriptPath)) || now - ev.at > 24 * 3600 * 1000) continue;
       if (ev.event === 'SessionEnd') continue;
-      next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false));
+      next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, path.dirname(ev.transcriptPath)));
     }
 
     // "New Claude Session" on a folder → the next new session goes there.
@@ -229,7 +329,16 @@ export class SessionStore implements vscode.Disposable {
     const cutoff = now - Math.max(0, days) * 24 * 3600 * 1000;
     const rows = [...this.sessions.values()]
       .map((v) =>
-        [v.id, v.title, v.status, v.folderId ?? '', v.label?.id ?? '', Math.floor(v.lastActivity / SORT_WINDOW_MS), v.lastActivity < cutoff ? 'o' : ''].join('\u0001'),
+        [
+          v.id,
+          v.title,
+          v.status,
+          v.folderId ?? '',
+          v.label?.id ?? '',
+          Math.floor(v.lastActivity / SORT_WINDOW_MS),
+          v.lastActivity < cutoff ? 'o' : '',
+          v.agents.map((a) => `${a.id}:${a.status}:${a.action ?? ''}:${a.description}`).join(','),
+        ].join('\u0001'),
       )
       .sort();
     return `${JSON.stringify(this.state.folders)}\u0002${JSON.stringify(this.state.labelDefs)}\u0002${rows.join('\u0002')}`;

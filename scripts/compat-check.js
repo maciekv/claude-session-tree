@@ -75,6 +75,7 @@ function check(dir) {
     ['transcript title lines', 'titles', inCli('"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt')],
     ['transcript message fields', 'last activity, branch, sub-agents', inCli('timestamp', 'gitBranch', 'isSidechain')],
     ['`[Request interrupted by user`', 'interrupted = idle', inCli('[Request interrupted by user')],
+    ['sub-agent hook fields and meta files', 'sub-agents under the session', inCli('agent_id', 'agent_type', 'agentType', 'requestShape', 'workflowPhase', 'subagents', '.meta.json')],
   ];
   if (!cliRel) results.push(['bundled `claude` binary', 'transcript / hook checks', ['resources/native-binary/claude']]);
   return { version: pkg.version, results };

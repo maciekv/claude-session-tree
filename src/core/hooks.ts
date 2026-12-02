@@ -14,6 +14,13 @@ export const HOOK_COMMAND =
   'h=$(head -c 8192); cat >/dev/null; ' +
   `s=$(printf '%s' "$h" | LC_ALL=C grep -o '"session_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4); ` +
   '[ -n "$s" ] || exit 0; ' +
+  // A sub-agent's events carry its agent_id before "tool_input" (so text Claude is writing cannot
+  // fake one): they also go to <session>.agents/<agent>.json. SubagentStop goes there only — the
+  // end of a sub-agent must not change the status of the session.
+  'p=${h%%\\"tool_input\\"*}; ' +
+  `a=$(printf '%s' "$p" | LC_ALL=C grep -o '"agent_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4); ` +
+  'if [ -n "$a" ]; then mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$d/$s.agents/$a.$$.tmp" && mv -f "$d/$s.agents/$a.$$.tmp" "$d/$s.agents/$a.json"; ' +
+  `case "$p" in *'"hook_event_name":"SubagentStop"'*) exit 0;; esac; fi; ` +
   // SessionStart also fires when VS Code reloads and Claude Code restores its tabs:
   // keep the status the session already has (finished / waiting) instead of resetting it.
   `case "$h" in *'"hook_event_name":"SessionStart"'*) [ -f "$d/$s.json" ] && exit 0;; esac; ` +
@@ -34,6 +41,7 @@ export const HOOK_SPECS: HookSpec[] = [
   { event: 'PermissionRequest', matcher: '*' },
   { event: 'Notification', matcher: 'permission_prompt|elicitation_dialog' },
   { event: 'Stop' },
+  { event: 'SubagentStop' },
   { event: 'PreCompact' },
   { event: 'SessionEnd' },
 ];

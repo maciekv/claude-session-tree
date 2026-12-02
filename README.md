@@ -10,6 +10,7 @@ Keep many Claude Code sessions under control in VS Code:
   - orange bubble with "?" — waiting for you (permission, question, plan approval)
   - green bubble with a check — finished, not seen yet (clears when you open the tab)
   - dashed amber outline — no signal for a while (Claude Code may have stopped)
+- **Sub-agents under their session** — when Claude starts agents (the Agent tool, workflows), the session opens up and shows them: what each one is for, its kind or workflow phase, what it is doing now ("Bash: Run the tests", "Edit tree.ts") and for how long. Working ones blink, one that needs your permission shows "?", finished ones get a grey check and fold away after a few minutes. Turn off with `sessionTree.showSubagents`.
 - **Labels** — board columns: To do / In progress / In review / Testing / Done, or your own. Shown next to the session and as the colour of its name. Only the stages where something is happening are coloured: To do keeps the normal text colour, Done is dimmed, and orange / green are left to the live status. Every label can be renamed, recoloured or deleted (*Manage Labels…*); a new label asks for its colour.
 - **One click** opens the session tab (or brings it to front).
 - **Go to next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter: questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
@@ -34,7 +35,8 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
 - Live status comes from [Claude Code hooks](https://code.claude.com/docs/en/hooks). On first start the extension offers to add them to `~/.claude/settings.json`:
   - a backup of `settings.json` is saved next to it,
   - your existing hooks are kept,
-  - each hook is one shell command that writes the latest event of a session to `~/.claude/session-tree/state/<session id>.json` (first 8 KB, overwritten every time), prints nothing and always exits 0.
+  - each hook is one shell command that writes the latest event of a session to `~/.claude/session-tree/state/<session id>.json` (first 8 KB, overwritten every time), prints nothing and always exits 0. Events of a sub-agent also go to `<session id>.agents/<agent id>.json` (kept for a day); its end (SubagentStop) only there.
+- Sub-agents: their description and kind come from Claude Code's `subagents/*.meta.json` next to the transcript. The tree shows only the name of a file a sub-agent works on and the description of a shell command (or just its program) — never paths or command lines, so it is safe on a shared screen.
 - Folders (with their colour and collapsed state), labels and "seen" state are stored in VS Code's workspace storage.
 - Nothing leaves your computer. No telemetry.
 
@@ -59,6 +61,7 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 - `sessionTree.staleMinutes` (15) — a working session with no signal for this long is shown as "no signal".
 - `sessionTree.idleIcon` (conversation) — icon of idle sessions: `conversation` (bright when open in a tab, dimmed when only history), `dot` or `none`.
 - `sessionTree.showConversationInTooltip` (true) — last prompt and reply in the tooltip; turn off if you share your screen.
+- `sessionTree.showSubagents` (true) — sub-agents under their session.
 - `sessionTree.animateWorkingTitle` (false) — the title of a working session blinks in changing colours.
 - `sessionTree.showStatusBar` (true)
 

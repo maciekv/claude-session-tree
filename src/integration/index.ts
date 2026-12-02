@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as model from '../core/model';
 import type { Api } from '../extension';
-import { BLINK_COLORS, folderUri, sessionUri, type Node, type SessionTreeProvider } from '../tree';
+import { agentUri, BLINK_COLORS, folderUri, sessionUri, type Node, type SessionTreeProvider } from '../tree';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -65,6 +65,30 @@ export async function run(): Promise<void> {
     assert.equal(byTitle('Session D')?.status, 'idle');
     step(`statuses (${store.all().length} sessions)`);
 
+    // sub-agents hang under their session: the working one blinks, the finished one is dimmed
+    {
+      const sa = byTitle('Session A')!;
+      assert.deepEqual(sa.agents.map((x) => [x.id, x.status]), [['ag1', 'running'], ['ag2', 'done']]);
+      assert.equal(provider.getTreeItem(provider.sessionNode(sa.id)).collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+      const kids = provider.getChildren(provider.sessionNode(sa.id));
+      assert.deepEqual(kids.map((k) => (k.kind === 'agent' ? k.id : '?')), ['ag1', 'ag2']);
+      const working = provider.getTreeItem(kids[0]);
+      assert.equal(working.label, 'Find the callers');
+      assert.equal(working.description, 'Explore · Bash: Run the tests');
+      assert.match(iconFile(working) ?? '', /^w\d-dark\.svg$/, 'blinking like a working session');
+      assert.equal(iconId(provider.getTreeItem(kids[1])), 'check');
+      assert.equal(provider.getParent(kids[0]), provider.sessionNode(sa.id));
+      assert.ok(decorations.provideFileDecoration(agentUri(sa.id, 'ag1'))?.badge, 'working time badge');
+      assert.equal((decorations.provideFileDecoration(agentUri(sa.id, 'ag2'))?.color as { id?: string } | undefined)?.id, 'disabledForeground');
+      assert.equal(provider.getTreeItem(provider.sessionNode(byTitle('Session B')!.id)).collapsibleState, vscode.TreeItemCollapsibleState.None);
+      // SubagentStop → finished, the session itself unchanged
+      const f = path.join(process.env.CLAUDE_CONFIG_DIR!, 'session-tree', 'state', `${sa.id}.agents`, 'ag1.json');
+      fs.writeFileSync(f, JSON.stringify({ session_id: sa.id, agent_id: 'ag1', hook_event_name: 'SubagentStop' }));
+      await until(() => store.get(sa.id)?.agents.find((x) => x.id === 'ag1')?.status === 'done', 'SubagentStop of the agent', 5000);
+      assert.equal(store.get(sa.id)?.status, 'running');
+      step('sub-agents under the session');
+    }
+
     let tree = walk(provider);
     const rootKinds = provider.getChildren().map((n) => n.kind);
     assert.equal(rootKinds[0], 'setup', '"Turn on live status" row first while hooks are missing');
@@ -72,8 +96,9 @@ export async function run(): Promise<void> {
     assert.ok(rootKinds.includes('older'), 'Older node');
     assert.equal(iconFile(provider.getTreeItem({ kind: 'older' })), 'closed-dark.svg', 'Older looks like a folder (same indentation)');
     for (const t of tree) {
-      if (t.node.kind !== 'folder' && t.node.kind !== 'older' && t.item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
-        throw new Error('only folders may be collapsible');
+      const withAgents = t.node.kind === 'session' && (store.get(t.node.id)?.agents.length ?? 0) > 0;
+      if (t.node.kind !== 'folder' && t.node.kind !== 'older' && !withAgents && t.item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
+        throw new Error('only folders and sessions with sub-agents may be collapsible');
       }
     }
     const older = provider.getChildren({ kind: 'older' });

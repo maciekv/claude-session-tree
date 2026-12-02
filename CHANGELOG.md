@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- **Sub-agents under their session.** When Claude starts agents (Agent tool, workflows), the session opens up and lists them: the task, the kind (Explore, general-purpose, a workflow phase), what it is doing now — "Bash: Run the tests", "Edit tree.ts" — and how long it has been running. Working ones blink, an agent waiting for your permission shows "?", finished ones get a grey check and fold away after 3 minutes (at most 8 are kept). The session tooltip counts them. Click opens the session. Setting `sessionTree.showSubagents` turns it off.
+- The hook also writes each sub-agent's latest event to `state/<session>.agents/<agent>.json`, and the end of a sub-agent (SubagentStop, newly hooked) only there — it never changes the status of the session. Hooks of earlier versions are updated on start, with a backup of `settings.json`.
+- Only the file name and the description of a shell command are shown — never full paths or command lines.
+- The weekly compatibility check also watches what this relies on (agent fields in hook events, sub-agent meta files).
+
 ## 0.5.0
 
 - **Labels as board columns**: To do, In progress, **In review** (new), Testing, Done. Only the stages where something is happening are coloured — In progress blue, In review pink, Testing yellow; To do keeps the normal text colour and Done is dimmed, like a struck-through card. Orange and green stay reserved for the live status (waiting for you, finished), so a "Done" session no longer looks like a finished one.

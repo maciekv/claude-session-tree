@@ -52,6 +52,28 @@ for (const s of sessions) {
     fs.utimesSync(sf, (now - evAgo * 1000) / 1000, (now - evAgo * 1000) / 1000);
   }
 }
+// Session A has two sub-agents: one working (hook event a moment ago), one that just finished.
+{
+  const sid = id(1);
+  const sub = path.join(proj, sid, 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  const meta = (aid, m) => {
+    fs.writeFileSync(path.join(sub, `agent-${aid}.meta.json`), JSON.stringify(m));
+    fs.writeFileSync(path.join(sub, `agent-${aid}.jsonl`), '{}\n');
+  };
+  meta('ag1', { agentType: 'Explore', description: 'Find the callers', requestShape: 'background' });
+  meta('ag2', { agentType: 'general-purpose', description: 'Review the change', requestShape: 'background', finished: true });
+  const agents = path.join(state, `${sid}.agents`);
+  fs.mkdirSync(agents, { recursive: true });
+  const ev = (aid, event, extra, ago) => {
+    const f = path.join(agents, `${aid}.json`);
+    fs.writeFileSync(f, JSON.stringify({ session_id: sid, cwd: ws, agent_id: aid, agent_type: 'Explore', hook_event_name: event, ...extra }));
+    fs.utimesSync(f, (now - ago * 1000) / 1000, (now - ago * 1000) / 1000);
+  };
+  ev('ag1', 'PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test', description: 'Run the tests' } }, 5);
+  ev('ag2', 'SubagentStop', { agent_transcript_path: path.join(sub, 'agent-ag2.jsonl') }, 30);
+}
+
 // a session that only sent SessionStart (no transcript yet)
 fs.writeFileSync(
   path.join(state, `${id(7)}.json`),

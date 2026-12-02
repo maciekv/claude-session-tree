@@ -1,14 +1,21 @@
 import * as vscode from 'vscode';
+import type { AgentView } from './core/agents';
 import * as model from './core/model';
 import { Status } from './core/status';
 import { ago, compactAgo } from './core/time';
 import { SessionStore, SessionView, SORT_WINDOW_MS } from './store';
 
-export type Node = { kind: 'folder'; id: string } | { kind: 'session'; id: string } | { kind: 'older' } | { kind: 'setup' };
+export type Node =
+  | { kind: 'folder'; id: string }
+  | { kind: 'session'; id: string }
+  | { kind: 'agent'; sessionId: string; id: string }
+  | { kind: 'older' }
+  | { kind: 'setup' };
 
 const MIME = 'application/vnd.code.tree.sessiontree.view';
 export const SESSION_SCHEME = 'claude-session';
 export const FOLDER_SCHEME = 'claude-session-folder';
+export const AGENT_SCHEME = 'claude-session-agent';
 
 /** What a collapsed folder shows instead of its icon — the most urgent thing inside first. */
 const INSIDE_ORDER = ['waiting', 'done', 'running', 'stale'] as const;
@@ -54,7 +61,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   private openTabLabels: string[] = [];
   private sessionNodes = new Map<string, Node>();
   private folderNodes = new Map<string, Node>();
-  private last?: { layout: string; rows: Map<string, string>; folders: Map<string, string> };
+  private agentNodes = new Map<string, Node>();
+  private last?: { layout: string; rows: Map<string, string>; folders: Map<string, string>; agentSets: Map<string, string>; agentRows: Map<string, string> };
 
   constructor(
     private readonly store: SessionStore,
@@ -103,6 +111,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   sessionNode(id: string): Node {
     let n = this.sessionNodes.get(id);
     if (!n) this.sessionNodes.set(id, (n = { kind: 'session', id }));
+    return n;
+  }
+
+  agentNode(sessionId: string, id: string): Node {
+    const key = `${sessionId}/${id}`;
+    let n = this.agentNodes.get(key);
+    if (!n) this.agentNodes.set(key, (n = { kind: 'agent', sessionId, id }));
     return n;
   }
 
@@ -168,8 +183,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const layout = this.layoutKey();
     const rows = new Map(this.store.all().map((v) => [v.id, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}`]));
     const folders = new Map(Object.keys(this.store.state.folders).map((id) => [id, `${this.folderDescription(id)}\u0001${this.folderInside(id) ?? ''}`]));
+    const agentSets = new Map<string, string>();
+    const agentRows = new Map<string, string>();
+    for (const v of this.store.all()) {
+      agentSets.set(v.id, v.agents.map((a) => a.id).join(','));
+      for (const a of v.agents) agentRows.set(`${v.id}/${a.id}`, `${a.status}\u0001${a.action ?? ''}\u0001${a.description}\u0001${a.phase ?? ''}`);
+    }
     const prev = this.last;
-    this.last = { layout, rows, folders };
+    this.last = { layout, rows, folders, agentSets, agentRows };
     if (!prev || prev.layout !== layout) {
       this.changed.fire();
       return;
@@ -177,6 +198,27 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const nodes: Node[] = [];
     for (const [id, k] of rows) if (prev.rows.get(id) !== k) nodes.push(this.sessionNode(id));
     for (const [id, d] of folders) if (prev.folders.get(id) !== d) nodes.push(this.folderNode(id));
+    const sessionsWithNewAgents = new Set<string>();
+    let whole = false;
+    for (const [id, set] of agentSets) {
+      const before = prev.agentSets.get(id) ?? '';
+      if (before === set) continue;
+      sessionsWithNewAgents.add(id); // agents came or went: the session row and its children
+      if (!before !== !set) {
+        // first agent / last one gone: the row gets another id, so its parent draws it again
+        const parent = this.getParent(this.sessionNode(id));
+        if (!parent) whole = true;
+        else if (!nodes.includes(parent)) nodes.push(parent);
+      } else if (!nodes.includes(this.sessionNode(id))) nodes.push(this.sessionNode(id));
+    }
+    if (whole) {
+      this.changed.fire();
+      return;
+    }
+    for (const [key, k] of agentRows) {
+      const [sid, aid] = key.split('/');
+      if (!sessionsWithNewAgents.has(sid) && prev.agentRows.get(key) !== k) nodes.push(this.agentNode(sid, aid));
+    }
     if (nodes.length) this.changed.fire(nodes);
   }
 
@@ -258,6 +300,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       ];
     }
     if (node.kind === 'older') return this.olderSessions().map((x) => this.sessionNode(x.id));
+    if (node.kind === 'session') return (this.store.get(node.id)?.agents ?? []).map((a) => this.agentNode(node.id, a.id));
     return [];
   }
 
@@ -267,6 +310,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       const p = s.folders[node.id]?.parent;
       return p ? this.folderNode(p) : undefined;
     }
+    if (node.kind === 'agent') return this.sessionNode(node.sessionId);
     if (node.kind === 'session') {
       const v = this.store.get(node.id);
       if (v?.folderId) return this.folderNode(v.folderId);
@@ -316,9 +360,16 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       item.description = this.folderDescription(node.id);
       return item;
     }
+    if (node.kind === 'agent') return this.agentItem(node.sessionId, node.id);
     const v = this.store.get(node.id);
-    const item = new vscode.TreeItem(v?.title ?? node.id, vscode.TreeItemCollapsibleState.None);
-    item.id = `s:${node.id}`;
+    // working sub-agents hang under the session (they fold away a few minutes after they finish)
+    const item = new vscode.TreeItem(
+      v?.title ?? node.id,
+      v?.agents.length ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None,
+    );
+    // VS Code applies "expanded" only to a row it has not drawn yet: a session that gets its first
+    // sub-agent is a new row for it (its own id), so the agents show at once, without scrolling.
+    item.id = v?.agents.length ? `s:${node.id}:agents` : `s:${node.id}`;
     item.contextValue = 'session';
     if (!v) return item;
     item.iconPath = v.status === 'idle' ? this.idleIcon(v) : v.status === 'running' ? this.workingIcon(v.id) : this.statusIcon(v.status);
@@ -329,9 +380,55 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return item;
   }
 
+  private agentView(sessionId: string, id: string): AgentView | undefined {
+    return this.store.get(sessionId)?.agents.find((a) => a.id === id);
+  }
+
+  /** Sub-agent row: what it is for, its kind and what it is doing now. */
+  private agentItem(sessionId: string, id: string): vscode.TreeItem {
+    const a = this.agentView(sessionId, id);
+    const item = new vscode.TreeItem(a?.description ?? 'Sub-agent', vscode.TreeItemCollapsibleState.None);
+    item.id = `a:${sessionId}:${id}`;
+    item.contextValue = 'agent';
+    if (!a) return item;
+    const kind = a.type === 'workflow-subagent' ? a.phase ?? 'workflow' : a.type;
+    item.description = [kind, a.status === 'done' ? undefined : a.action].filter(Boolean).join(' · ');
+    item.iconPath =
+      a.status === 'running'
+        ? this.workingIcon(`a:${id}`)
+        : a.status === 'waiting' || a.status === 'stale'
+          ? this.statusIcon(a.status)
+          : new vscode.ThemeIcon('check', new vscode.ThemeColor('disabledForeground'));
+    item.resourceUri = agentUri(sessionId, id);
+    item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [this.sessionNode(sessionId)] };
+    return item;
+  }
+
+  private agentTooltip(item: vscode.TreeItem, sessionId: string, id: string): vscode.TreeItem {
+    const a = this.agentView(sessionId, id);
+    if (!a) return item;
+    const md = new vscode.MarkdownString(undefined, true);
+    md.appendMarkdown(`**${escapeMd(a.description)}**\n\n`);
+    const state =
+      a.status === 'done'
+        ? `$(check) Finished${a.doneAt ? ` ${ago(a.doneAt) === 'now' ? 'just now' : `${ago(a.doneAt)} ago`}` : ''}`
+        : `$(${STATUS[a.status === 'running' ? 'running' : a.status].icon}) ${a.status === 'running' ? 'Working' : STATUS[a.status].text} — for ${ago(a.startedAt)}`;
+    md.appendMarkdown(`${state}\n\n`);
+    const facts = [`Sub-agent: ${escapeMd(a.type)}`];
+    if (a.phase) facts.push(`phase ${escapeMd(a.phase)}`);
+    if (a.model) facts.push(escapeMd(a.model));
+    facts.push(a.background ? 'in the background' : 'the session waits for it');
+    md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
+    if (a.action) md.appendMarkdown(`${a.status === 'done' ? 'Last' : 'Now'}: ${escapeMd(a.action)}\n\n`);
+    md.appendMarkdown(`Click to open the session.`);
+    item.tooltip = md;
+    return item;
+  }
+
   /** Tooltip is built on hover, so it is always current and never forces a re-render. */
   resolveTreeItem(item: vscode.TreeItem, node: Node): vscode.TreeItem {
     if (node.kind === 'folder') return this.folderTooltip(item, node.id);
+    if (node.kind === 'agent') return this.agentTooltip(item, node.sessionId, node.id);
     if (node.kind !== 'session') return item;
     const v = this.store.get(node.id);
     if (!v) return item;
@@ -344,6 +441,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const facts: string[] = [];
     if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);
     if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);
+    if (v.agents.length) {
+      const working = v.agents.filter((a) => a.status !== 'done').length;
+      const finished = v.agents.length - working;
+      facts.push(`$(type-hierarchy-sub) ${[working ? `${working} working` : '', finished ? `${finished} finished` : ''].filter(Boolean).join(', ')} sub-agent${v.agents.length > 1 ? 's' : ''}`);
+    }
     facts.push(this.isOpenInTab(v.title) ? '$(window) Open in a tab' : '$(history) Not open in a tab');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
     const showConversation = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showConversationInTooltip', true);
@@ -407,6 +509,12 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
   private shown = new Map<string, string>();
   /** Folder id → colour shown on its name. */
   private shownFolders = new Map<string, string>();
+  /** session/agent → badge + status shown */
+  private shownAgents = new Map<string, string>();
+
+  private agentKey(a: AgentView): string {
+    return `${a.status}|${a.status === 'done' ? '' : compactAgo(a.startedAt)}`;
+  }
   /** Working sessions: current title colour and when it changes next (random, per session). */
   private blink = new Map<string, { color: string; next: number }>();
   private timer?: NodeJS.Timeout;
@@ -499,12 +607,34 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
       }
     }
     for (const id of [...this.shownFolders.keys()]) if (!folders[id]) this.shownFolders.delete(id);
+    const agents = new Set<string>();
+    for (const v of this.store.all()) {
+      for (const a of v.agents) {
+        const key = `${v.id}/${a.id}`;
+        agents.add(key);
+        if (this.shownAgents.get(key) !== this.agentKey(a)) {
+          this.shownAgents.set(key, this.agentKey(a));
+          changed.push(agentUri(v.id, a.id));
+        }
+      }
+    }
+    for (const key of [...this.shownAgents.keys()]) if (!agents.has(key)) this.shownAgents.delete(key);
     if (changed.length) this.changed.fire(changed);
     this.syncTimer();
     if (this.timer) this.tick(); // a session just started working: first colour right away
   }
 
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    if (uri.scheme === AGENT_SCHEME) {
+      const [, sid, aid] = uri.path.split('/');
+      const a = this.store.get(sid)?.agents.find((x) => x.id === aid);
+      if (!a) return undefined;
+      this.shownAgents.set(`${sid}/${aid}`, this.agentKey(a));
+      // working: how long it runs (right edge); finished: dimmed
+      return a.status === 'done'
+        ? new vscode.FileDecoration(undefined, undefined, new vscode.ThemeColor('disabledForeground'))
+        : new vscode.FileDecoration(compactAgo(a.startedAt), undefined);
+    }
     if (uri.scheme === FOLDER_SCHEME) {
       const color = this.store.state.folders[uri.path.slice(1)]?.color;
       this.shownFolders.set(uri.path.slice(1), color ?? '');
@@ -522,6 +652,7 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
 
 export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
 export const folderUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: FOLDER_SCHEME, path: `/${id}` });
+export const agentUri = (sessionId: string, id: string): vscode.Uri => vscode.Uri.from({ scheme: AGENT_SCHEME, path: `/${sessionId}/${id}` });
 /** Theme colour contributed in package.json (contributes.colors) — the same hex as the icons in media/. */
 export const colorId = (color: model.ColorName): string => `sessionTree.color.${color}`;
 

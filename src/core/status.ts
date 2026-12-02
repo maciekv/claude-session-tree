@@ -15,6 +15,8 @@ export interface HookEvent {
   notificationType?: string;
   sessionTitle?: string;
   agentId?: string;
+  /** Sub-agent events: a short line about the tool call (core/agents.ts describeAction). */
+  action?: string;
 }
 
 /**
@@ -22,7 +24,7 @@ export interface HookEvent {
  * first 8 KB of the payload, so the text is usually not valid JSON. Claude Code puts the
  * common fields (session_id, transcript_path, cwd, hook_event_name, tool_name) first.
  */
-function field(text: string, name: string): string | undefined {
+export function field(text: string, name: string): string | undefined {
   const re = new RegExp(`"${name}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
   const m = re.exec(text);
   if (!m) return undefined;

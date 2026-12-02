@@ -2,7 +2,7 @@
   "name": "session-tree-for-claude-code",
   "displayName": "Session Tree for Claude Code",
   "description": "Organize Claude Code sessions in folders, tag them with labels and see live status: working, waiting for you, done. Unofficial.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "local-dev",
   "license": "MIT",
   "engines": {
@@ -327,6 +327,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show your last prompt and the beginning of Claude's last reply in a session's tooltip. Turn off if you share your screen."
+        },
+        "sessionTree.showSubagents": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show sub-agents (Agent tool, workflows) under their session while they work, and for a few minutes after they finish."
         },
         "sessionTree.animateWorkingTitle": {
           "type": "boolean",
