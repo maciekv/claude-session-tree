@@ -65,7 +65,7 @@ export async function run(): Promise<void> {
     assert.equal(byTitle('Session D')?.status, 'idle');
     step(`statuses (${store.all().length} sessions)`);
 
-    // sub-agents hang under their session: the working one blinks, the finished one is dimmed
+    // sub-agents hang under their session: the working one types (one bubble), the finished one is dimmed
     {
       const sa = byTitle('Session A')!;
       assert.deepEqual(sa.agents.map((x) => [x.id, x.status]), [['ag1', 'running'], ['ag2', 'done']]);
@@ -75,7 +75,8 @@ export async function run(): Promise<void> {
       const working = provider.getTreeItem(kids[0]);
       assert.equal(working.label, 'Find the callers');
       assert.equal(working.description, 'Explore · Bash: Run the tests');
-      assert.match(iconFile(working) ?? '', /^w\d-dark\.svg$/, 'blinking like a working session');
+      assert.match(iconFile(working) ?? '', /^r\d-dark\.svg$/, 'one bubble with "typing" dots — never the two-bubble session icon');
+      assert.match((working.iconPath as { dark: vscode.Uri }).dark.path, /\/media\/agent\/r[0-3]-dark\.svg$/);
       assert.equal(iconId(provider.getTreeItem(kids[1])), 'check');
       assert.equal(provider.getParent(kids[0]), provider.sessionNode(sa.id));
       assert.ok(decorations.provideFileDecoration(agentUri(sa.id, 'ag1'))?.badge, 'working time badge');

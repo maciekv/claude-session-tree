@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { findProjectDir, stateDir } from './core/paths';
-import { AgentView, collectAgents, describeAction, MetaIndex, visibleAgents } from './core/agents';
+import { AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, visibleAgents } from './core/agents';
 import { effectiveStatus, HookEvent, isActivityEvent, parseHookPayload, Status } from './core/status';
 import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
 
@@ -52,6 +52,7 @@ export class SessionStore implements vscode.Disposable {
   private agentEvents = new Map<string, Map<string, HookEvent>>();
   private agentIndex = new Map<string, MetaIndex>();
   private agentFirstSeen = new Map<string, number>();
+  private agentEnds: EndCache = new Map();
   private transcripts = new TranscriptCache();
   private projectDirs: string[] = [];
   private watchers = new Map<string, fs.FSWatcher>();
@@ -59,6 +60,8 @@ export class SessionStore implements vscode.Disposable {
   private initialized = false;
   private pending?: { folderId: string | null; at: number };
   private timer?: NodeJS.Timeout;
+  /** When the refresh waiting in `timer` was first asked for. */
+  private pendingSince = 0;
   private ticker?: NodeJS.Timeout;
   /** What the tree shows; change events fire only when this changes (no flicker on every hook event). */
   private signature = '';
@@ -99,8 +102,18 @@ export class SessionStore implements vscode.Disposable {
     return this.projectDirs.length > 0;
   }
 
+  /**
+   * Debounced, but never put off for more than a second: with many sub-agents events can come
+   * without a pause, and each one moved the refresh further away.
+   */
   scheduleRefresh(delay = 400): void {
-    if (this.timer) clearTimeout(this.timer);
+    const now = Date.now();
+    if (this.timer) {
+      if (now - this.pendingSince >= 1000) return; // overdue: let the waiting refresh run
+      clearTimeout(this.timer);
+    } else {
+      this.pendingSince = now;
+    }
     this.timer = setTimeout(() => this.refresh(), delay);
   }
 
@@ -224,6 +237,7 @@ export class SessionStore implements vscode.Disposable {
   }
 
   refresh(): void {
+    if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     for (const dir of this.projectDirs) this.watch(dir, 800);
     this.watch(stateDir(), 150);
@@ -236,12 +250,15 @@ export class SessionStore implements vscode.Disposable {
     const dirSet = new Set(this.projectDirs);
 
     const showAgents = cfg.get<boolean>('showSubagents', true);
+    // bounded memory over a long day of workflows (the file system keeps the real start time)
+    if (this.agentFirstSeen.size > 20_000) this.agentFirstSeen.clear();
+    if (this.agentEnds.size > 20_000) this.agentEnds.clear();
     /** Sub-agents of a recently active session (or of one whose agents sent events). */
     const agentsOf = (id: string, projectDir: string | undefined, activityAt: number, event: HookEvent | undefined, interruptedAt?: number): AgentView[] => {
       const events = this.agentEvents.get(id) ?? new Map<string, HookEvent>();
       if (!showAgents || !projectDir || (!events.size && now - activityAt > AGENT_SESSION_WINDOW_MS)) return [];
       let index = this.agentIndex.get(id);
-      if (!index) this.agentIndex.set(id, (index = new Map()));
+      if (!index) this.agentIndex.set(id, (index = newMetaIndex()));
       const all = collectAgents({
         dir: path.join(projectDir, id, 'subagents'),
         sessionId: id,
@@ -252,6 +269,7 @@ export class SessionStore implements vscode.Disposable {
         parentInterruptedAt: interruptedAt,
         index,
         firstSeen: this.agentFirstSeen,
+        ends: this.agentEnds,
       });
       return visibleAgents(all, now);
     };

@@ -117,6 +117,54 @@ for (const state of ['waiting', 'done', 'stale']) {
 }
 console.log(`6 icons in ${statusOut}`);
 
+// ---- sub-agent icons ----------------------------------------------------------------------------
+// A sub-agent is one helper inside the conversation: ONE bubble (sessions have two), so a working
+// agent never looks like a working session. media/agent/r<N>-<theme>.svg — working: the bubble in
+// one working colour (picked by the agent's id) with three dots lighting up in turn, like "typing…".
+// waiting / stale: the same single bubble filled orange with "?" / dashed amber. Finished agents use
+// a dimmed check (a codicon) — they fold away a few minutes later.
+const AGENT = 'M3 2.5H13A1.5 1.5 0 0 1 14.5 4V10A1.5 1.5 0 0 1 13 11.5H6.5L4 14V11.5H3A1.5 1.5 0 0 1 1.5 10V4A1.5 1.5 0 0 1 3 2.5Z';
+const DOTS = [5, 8, 11]; // x of the dots, y = 7 (the middle of the bubble)
+const TYPING = 1.2; // s — one round of the three dots
+
+function agentWorkingSvg(color) {
+  const dots = DOTS.map(
+    (x, i) =>
+      `  <circle cx="${x}" cy="7" r="1.05" fill="${color}" opacity=".25">\n` +
+      `    <animate attributeName="opacity" values=".25;1;.25;.25" keyTimes="0;.25;.5;1" dur="${TYPING}s" begin="${fmt(i * 0.2)}s" repeatCount="indefinite"/>\n` +
+      `  </circle>\n`,
+  );
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n` +
+    `  <path d="${AGENT}" fill="none" stroke="${color}" stroke-width="1" stroke-linejoin="round"/>\n` +
+    dots.join('') +
+    `</svg>\n`
+  );
+}
+
+function agentStatusSvg(state, c) {
+  const head = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n`;
+  if (state === 'stale') {
+    return head + `  <path d="${AGENT}" fill="none" stroke="${c.yellow}" stroke-width="1" stroke-linejoin="round" stroke-dasharray="2 1.5"/>\n</svg>\n`;
+  }
+  // waiting: filled orange, "?" cut out — the session glyph moved to the middle of this bubble
+  return (
+    head +
+    `  <mask id="g"><rect width="16" height="16" fill="#fff"/><g transform="translate(2 -2)">${GLYPH.waiting}</g></mask>\n` +
+    `  <path d="${AGENT}" fill="${c.orange}" stroke="${c.orange}" stroke-width="1" stroke-linejoin="round" mask="url(#g)"/>\n` +
+    `</svg>\n`
+  );
+}
+
+const agentOut = path.join(__dirname, '..', 'media', 'agent');
+fs.rmSync(agentOut, { recursive: true, force: true });
+fs.mkdirSync(agentOut, { recursive: true });
+for (const theme of ['dark', 'light']) {
+  PALETTE[theme].forEach((color, n) => fs.writeFileSync(path.join(agentOut, `r${n}-${theme}.svg`), agentWorkingSvg(color)));
+  for (const state of ['waiting', 'stale']) fs.writeFileSync(path.join(agentOut, `${state}-${theme}.svg`), agentStatusSvg(state, STATUS_COLORS[theme]));
+}
+console.log(`${(PALETTE.dark.length + 2) * 2} icons in ${agentOut}`);
+
 // ---- folder icons -------------------------------------------------------------------------------
 // Every folder row has an SVG icon — closed or opened, plain (outline like codicon folder) or in the
 // colour picked for it (filled) — and a collapsed folder shows the status of what is inside instead:

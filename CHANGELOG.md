@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.2
+
+- **Sub-agents have their own icon**: one speech bubble with three dots lighting up in turn ("typing…"), in a colour of their own — sessions keep their two bubbles, so a working agent no longer looks like a working session. Waiting ("?") and no signal (dashed) use the same single bubble.
+- Workflow agents (e.g. ultracode) and background agents were marked finished as soon as the main session's turn ended, while they were still running. They now stay working until they really end: their own end event, the hand-back at the end of their transcript, or the session closing.
+- An agent that thought for more than 90 seconds without using a tool was marked finished. It now stays working; after a long silence it shows "no signal", like a session.
+- When a session ended, its background agents went on showing as working. They are now finished with it.
+- The end of an agent was missed when a large attachment followed its last message in the transcript.
+- A shell command without a description showed its first word — for `API_KEY=… npm test` that could be part of a secret. Only the program name is shown now (`npm`), with variables and wrappers like `env` or `nohup` skipped.
+- Dropping a session onto a sub-agent row moved it to the top level; it now goes into the folder of that agent's session.
+- Under a stream of events, refreshing the tree could keep being postponed; it now waits at most about a second.
+- Finding agents no longer reads every workflow folder on each refresh (only recently changed ones, a full search at most once a minute), and the end of each transcript is read once until it changes.
+
 ## 0.6.1
 
 - On Linux with VS Code 1.90, a finished sub-agent showed up only after the 20-second refresh: recursive file watching is unreliable there. Each sub-agent folder now has its own watcher.

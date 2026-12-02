@@ -42,6 +42,7 @@ export const BLINK_COLORS = ['charts.blue', 'terminal.ansiCyan', 'charts.purple'
 
 /** Number of generated variants in media/working (keep in sync with scripts/icons.js). */
 const WORKING_VARIANTS = 8;
+const AGENT_VARIANTS = 4; // = working colours in scripts/icon-palette.json (media/agent/r<N>)
 
 /** Shared element objects: VS Code finds tree elements by identity, which row-level refreshes rely on. */
 const OLDER: Node = { kind: 'older' };
@@ -105,6 +106,26 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return {
       light: vscode.Uri.joinPath(this.extensionUri, 'media', 'working', `w${n}-light.svg`),
       dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'working', `w${n}-dark.svg`),
+    };
+  }
+
+  /**
+   * Sub-agents: ONE bubble (sessions have two) — working = three dots lighting up in turn, in a
+   * colour picked by the agent's id; waiting / stale = the same bubble lit orange / dashed amber
+   * (media/agent, scripts/icons.js).
+   */
+  private agentIcon(id: string, status: 'running' | 'waiting' | 'stale'): vscode.TreeItem['iconPath'] {
+    if (status === 'running' && (!this.extensionUri || reduceMotion())) return new vscode.ThemeIcon('comment', new vscode.ThemeColor('charts.blue'));
+    if (!this.extensionUri) return this.statusIcon(status as 'waiting' | 'stale');
+    let name: string = status;
+    if (status === 'running') {
+      let h = 0;
+      for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+      name = `r${h % AGENT_VARIANTS}`;
+    }
+    return {
+      light: vscode.Uri.joinPath(this.extensionUri, 'media', 'agent', `${name}-light.svg`),
+      dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'agent', `${name}-dark.svg`),
     };
   }
 
@@ -394,11 +415,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const kind = a.type === 'workflow-subagent' ? a.phase ?? 'workflow' : a.type;
     item.description = [kind, a.status === 'done' ? undefined : a.action].filter(Boolean).join(' · ');
     item.iconPath =
-      a.status === 'running'
-        ? this.workingIcon(`a:${id}`)
-        : a.status === 'waiting' || a.status === 'stale'
-          ? this.statusIcon(a.status)
-          : new vscode.ThemeIcon('check', new vscode.ThemeColor('disabledForeground'));
+      a.status === 'done' ? new vscode.ThemeIcon('check', new vscode.ThemeColor('disabledForeground')) : this.agentIcon(id, a.status);
     item.resourceUri = agentUri(sessionId, id);
     item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [this.sessionNode(sessionId)] };
     return item;
@@ -486,6 +503,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     let dest: string | null = null;
     if (target?.kind === 'folder') dest = target.id;
     else if (target?.kind === 'session') dest = this.store.get(target.id)?.folderId ?? null;
+    else if (target?.kind === 'agent') dest = this.store.get(target.sessionId)?.folderId ?? null; // its session's folder
     let rejected = 0;
     for (const n of nodes) {
       if (n.kind === 'folder') {

@@ -90,11 +90,27 @@ test('icons: files in media/ use exactly the palette (run npm run icons after ed
       '#000',
       '#fff',
     ]);
-    for (const dir of ['working', 'status', 'folder', 'label']) {
+    for (const dir of ['working', 'status', 'agent', 'folder', 'label']) {
       for (const f of fs.readdirSync(path.join(root, 'media', dir)).filter((n) => n.endsWith(`-${t}.svg`))) {
         const svg = fs.readFileSync(path.join(root, 'media', dir, f), 'utf8');
         for (const c of svg.match(/#[0-9a-fA-F]{3,6}\b/g) ?? []) assert.ok(allowed.has(c.toLowerCase()), `${dir}/${f}: ${c} is not in the palette`);
       }
+    }
+  }
+});
+
+test('sub-agent icons: one per working colour (AGENT_VARIANTS in tree.ts) plus waiting and stale, in both themes', () => {
+  const tree = fs.readFileSync(path.join(root, 'src', 'tree.ts'), 'utf8');
+  const variants = Number(/const AGENT_VARIANTS = (\d+)/.exec(tree)?.[1]);
+  for (const t of THEMES) {
+    assert.equal(variants, (palette.working[t] as string[]).length, `${t}: AGENT_VARIANTS vs working colours`);
+    const want = [...Array.from({ length: variants }, (_, n) => `r${n}-${t}.svg`), `waiting-${t}.svg`, `stale-${t}.svg`];
+    for (const f of want) assert.ok(fs.existsSync(path.join(root, 'media', 'agent', f)), `media/agent/${f} is missing (npm run icons)`);
+    // a sub-agent is ONE bubble: it must not reuse the two-bubble session drawing
+    for (const f of want) {
+      const svg = fs.readFileSync(path.join(root, 'media', 'agent', f), 'utf8');
+      assert.ok(svg.includes('d="M3 2.5H13'), `${f}: not the single sub-agent bubble`);
+      assert.ok(!svg.includes('M7 1.5H13') && !svg.includes('M3 5.5H9'), `${f}: uses a session bubble`);
     }
   }
 });

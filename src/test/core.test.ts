@@ -612,25 +612,65 @@ test('sub-agents: what a tool call shows (no paths, no command lines)', () => {
   assert.equal(agents.describeAction('{}', undefined), undefined);
 });
 
-test('sub-agents: status from events, meta and the turn of the session', () => {
+test('sub-agents: status from events, meta, the transcript end and the turn of the session', () => {
   const now = 10_000_000;
-  const base = { now, staleAfterMs: 15 * 60_000, metaAt: now - 60_000, writtenAt: now - 5_000, background: false };
+  const base = { now, staleAfterMs: 15 * 60_000, metaAt: now - 60_000, writtenAt: now - 5_000, waited: true, hooked: true };
   const ev = (event: string, at: number, toolName?: string) => ({ sessionId: SID, event, at, toolName });
   assert.equal(agents.agentStatus({ ...base, event: ev('PreToolUse', now - 1000, 'Bash') }).status, 'running');
   assert.equal(agents.agentStatus({ ...base, event: ev('PermissionRequest', now - 1000) }).status, 'waiting');
   assert.deepEqual(agents.agentStatus({ ...base, event: ev('SubagentStop', now - 2000) }), { status: 'done', doneAt: now - 2000, lastAt: now - 2000 });
   assert.equal(agents.agentStatus({ ...base, finished: true }).status, 'done', 'meta says finished (background agents)');
-  assert.equal(agents.agentStatus({ ...base, event: ev('PostToolUse', now - 20 * 60_000), writtenAt: now - 20 * 60_000 }).status, 'stale');
-  // a foreground agent ends with its turn: Stop / new prompt / Esc after its last sign of life
+  assert.deepEqual(agents.agentStatus({ ...base, ended: true }), { status: 'done', doneAt: now - 5000, lastAt: now - 5000 }, 'the transcript ends with the result');
+  // silent for long: "no signal" when its session's agents send hook events, otherwise finished
+  const quiet = { ...base, event: ev('PostToolUse', now - 20 * 60_000), writtenAt: now - 20 * 60_000 };
+  assert.equal(agents.agentStatus(quiet).status, 'stale');
+  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 20 * 60_000, hooked: false }).status, 'done');
+  // thinking without writing: still working (it used to look finished after 90 s)
+  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 5 * 60_000, hooked: false }).status, 'running');
+  // the turn that waited for it is over: Stop / new prompt / Esc after its last sign of life
   const fg = { ...base, event: ev('PostToolUse', now - 60_000), writtenAt: now - 60_000 };
   assert.equal(agents.agentStatus({ ...fg, parentEvent: ev('Stop', now - 10_000) }).status, 'done');
   assert.equal(agents.agentStatus({ ...fg, parentInterruptedAt: now - 10_000 }).status, 'done');
   assert.equal(agents.agentStatus({ ...fg, parentEvent: ev('PostToolUse', now - 10_000) }).status, 'running');
-  // …a background agent does not
-  assert.equal(agents.agentStatus({ ...fg, background: true, parentEvent: ev('Stop', now - 10_000) }).status, 'running');
-  // no hook events: the transcript is the sign of life
-  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 30_000 }).status, 'running');
-  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 5 * 60_000 }).status, 'done');
+  // …an agent the turn does not wait for (background, workflow) goes on
+  assert.equal(agents.agentStatus({ ...fg, waited: false, parentEvent: ev('Stop', now - 10_000) }).status, 'running');
+  assert.equal(agents.agentStatus({ ...fg, waited: false, parentInterruptedAt: now - 10_000 }).status, 'running');
+  // …but no agent outlives its session
+  assert.equal(agents.agentStatus({ ...fg, waited: false, parentEvent: ev('SessionEnd', now - 10_000) }).status, 'done');
+});
+
+test('sub-agents: the end of a transcript (result handed back, final answer) vs. work going on', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-end-'));
+  const write = (name: string, lines: unknown[], trailing = '') => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join('\n') + '\n' + trailing);
+    return f;
+  };
+  const asst = (content: unknown[], stop_reason: string | null = null) => ({ type: 'assistant', message: { role: 'assistant', content, stop_reason } });
+  const tool = (name: string) => ({ type: 'tool_use', id: 't', name, input: {} });
+  const result = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } };
+  const big = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'x'.repeat(300_000) }] } };
+  assert.equal(agents.transcriptEnded(write('wf.jsonl', [asst([tool('Read')]), result, asst([tool('StructuredOutput')]), result])), true);
+  assert.equal(agents.transcriptEnded(write('hb.jsonl', [asst([{ type: 'text', text: 'done' }, tool('SubagentHandback')]), result])), true);
+  assert.equal(agents.transcriptEnded(write('txt.jsonl', [asst([tool('Bash')]), result, asst([{ type: 'text', text: 'All good' }], 'end_turn')])), true);
+  assert.equal(agents.transcriptEnded(write('run.jsonl', [asst([tool('StructuredOutput')]), result, asst([tool('Bash')]), result])), false, 'it retried after the result');
+  assert.equal(agents.transcriptEnded(write('think.jsonl', [asst([{ type: 'text', text: 'Let me' }], null)])), false, 'text still being streamed');
+  assert.equal(agents.transcriptEnded(write('partial.jsonl', [asst([tool('Bash')]), result], '{"type":"assistant","message":{"con')), false, 'half-written last line');
+  assert.equal(agents.transcriptEnded(write('bigtail.jsonl', [asst([tool('Grep')]), big])), false, 'a long tool result after a tool call: goes on');
+  const att = { type: 'attachment', attachment: 'y'.repeat(200_000) };
+  assert.equal(agents.transcriptEnded(write('attach.jsonl', [asst([tool('StructuredOutput')]), result, att, att])), true, 'big attachments after the result: read further back');
+  assert.equal(agents.transcriptEnded(path.join(dir, 'missing.jsonl')), false);
+});
+
+test('sub-agents: the program of a shell command — no NAME=value, no arguments, no path', () => {
+  assert.equal(agents.program('API_KEY=sk-live-123 FOO=1 npm test'), 'npm');
+  assert.equal(agents.program('env TOKEN=abc /usr/local/bin/php -r "echo 1;"'), 'php');
+  assert.equal(agents.program('./scripts/deploy.sh --prod'), 'deploy.sh');
+  assert.equal(agents.program('"/Applications/Visual Studio Code.app" x'), 'Visual', 'quoted path with spaces: first part only, still no secret');
+  assert.equal(agents.program('   '), undefined);
+  const ev = JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'PASSWORD=hunter2 mysql -u root' } });
+  assert.equal(agents.describeAction(ev, 'Bash'), 'Bash: mysql');
+  assert.equal(agents.describeAction(JSON.stringify({ tool_name: 'StructuredOutput', tool_input: {} }), 'StructuredOutput'), 'Handing back the result');
 });
 
 test('sub-agents: working ones first, finished ones only for a few minutes and at most 8', () => {
@@ -659,14 +699,18 @@ test('sub-agents: collected from meta files (also workflow runs) and hook events
   fs.writeFileSync(path.join(dir, 'agent-a1.meta.json'), JSON.stringify({ agentType: 'general-purpose', description: 'Review the change', requestShape: 'background' }));
   fs.writeFileSync(path.join(dir, 'agent-a1.jsonl'), '{}\n');
   fs.writeFileSync(path.join(dir, 'agent-a2.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Find callers', finished: true, requestShape: 'background' }));
-  fs.writeFileSync(path.join(wf, 'agent-w1.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', description: 'review:bugs', workflowPhase: 'Review' }));
+  fs.writeFileSync(path.join(wf, 'agent-w1.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', description: 'review:bugs', workflowPhase: 'Review', requestShape: 'foreground', inWorkflowRun: true }));
   fs.writeFileSync(path.join(wf, 'agent-w1.jsonl'), '{}\n');
   const now = Date.now();
   const events = new Map([
     ['a1', { sessionId: SID, event: 'PreToolUse', at: now - 1000, toolName: 'Bash', action: 'Bash: Run tests' }],
     ['ghost', { sessionId: SID, event: 'PreToolUse', at: now - 1000 }],
   ]);
-  const got = agents.collectAgents({ dir, sessionId: SID, events, now, staleAfterMs: 15 * 60_000, index: new Map(), firstSeen: new Map() });
+  const parentStop = { sessionId: SID, event: 'Stop', at: now + 5000 };
+  const got = agents.collectAgents({
+    dir, sessionId: SID, events, now: now + 10_000, staleAfterMs: 15 * 60_000, parentEvent: parentStop,
+    index: agents.newMetaIndex(), firstSeen: new Map(), ends: new Map(),
+  });
   const by = new Map(got.map((x) => [x.id, x]));
   assert.deepEqual([...by.keys()].sort(), ['a1', 'a2', 'w1']);
   assert.equal(by.get('a1')!.status, 'running');
@@ -674,5 +718,13 @@ test('sub-agents: collected from meta files (also workflow runs) and hook events
   assert.equal(by.get('a1')!.background, true);
   assert.equal(by.get('a2')!.status, 'done');
   assert.equal(by.get('w1')!.phase, 'Review');
-  assert.equal(by.get('w1')!.status, 'running', 'no events yet: written a moment ago');
+  assert.equal(by.get('w1')!.status, 'running', 'a workflow agent goes on after the turn that started the workflow ended');
+  assert.equal(by.get('w1')!.background, true);
+  // the same agent ends when its transcript hands the result back
+  fs.writeFileSync(path.join(wf, 'agent-w1.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: {} }] } }) + '\n');
+  const again = agents.collectAgents({
+    dir, sessionId: SID, events, now: now + 10_000, staleAfterMs: 15 * 60_000, parentEvent: parentStop,
+    index: agents.newMetaIndex(), firstSeen: new Map(), ends: new Map(),
+  });
+  assert.equal(again.find((x) => x.id === 'w1')!.status, 'done');
 });
