@@ -51,6 +51,228 @@ function newestInstalled() {
   return found[0];
 }
 
+/**
+ * The arguments of a call, from the text between its parentheses. Commas inside brackets and
+ * strings do not split it. null when the text is not one whole argument list (it closes early,
+ * leaves a bracket or string open, or ends a statement).
+ */
+function topLevelArgs(text) {
+  const args = [];
+  let depth = 0;
+  let quote = '';
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
+    else if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c)) {
+      if (--depth < 0) return null;
+    } else if (c === ';' && depth === 0) return null;
+    else if (c === ',' && depth === 0) {
+      args.push(text.slice(from, i).trim());
+      from = i + 1;
+    }
+  }
+  if (depth || quote) return null;
+  const last = text.slice(from).trim();
+  return last || args.length ? [...args, last] : [];
+}
+
+/**
+ * Sub-agents and transcript ends, checked in the code of the bundled CLI (minified JS inside the
+ * binary, read as latin1) that produces what the extension reads — the bare words occur hundreds of
+ * times elsewhere, so finding them proves nothing. Minified names change every release: they are
+ * matched as [\w$]+, captured and followed from one regex to the next; gaps are bounded.
+ * Each check returns the missing pieces ([] = ok). `trace(regex, matches)` sees every search.
+ */
+function subAgentChecks(cli, { trace, window = 256 * 2 ** 20, overlap = 2 ** 20 } = {}) {
+  // A V8 string holds at most ~512 MiB and the binary grows, so it is read in windows. Each one
+  // starts 4 KiB early (lookbehinds see what precedes it) and ends 1 MiB late (far more than any
+  // match is long); a match is kept by the window it starts in.
+  const lead = 4096;
+  let windows;
+  const texts = () =>
+    (windows ??= Array.from({ length: Math.max(1, Math.ceil(cli.length / window)) }, (_, i) => {
+      const from = Math.max(0, i * window - lead);
+      return { from, start: i * window - from, text: cli.toString('latin1', from, Math.min(cli.length, (i + 1) * window + overlap)) };
+    }));
+  const all = (regex) => {
+    const g = new RegExp(regex.source, regex.flags.includes('g') ? regex.flags : `${regex.flags}g`);
+    const found = [];
+    let end = 0;
+    for (const { from, start, text } of texts()) {
+      g.lastIndex = Math.max(start, end - from); // the lead is only looked back at; skip a match already kept
+      for (let m; (m = g.exec(text)) && m.index < start + window; ) {
+        if (!m[0]) g.lastIndex++;
+        m.index += from;
+        end = m.index + m[0].length;
+        found.push(m);
+      }
+    }
+    trace?.(regex, found.length);
+    return found;
+  };
+  const has = (regex) => all(regex).length > 0;
+  /** re`…${x}…`: a regex; a captured minified name in it matches literally, anything else is regex source. */
+  const re = (parts, ...xs) => new RegExp(String.raw(parts, ...xs.map((x) => (/^[\w$]+$/.test(x) ? x.replace(/[$]/g, '\\$') : x))));
+  /** The text just before a match (regexes ending in $ look back from it without a slow lookbehind). */
+  const before = (m, n) => cli.toString('latin1', Math.max(0, m.index - n), m.index);
+  /** Names of the constants holding a string: X="value" */
+  const constNames = (value) =>
+    all(new RegExp(`="${value.replace(/[[\]]/g, '\\$&')}"[,;]`))
+      .map((m) => /(?<![\w$])([\w$]+)$/.exec(before(m, 64))?.[1])
+      .filter(Boolean);
+  const missing = (pieces) => pieces.filter(([, ok]) => !ok).map(([what]) => what);
+  const META = String.raw`\.replace\(/\\\.jsonl\$/,"\.meta\.json"\)`;
+
+  return {
+    // The hook cuts a payload at its first "tool_input" and looks for agent_id before it.
+    hookAgentId() {
+      // {...base(…),hook_event_name:"PreToolUse",…}: each event needs such a builder, and every one of
+      // them must carry agent_id — a single one without it sends that event's sub-agent payloads to
+      // the session's own file. Its base is the {...x( whose argument list closes right at the ")".
+      const builders = all(/\),hook_event_name:"(PreToolUse|PostToolUse|PermissionRequest)"[,}]/).map((m) => {
+        const back = before(m, 2000);
+        for (const h of back.matchAll(/\{\.\.\.([\w$]+)\(/g)) {
+          const args = topLevelArgs(back.slice(h.index + h[0].length));
+          if (args) return { event: m[1], base: h[1], args };
+        }
+        return { event: m[1] };
+      });
+      // the base input: session_id first (the hook keeps 8 KB), then the sub-agent's agent_id, taken
+      // from one of the function's parameters. Minified names repeat across modules: any match will do.
+      const agentAt = new Map();
+      const agentParams = (name) => {
+        if (!agentAt.has(name)) {
+          const defs = all(re`function ${name}\(([\w$,]*)\)\{(?:(?!function )[\s\S]){0,2000}?return\{session_id:[^,]{1,80}[^;]{0,300}?,agent_id:([\w$]+)\?\.agentId[,}]`);
+          agentAt.set(name, defs.map((d) => d[1].split(',').indexOf(d[2])).filter((at) => at >= 0));
+        }
+        return agentAt.get(name);
+      };
+      // void 0 / null / {} pass no agent; an object literal must name agentId or spread something in
+      const passesAgent = (arg) => arg !== undefined && !/^(?:void 0|null|undefined)$/.test(arg) && (!arg.startsWith('{') || /agentId|\.\.\./.test(arg));
+      const ok = (b) => b.base !== undefined && agentParams(b.base).some((at) => passesAgent(b.args[at]));
+      return missing(
+        ['PreToolUse', 'PostToolUse', 'PermissionRequest'].map((e) => {
+          const of = builders.filter((b) => b.event === e);
+          return [`${e}: base input with agent_id before tool_input`, of.length && of.every(ok)];
+        }),
+      );
+    },
+
+    subagentStop() {
+      // b=base(ctx.session,…), … {...b,hook_event_name:"SubagentStop",…,agent_id:id,…}
+      const ok = all(/\{\.\.\.([\w$]+),hook_event_name:"SubagentStop",[^;]{0,200}?(?<![\w$])agent_id:[\w$]+[,}]/).some((m) =>
+        re`(?<![\w$])${m[1]}=[\w$]+\([\w$]+\.session,[^;]{0,120}$`.test(before(m, 300)),
+      );
+      return missing([['SubagentStop: base input + agent_id', ok]]);
+    },
+
+    files() {
+      // <project>/<session>/subagents
+      const dirs = all(/function ([\w$]+)\(\)\{return [\w$]+\([\w$]+\(\),[\w$]+\(\),"subagents"\)\}/).map((m) => m[1]);
+      // agent-<id>.jsonl in it, or in a sub-folder of it set per agent
+      const transcripts = dirs.flatMap((d) =>
+        all(re`function ([\w$]+)\(([\w$]+)\)\{[^}]{0,300}?(?<![\w$])${d}\(\)[^}]{0,200}?return [\w$]+\([\w$]+,\`agent-\$\{\2\}\.jsonl\`\)\}`).map((m) => m[1]),
+      );
+      // the sub-folder of a workflow agent: workflows/<run>
+      const workflows = all(/transcriptSubdir:[\w$]+\?`(?:workflows|\$\{([\w$]+)\})\/\$\{[\w$]+\}`:void 0/).some(
+        (m) => m[1] === undefined || constNames('workflows').includes(m[1]),
+      );
+      // agent-<id>.meta.json: the transcript path with .jsonl → .meta.json
+      const meta = transcripts.some((t) => has(re`(?<![\w$.])${t}\([\w$]+\)${META}`));
+      return missing([
+        ['subagents folder', dirs.length],
+        ['agent-<id>.jsonl in it', transcripts.length],
+        ['workflows/<run> sub-folder', workflows],
+        ['.meta.json next to the .jsonl', meta],
+      ]);
+    },
+
+    metaFields() {
+      // spawn: persist(id, …, {agentType, …description, …workflowPhase, …spawnDepth, requestShape, …inWorkflowRun})
+      const spawn = all(
+        /\{agentType:[\w$]+\.agentType,[^;]{0,1500}?\{description:[\w$]+\}[^;]{0,300}?\{workflowPhase:[\w$]+\}[^;]{0,600}?\{spawnDepth:[^;{}]{0,80}\},requestShape:[\w$]+,[^;]{0,800}?\{inWorkflowRun:!0\}/,
+      )
+        .map((m) => /(?<![\w$])([\w$]+)\([\w$]+,[\w$]+,$/.exec(before(m, 80))?.[1])
+        .filter(Boolean)
+        .some((name) => has(re`function ${name}\([\w$,]*\)\{(?:(?!function )[\s\S]){0,3000}?persistAgentMetadata`));
+      // the end: update(id, {finished:!0}, …), update = write to the .meta.json of that id
+      const finished = all(/\([\w$]+\([\w$.]+\),\{finished:!0\},/)
+        .map((m) => /(?<![\w$])([\w$]+)$/.exec(before(m, 64))?.[1])
+        .filter(Boolean)
+        .some((update) =>
+          all(re`function ${update}\(([\w$]+)[,)][^}]{0,120}?=([\w$]+)\(\1\)[;,]`).some((m) => has(re`function ${m[2]}\(([\w$]+)\)\{return [\w$]+\(\1\)${META}\}`)),
+        );
+      return missing([
+        ['agentType … inWorkflowRun written at spawn', spawn],
+        ['finished written to .meta.json', finished],
+      ]);
+    },
+
+    endMarkers() {
+      // the assistant message made up for an API error
+      const apiError = has(/\{content:\[\{type:"text",text:[^\]]{0,80}\}\],isApiErrorMessage:!0,/);
+      // the user-message builder writes toolEndsTurn into {type:"user",…}
+      const builders = all(
+        /function ([\w$]+)\(\{content:[\w$]+,[^{}]{0,3000}?toolEndsTurn:([\w$]+),[^{}]{0,1500}\}\)\{(?:(?!function )[\s\S]){0,1500}?return\{type:"user",message:\{role:"user",(?:(?!function )[\s\S]){0,4000}?toolEndsTurn:\2[,}]/,
+      ).map((m) => m[1]);
+      // … and the tool runner gives it the tool's own {endsTurn}
+      const endsTurn = builders.some((b) =>
+        all(re`(?<![\w$]|function )${b}\(\{content:[\w$]+,[^;]{0,1500}?toolEndsTurn:([\w$]+),`).some((m) => re`(?<![\w$])${m[1]}=[\w$]+\.endsTurn[,;]`.test(before(m, 8000))),
+      );
+      // a final tool call that is turned down (input schema, validateInput) gets a tool_result with is_error
+      const rejected =
+        has(/content:`<tool_use_error>InputValidationError: \$\{[\w$]+\}<\/tool_use_error>`,is_error:!0,tool_use_id:[\w$]+\}\],toolUseResult:/) &&
+        has(/content:`<tool_use_error>\$\{([\w$]+)\.message\}<\/tool_use_error>`,is_error:!0,tool_use_id:[\w$]+\}\],toolUseResult:`Error: \$\{\1\.message\}`/);
+      return missing([
+        ['isApiErrorMessage', apiError],
+        ['toolEndsTurn in the user message', builders.length],
+        ['toolEndsTurn from the tool result', endsTurn],
+        ['is_error on turned-down tool calls', rejected],
+      ]);
+    },
+
+    finalTools() {
+      // name:X (X="…") …{…,endsTurn:!0} in the same tool definition
+      const tool = (name, result) =>
+        all(new RegExp(String.raw`name:([\w$]+|"${name}"),(?:(?!name:)[\s\S]){0,4000}?${result}`)).some(
+          (m) => m[1] === `"${name}"` || constNames(name).includes(m[1]),
+        );
+      return missing([
+        ['StructuredOutput', tool('StructuredOutput', String.raw`structured_output:[\w$]+,endsTurn:!0\}`)],
+        ['SubagentHandback', tool('SubagentHandback', String.raw`\{data:\{success:!0,[^}]{0,80}\},[^;]{0,60}?endsTurn:!0\}`)],
+      ]);
+    },
+
+    backgroundSignals() {
+      // the tool result of an Agent call that went to the background, the task notification added
+      // to the session (its origin and tags), stoppedByUser in the meta, and the run file
+      // <session>/workflows/<run>.json written when a workflow run ends
+      const runDirs = all(/function ([\w$]+)\(\)\{[^{}]{0,200}?return [\w$]+\([\w$]+,[\w$]+\(\),"workflows"\)\}/g).map((m) => m[1]);
+      const runFile = runDirs.some((f) => has(re`\{return [\w$]+\(${f}\(\),\`\$\{[\w$]+\}\.json\`\)\}`));
+      return missing([
+        ['status:"async_launched",agentId:', has(/status:"async_launched",agentId:/)],
+        ['origin kind:"task-notification"', has(/kind:"task-notification"/)],
+        ['<task-notification> with <task-id> and <status>', has(/<task-notification>/) && has(/<task-id>/) && has(/<status>/)],
+        ['stoppedByUser:!0 in the meta', has(/stoppedByUser:!0/)],
+        ['workflows/<run>.json run file', runFile],
+      ]);
+    },
+
+    interrupted() {
+      // the text of the user message written on Esc: either constant
+      const a = constNames('[Request interrupted by user]');
+      const b = constNames('[Request interrupted by user for tool use]');
+      const ok = a.some((x) => b.some((y) => has(re`content:\[\{type:"text",text:[\w$]+\?(?:${x}:${y}|${y}:${x})\}\]`)));
+      return missing([['[Request interrupted by user] message', ok]]);
+    },
+  };
+}
+
 function check(dir) {
   const read = (rel) => fs.readFileSync(path.join(dir, rel));
   const pkg = JSON.parse(read('package.json'));
@@ -59,6 +281,7 @@ function check(dir) {
   const cliRel = ['resources/native-binary/claude', 'resources/native-binary/claude.exe'].find((r) => fs.existsSync(path.join(dir, r)));
   const cli = cliRel ? read(cliRel) : Buffer.alloc(0);
   const inCli = (...strings) => strings.filter((s) => cli.indexOf(s) < 0);
+  const sub = subAgentChecks(cli);
   const commands = new Set((pkg.contributes?.commands ?? []).map((c) => c.command));
   const hookEvents = new Set(schema.properties?.hooks?.propertyNames?.enum ?? []);
 
@@ -71,11 +294,17 @@ function check(dir) {
     ['hook events in settings schema', 'live status', HOOK_SPECS.map((s) => s.event).filter((e) => !hookEvents.has(e))],
     ['setting `disableAllHooks`', 'Check Setup', schema.properties?.disableAllHooks ? [] : ['disableAllHooks']],
     ['Notification types', 'waiting for you', inCli('permission_prompt', 'elicitation_dialog')],
-    ['hook payload fields', 'live status', inCli('session_id', 'hook_event_name', 'transcript_path', 'tool_name')],
+    ['hook payload fields', 'live status', inCli('session_id', 'hook_event_name', 'transcript_path', 'tool_name', 'notification_type')],
     ['transcript title lines', 'titles', inCli('"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt')],
     ['transcript message fields', 'last activity, branch, sub-agents', inCli('timestamp', 'gitBranch', 'isSidechain')],
-    ['`[Request interrupted by user`', 'interrupted = idle', inCli('[Request interrupted by user')],
-    ['sub-agent hook fields and meta files', 'sub-agents under the session', inCli('agent_id', 'agent_type', 'agentType', 'requestShape', 'workflowPhase', 'inWorkflowRun', 'subagents', '.meta.json', '"StructuredOutput"', '"SubagentHandback"')],
+    ['`[Request interrupted by user` messages', 'interrupted = idle', sub.interrupted()],
+    ['sub-agent hook payloads: `agent_id` before `tool_input`', 'sub-agent live status', sub.hookAgentId()],
+    ['`SubagentStop` payload with `agent_id`', 'sub-agent ended', sub.subagentStop()],
+    ['files `subagents/[workflows/<run>/]agent-<id>.jsonl` and `.meta.json`', 'sub-agents under the session', sub.files()],
+    ['meta fields agentType, description, workflowPhase, spawnDepth, requestShape, inWorkflowRun, finished', 'sub-agent type, phase, background, ended', sub.metaFields()],
+    ['transcript markers `isApiErrorMessage`, `toolEndsTurn`, `is_error`', 'last reply, sub-agent ended', sub.endMarkers()],
+    ['final tools `StructuredOutput`, `SubagentHandback` end the turn', 'sub-agent ended', sub.finalTools()],
+    ['background agents: `async_launched`, task notifications, `stoppedByUser`, workflow run file', 'sub-agent ended, moved to the background', sub.backgroundSignals()],
   ];
   if (!cliRel) results.push(['bundled `claude` binary', 'transcript / hook checks', ['resources/native-binary/claude']]);
   return { version: pkg.version, results };
@@ -108,7 +337,11 @@ async function main() {
   process.exit(failed.length ? 1 : 0);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
+
+module.exports = { check, subAgentChecks, topLevelArgs };

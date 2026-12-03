@@ -48,7 +48,8 @@ export function parseHookPayload(text: string, at: number): HookEvent | undefine
     toolName: field(text, 'tool_name'),
     notificationType: field(text, 'notification_type'),
     sessionTitle: field(text, 'session_title'),
-    agentId: field(text, 'agent_id'),
+    // a sub-agent's events carry it before tool_input (text in the tool's input cannot fake one)
+    agentId: field(text.split('"tool_input"')[0], 'agent_id'),
   };
 }
 
@@ -81,7 +82,7 @@ export function statusFromEvent(e: HookEvent): Status {
     case 'Stop':
       return 'done';
     default:
-      // SessionStart, SessionEnd and anything unknown
+      // SessionStart, SessionEnd, SubagentStop (an older hook wrote it here) and anything unknown
       return 'idle';
   }
 }
@@ -105,4 +106,25 @@ export function effectiveStatus(e: HookEvent | undefined, ctx: StatusContext): S
   if (s === 'running' && ctx.now - e.at > ctx.staleAfterMs) return 'stale';
   if (s === 'done' && ctx.seenAt !== undefined && ctx.seenAt >= e.at) return 'idle';
   return s;
+}
+
+/**
+ * Does an event in the session's own state file speak for the session itself? Not a sub-agent's
+ * event: hooks before 0.6.3 (another window, editor or profile may still run them) wrote those here
+ * too, over the session's own. The Notification Claude Code sends a few seconds after a sub-agent
+ * asked for permission carries no agent_id: the hook does not write it here.
+ */
+export function isSessionEvent(ev: HookEvent): boolean {
+  return ev.event !== 'SubagentStop' && !ev.agentId;
+}
+
+/**
+ * The session's status together with its sub-agents: a sub-agent waiting for an answer makes
+ * the session wait for you; a working one makes it work (also after the session's own turn
+ * ended — a background agent or a workflow still runs). Agents with no signal change nothing.
+ */
+export function foldAgents(session: Status, agents: readonly { status: 'running' | 'waiting' | 'stale' | 'done' }[]): Status {
+  if (session === 'waiting' || agents.some((a) => a.status === 'waiting')) return 'waiting';
+  if (agents.some((a) => a.status === 'running')) return 'running';
+  return session;
 }

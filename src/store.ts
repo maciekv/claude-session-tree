@@ -4,8 +4,9 @@ import * as vscode from 'vscode';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { findProjectDir, stateDir } from './core/paths';
-import { AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, visibleAgents } from './core/agents';
-import { effectiveStatus, HookEvent, isActivityEvent, parseHookPayload, Status } from './core/status';
+import { AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, ParentSignals, visibleAgents } from './core/agents';
+import { makePrivate } from './core/hooks';
+import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status } from './core/status';
 import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
 
 const STATE_KEY = 'sessionTree.state.v1';
@@ -15,10 +16,29 @@ const STATE_FILE_TTL_MS = 30 * 24 * 3600 * 1000;
 const PENDING_PLACEMENT_MS = 3 * 60 * 1000;
 /** Hook files of sub-agents are deleted after this long (state/<session>.agents/<agent>.json). */
 const AGENT_FILE_TTL_MS = 24 * 3600 * 1000;
-/** Sub-agents are looked for in sessions active this recently (or with sub-agent events). */
+/** A hook's temp file still there after this long was left by a hook that was killed: deleted. */
+const TEMP_FILE_TTL_MS = 10 * 60 * 1000;
+/** Sub-agents are looked for in sessions active this recently (or with sub-agent events, or a recent sub-agent folder). */
 const AGENT_SESSION_WINDOW_MS = 3 * 3600 * 1000;
+/** Folders of sub-agents are watched in sessions active this recently (or with agents in view). */
+const AGENT_WATCH_WINDOW_MS = 30 * 60 * 1000;
+/** A folder that could not be watched is tried again after this long (and the failure is logged once). */
+const WATCH_RETRY_MS = 5 * 60 * 1000;
 /** Sessions active within the same window keep a stable (alphabetical) order instead of swapping on every event. */
 export const SORT_WINDOW_MS = 10 * 60 * 1000;
+
+/** Temp files of hooks that were killed between writing and renaming (<name>.<pid>.tmp). */
+function removeOldTemps(dir: string, names: readonly string[], now: number): void {
+  for (const name of names) {
+    if (!name.endsWith('.tmp')) continue;
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.statSync(file).mtimeMs > TEMP_FILE_TTL_MS) fs.unlinkSync(file);
+    } catch {
+      /* gone already */
+    }
+  }
+}
 
 export interface SessionView {
   id: string;
@@ -34,6 +54,8 @@ export interface SessionView {
   resume?: Resume;
   /** Sub-agents shown under the session: working ones and the ones that finished a moment ago. */
   agents: AgentView[];
+  /** The status comes from a sub-agent (waiting for you / working), not from the session itself. */
+  viaAgents?: boolean;
 }
 
 export class SessionStore implements vscode.Disposable {
@@ -47,15 +69,25 @@ export class SessionStore implements vscode.Disposable {
   state: model.TreeState;
   private sessions = new Map<string, SessionView>();
   private events = new Map<string, HookEvent>();
+  /** Latest SessionEnd per session, kept when the session resumes and writes newer events. */
+  private sessionEnds = new Map<string, number>();
   private eventStamps = new Map<string, number>();
   /** session id → agent id → latest hook event of that sub-agent */
   private agentEvents = new Map<string, Map<string, HookEvent>>();
   private agentIndex = new Map<string, MetaIndex>();
-  private agentFirstSeen = new Map<string, number>();
   private agentEnds: EndCache = new Map();
+  /** session id → whether its sub-agent folders changed lately (checked at most once a minute). */
+  private agentDirCheck = new Map<string, { at: number; changed: boolean }>();
+  /** Folders of sub-agents watched now (they come and go with the sessions' activity). */
+  private agentWatched = new Set<string>();
+  private watchFailedAt = new Map<string, number>();
+  /** File → mtime at which it could not be parsed (read once more, then left until it changes). */
+  private unreadable = new Map<string, number>();
   private transcripts = new TranscriptCache();
   private projectDirs: string[] = [];
   private watchers = new Map<string, fs.FSWatcher>();
+  /** Watched sub-agent folder → its inode: removed by another window and made again, it needs a new watcher. */
+  private watchedIno = new Map<string, number>();
   private knownIds = new Set<string>();
   private initialized = false;
   private pending?: { folderId: string | null; at: number };
@@ -74,6 +106,7 @@ export class SessionStore implements vscode.Disposable {
   }
 
   start(): void {
+    makePrivate(stateDir());
     this.computeProjectDirs();
     this.refresh();
     this.ticker = setInterval(() => this.refresh(), 20_000);
@@ -117,31 +150,61 @@ export class SessionStore implements vscode.Disposable {
     this.timer = setTimeout(() => this.refresh(), delay);
   }
 
-  private watch(dir: string, delay: number): void {
-    if (this.watchers.has(dir) || !fs.existsSync(dir)) return;
+  /**
+   * One plain watcher per folder (recursive watching is unreliable on Linux with older Node).
+   * `ignore` skips changes that need no refresh (e.g. transcripts being written).
+   */
+  private watch(dir: string, delay: number, ignore?: (name: string) => boolean): void {
+    if (this.watchers.has(dir)) return;
+    const failedAt = this.watchFailedAt.get(dir);
+    if (failedAt !== undefined && Date.now() - failedAt < WATCH_RETRY_MS) return;
+    if (!fs.existsSync(dir)) return;
+    const failed = (err: unknown, what: string): void => {
+      // logged once per folder: on Linux the inotify limit makes every try fail
+      if (!this.watchFailedAt.has(dir)) this.log?.warn(`${what} ${redact(dir)}: ${redact(err instanceof Error ? err.message : String(err))} (the 20 s refresh continues)`);
+      if (this.watchFailedAt.size > 1000) this.watchFailedAt.clear();
+      this.watchFailedAt.set(dir, Date.now());
+    };
+    const self = path.basename(dir);
     try {
-      const w = fs.watch(dir, { persistent: false }, () => this.scheduleRefresh(delay));
+      const w: fs.FSWatcher = fs.watch(dir, { persistent: false }, (event, name) => {
+        // the folder itself was removed or moved (Linux reports it so): this watcher sees nothing
+        // more, also when a folder of that name is made again (ext4 may give it the same inode)
+        if (event === 'rename' && name && String(name) === self) {
+          if (this.watchers.get(dir) === w) this.unwatch(dir);
+        } else if (ignore && name && ignore(String(name))) return;
+        this.scheduleRefresh(delay);
+      });
       w.on('error', (err) => {
-        this.log?.warn(`Stopped watching ${redact(dir)}: ${err.message} (the 20 s refresh continues)`);
+        failed(err, 'Stopped watching');
         w.close();
-        this.watchers.delete(dir);
+        if (this.watchers.get(dir) === w) this.watchers.delete(dir);
       });
       this.watchers.set(dir, w);
     } catch (err) {
-      this.log?.warn(`Cannot watch ${redact(dir)}: ${err instanceof Error ? err.message : err} (the 20 s refresh continues)`);
+      failed(err, 'Cannot watch');
     }
+  }
+
+  private unwatch(dir: string): void {
+    this.watchers.get(dir)?.close();
+    this.watchers.delete(dir);
+    this.watchedIno.delete(dir);
   }
 
   private readEvents(): void {
     const dir = stateDir();
-    let names: string[] = [];
+    let all: string[] = [];
     try {
-      names = fs.readdirSync(dir).filter((n) => n.endsWith('.json'));
+      all = fs.readdirSync(dir);
     } catch {
       return;
     }
+    const names = all.filter((n) => n.endsWith('.json'));
     const now = Date.now();
+    removeOldTemps(dir, all, now);
     const present = new Set<string>();
+    this.readAgentEvents(dir, now, present);
     for (const name of names) {
       const file = path.join(dir, name);
       present.add(file);
@@ -162,14 +225,27 @@ export class SessionStore implements vscode.Disposable {
       if (this.eventStamps.get(file) === st.mtimeMs) continue;
       try {
         const ev = parseHookPayload(fs.readFileSync(file, 'utf8'), st.mtimeMs);
-        if (ev) this.events.set(ev.sessionId, ev);
+        if (!ev && this.retryLater(file, st.mtimeMs)) continue;
+        if (ev && isSessionEvent(ev)) this.events.set(ev.sessionId, ev);
+        if (ev?.event === 'SessionEnd' && !ev.agentId) this.sessionEnds.set(ev.sessionId, Math.max(this.sessionEnds.get(ev.sessionId) ?? 0, ev.at));
         this.eventStamps.set(file, st.mtimeMs);
       } catch {
         /* being replaced right now — next refresh */
       }
     }
-    this.readAgentEvents(dir, now, present);
     for (const file of [...this.eventStamps.keys()]) if (!present.has(file)) this.eventStamps.delete(file);
+  }
+
+  /**
+   * A state file that could not be read may be half-written (a writer that does not replace it
+   * atomically): read it once more a moment later — the change already woke the watcher.
+   */
+  private retryLater(file: string, mtime: number): boolean {
+    if (this.unreadable.get(file) === mtime) return false;
+    if (this.unreadable.size > 1000) this.unreadable.clear();
+    this.unreadable.set(file, mtime);
+    this.scheduleRefresh(300);
+    return true;
   }
 
   /** state/<session>.agents/<agent>.json — the latest event of every sub-agent. */
@@ -180,17 +256,36 @@ export class SessionStore implements vscode.Disposable {
     } catch {
       return;
     }
+    const listed = new Set<string>();
     for (const d of dirs) {
       const sid = d.slice(0, -'.agents'.length);
       const sub = path.join(dir, d);
-      let names: string[] = [];
+      let all: string[] = [];
+      let subSt: fs.Stats;
       try {
-        names = fs.readdirSync(sub).filter((n) => n.endsWith('.json'));
+        all = fs.readdirSync(sub);
+        subSt = fs.statSync(sub);
       } catch {
         continue;
       }
-      // one plain watcher per folder: recursive watching is unreliable on Linux with older Node
+      const ino = subSt.ino;
+      removeOldTemps(sub, all, now);
+      listed.add(sub);
+      // the folder was removed (by another window) and made again: the old watcher sees nothing
+      if (this.watchedIno.has(sub) && this.watchedIno.get(sub) !== ino) this.unwatch(sub);
       this.watch(sub, 150);
+      if (this.watchers.has(sub)) this.watchedIno.set(sub, ino);
+      // <agent>.ask: when the agent last asked for permission (written by the hook)
+      for (const name of all.filter((n) => n.endsWith('.ask'))) {
+        const file = path.join(sub, name);
+        try {
+          const at = fs.statSync(file).mtimeMs;
+          if (now - at > AGENT_FILE_TTL_MS) fs.unlinkSync(file);
+        } catch {
+          /* gone */
+        }
+      }
+      const names = all.filter((n) => n.endsWith('.json'));
       let map = this.agentEvents.get(sid);
       if (!map) this.agentEvents.set(sid, (map = new Map()));
       const alive = new Set<string>();
@@ -217,6 +312,7 @@ export class SessionStore implements vscode.Disposable {
         try {
           const text = fs.readFileSync(file, 'utf8');
           const ev = parseHookPayload(text, st.mtimeMs);
+          if (!ev && this.retryLater(file, st.mtimeMs)) continue;
           if (ev) map.set(aid, { ...ev, action: describeAction(text, ev.toolName) });
           this.eventStamps.set(file, st.mtimeMs);
         } catch {
@@ -224,15 +320,92 @@ export class SessionStore implements vscode.Disposable {
         }
       }
       for (const aid of [...map.keys()]) if (!alive.has(aid)) map.delete(aid);
-      if (!names.length) {
+      // an empty folder unchanged for a day goes (the hook's mkdir -p does not touch an existing
+      // folder, so a shorter wait could remove it under the hook's write — which the hook retries)
+      if (!names.length && !all.some((n) => n.endsWith('.ask')) && now - subSt.mtimeMs > AGENT_FILE_TTL_MS) {
         try {
           fs.rmdirSync(sub);
-          this.watchers.get(sub)?.close();
-          this.watchers.delete(sub);
+          listed.delete(sub);
         } catch {
           /* not empty any more */
         }
       }
+    }
+    // folders gone (removed here or by another window): their watchers are dead (Linux) and their events old
+    const prefix = dir + path.sep;
+    for (const w of [...this.watchers.keys()]) if (w.startsWith(prefix) && w.endsWith('.agents') && !listed.has(w)) this.unwatch(w);
+    for (const sid of [...this.agentEvents.keys()]) if (!listed.has(path.join(dir, `${sid}.agents`))) this.agentEvents.delete(sid);
+  }
+
+  /** Did a sub-agent folder of the session change lately? (cheap check for sessions idle for hours) */
+  private agentDirsChanged(id: string, projectDir: string, now: number): boolean {
+    const c = this.agentDirCheck.get(id);
+    if (c && now - c.at < 60_000) return c.changed;
+    const sub = path.join(projectDir, id, 'subagents');
+    const mtime = (p: string): number => {
+      try {
+        return fs.statSync(p).mtimeMs;
+      } catch {
+        return 0;
+      }
+    };
+    // a new agent of an older workflow run changes only that run's folder
+    const wf = path.join(sub, 'workflows');
+    let runs: string[] = [];
+    try {
+      runs = fs.readdirSync(wf);
+    } catch {
+      /* no workflows */
+    }
+    const runDirs = runs.map((r) => path.join(wf, r));
+    let changed = now - Math.max(mtime(sub), mtime(wf), ...runDirs.map(mtime)) < 10 * 60_000;
+    // an agent that works for hours writes only its transcript (the folders change when one starts)
+    if (!changed) {
+      for (const d of [sub, ...runDirs.filter((r) => now - mtime(r) < AGENT_FILE_TTL_MS)]) {
+        let names: string[] = [];
+        try {
+          names = fs.readdirSync(d);
+        } catch {
+          continue;
+        }
+        if (names.some((n) => n.endsWith('.jsonl') && now - mtime(path.join(d, n)) < 10 * 60_000)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (this.agentDirCheck.size > 20_000) this.agentDirCheck.clear();
+    this.agentDirCheck.set(id, { at: now, changed });
+    return changed;
+  }
+
+  /**
+   * Watches where Claude Code writes a session's sub-agents, so a new agent shows at once (its
+   * first hook event can come many seconds after it started). Transcripts being written are
+   * ignored: hook events and the 20 s refresh cover them.
+   */
+  private watchAgentDirs(id: string, projectDir: string, index: MetaIndex | undefined, wanted: Set<string>): void {
+    const transcript = (name: string) => name.endsWith('.jsonl');
+    const sessionDir = path.join(projectDir, id);
+    const sub = path.join(sessionDir, 'subagents');
+    const add = (dir: string, ignore?: (name: string) => boolean) => {
+      wanted.add(dir);
+      this.watch(dir, 150, ignore);
+    };
+    // the session folder also gets tool results, which need no refresh
+    const agentFolders = (name: string) => name !== 'subagents' && name !== 'workflows';
+    if (!fs.existsSync(sub)) {
+      add(sessionDir, agentFolders); // no agent yet: wait for the folder
+      return;
+    }
+    add(sub, transcript);
+    add(path.join(sub, 'workflows'));
+    for (const run of index?.runs ?? []) add(run, transcript);
+    // a workflow run ends with <session>/workflows/<run>.json (the folder comes with the first one)
+    if (index?.runs.length) {
+      const runFiles = path.join(sessionDir, 'workflows');
+      if (fs.existsSync(runFiles)) add(runFiles);
+      else add(sessionDir, agentFolders);
     }
   }
 
@@ -250,14 +423,21 @@ export class SessionStore implements vscode.Disposable {
     const dirSet = new Set(this.projectDirs);
 
     const showAgents = cfg.get<boolean>('showSubagents', true);
-    // bounded memory over a long day of workflows (the file system keeps the real start time)
-    if (this.agentFirstSeen.size > 20_000) this.agentFirstSeen.clear();
+    // bounded memory over a long day of workflows
     if (this.agentEnds.size > 20_000) this.agentEnds.clear();
-    /** Sub-agents of a recently active session (or of one whose agents sent events). */
-    const agentsOf = (id: string, projectDir: string | undefined, activityAt: number, event: HookEvent | undefined, interruptedAt?: number): AgentView[] => {
-      const events = this.agentEvents.get(id) ?? new Map<string, HookEvent>();
-      if (!showAgents || !projectDir || (!events.size && now - activityAt > AGENT_SESSION_WINDOW_MS)) return [];
+    if (this.sessionEnds.size > 20_000) this.sessionEnds.clear();
+    const wantedDirs = new Set<string>();
+    const noEvents = new Map<string, HookEvent>();
+    /**
+     * Sub-agents of a recently active session (or of one whose agents sent events, or whose agent
+     * folders changed) — also when they are not shown: their status counts for the session.
+     */
+    const agentsOf = (id: string, projectDir: string | undefined, activityAt: number, event: HookEvent | undefined, interruptedAt?: number, parent?: ParentSignals): AgentView[] => {
+      if (!projectDir) return [];
+      const events = this.agentEvents.get(id) ?? noEvents;
       let index = this.agentIndex.get(id);
+      const recent = now - activityAt <= AGENT_SESSION_WINDOW_MS;
+      if (!events.size && !recent && !index?.live.size && !this.agentDirsChanged(id, projectDir, now)) return [];
       if (!index) this.agentIndex.set(id, (index = newMetaIndex()));
       const all = collectAgents({
         dir: path.join(projectDir, id, 'subagents'),
@@ -267,22 +447,26 @@ export class SessionStore implements vscode.Disposable {
         staleAfterMs,
         parentEvent: event,
         parentInterruptedAt: interruptedAt,
+        parentEndedAt: this.sessionEnds.get(id),
+        parent,
         index,
-        firstSeen: this.agentFirstSeen,
         ends: this.agentEnds,
       });
+      if (now - activityAt <= AGENT_WATCH_WINDOW_MS || index.live.size) this.watchAgentDirs(id, projectDir, index, wantedDirs);
       return visibleAgents(all, now);
     };
 
     /** activityAt = last conversation message (or file time when the transcript has none). */
-    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string): SessionView => {
+    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string, parent?: ParentSignals): SessionView => {
       const event = this.events.get(id);
-      const status = effectiveStatus(event, {
+      const own = effectiveStatus(event, {
         now,
         seenAt: this.state.seen[id],
         interruptedAt: interrupted ? activityAt : undefined,
         staleAfterMs,
       });
+      const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent);
+      const status = foldAgents(own, agents);
       const labelId = this.state.labels[id];
       return {
         id,
@@ -294,7 +478,8 @@ export class SessionStore implements vscode.Disposable {
         folderId: this.state.placement[id],
         label: labelId ? this.state.labelDefs.find((l) => l.id === labelId) : undefined,
         resume,
-        agents: agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined),
+        agents: showAgents ? agents : [],
+        viaAgents: status !== own || undefined,
       };
     };
 
@@ -303,7 +488,7 @@ export class SessionStore implements vscode.Disposable {
         const info = this.transcripts.read(file);
         if (info) {
           const resume = { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch };
-          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume, dir));
+          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume, dir, info.agentSignals));
         }
       }
     }
@@ -329,6 +514,11 @@ export class SessionStore implements vscode.Disposable {
     }
     this.initialized = true;
     if (placed) this.persist();
+
+    // agent folders of sessions no longer active, and sessions gone: stop watching, forget
+    for (const dir of [...this.agentWatched]) if (!wantedDirs.has(dir)) this.unwatch(dir);
+    this.agentWatched = wantedDirs;
+    for (const id of [...this.agentIndex.keys()]) if (!next.has(id)) this.agentIndex.delete(id);
 
     this.sessions = next;
     const sig = this.computeSignature(now);

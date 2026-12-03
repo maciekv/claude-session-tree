@@ -10,7 +10,7 @@ import { formatReport, hookBlockers, hookSmokeTest, latestEvent, redact, summari
 import * as hooks from '../core/hooks';
 import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
-import { effectiveStatus, isActivityEvent, parseHookPayload, statusFromEvent } from '../core/status';
+import { effectiveStatus, foldAgents, isActivityEvent, isSessionEvent, parseHookPayload, statusFromEvent } from '../core/status';
 import { compactAgo } from '../core/time';
 import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, plainPreview, TranscriptCache } from '../core/transcripts';
 
@@ -286,6 +286,32 @@ test('readSettings refuses invalid JSON; writeSettings backs up and writes valid
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')), []);
 });
 
+test('writeSettings keeps a symlinked settings.json a link (dotfiles) and keeps the file mode', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-link-'));
+  const real = path.join(dir, 'dotfiles', 'claude-settings.json');
+  fs.mkdirSync(path.dirname(real));
+  fs.writeFileSync(real, JSON.stringify(userSettings()), { mode: 0o600 });
+  fs.chmodSync(real, 0o600);
+  const file = path.join(dir, 'settings.json');
+  fs.symlinkSync(real, file);
+  const s = hooks.readSettings(file);
+  hooks.addOurHooks(s);
+  const backup = hooks.writeSettings(file, s)!;
+  assert.ok(fs.lstatSync(file).isSymbolicLink(), 'still a link');
+  assert.equal(hooks.hasOurHooks(hooks.readSettings(real)), true, 'the file it points to got the hooks');
+  assert.equal(fs.statSync(real).mode & 0o777, 0o600, 'mode kept (it can hold tokens)');
+  assert.deepEqual(JSON.parse(fs.readFileSync(backup, 'utf8')), userSettings());
+  assert.deepEqual(fs.readdirSync(path.dirname(real)), ['claude-settings.json'], 'no temp file left next to the real file');
+  // a write that fails changes nothing
+  fs.chmodSync(path.dirname(real), 0o500);
+  try {
+    assert.throws(() => hooks.writeSettings(file, { other: true }));
+  } finally {
+    fs.chmodSync(path.dirname(real), 0o700);
+  }
+  assert.equal(hooks.hasOurHooks(hooks.readSettings(file)), true);
+});
+
 // ---------- the hook command itself ----------
 
 function runHook(shell: string, input: string | Buffer, home: string) {
@@ -316,6 +342,8 @@ for (const shell of ['sh', 'bash', 'zsh']) {
     assert.equal(r.stderr.toString(), '');
     const stored = fs.readFileSync(stateFile);
     assert.ok(stored.length <= 8192, `stored ${stored.length} bytes`);
+    assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600, 'private to the user, like Claude Code transcripts');
+    assert.equal(fs.statSync(path.dirname(stateFile)).mode & 0o777, 0o700);
     const ev = parseHookPayload(stored.toString('utf8'), 0)!;
     assert.equal(ev.sessionId, SID);
     assert.equal(ev.event, 'PostToolUse');
@@ -367,6 +395,26 @@ test('hooks from an older version are upgraded in place, other hooks untouched',
   assert.equal(hooks.ourHooksOutdated(userSettings()), false, 'nothing of ours installed → nothing to upgrade');
   hooks.removeOurHooks(s);
   assert.deepEqual(s, userSettings());
+});
+
+test('hooks of a newer version (another editor, a downgrade) are left alone; older ones are upgraded', () => {
+  assert.equal(hooks.hookVersion(hooks.HOOK_COMMAND), hooks.HOOK_VERSION);
+  assert.equal(hooks.hookVersion('d="$HOME/.claude/session-tree/state"; exit 0'), 1, 'commands from before versions were marked');
+  const NEWER = `: session-tree-hook v${hooks.HOOK_VERSION + 1}; exit 0 # session-tree/state`;
+  const s: any = userSettings();
+  hooks.addOurHooks(s, NEWER);
+  assert.equal(hooks.ourHooksOutdated(s), false);
+  assert.equal(hooks.upgradeOurHooks(s), 0);
+  assert.equal(s.hooks.Stop.at(-1).hooks[0].command, NEWER);
+  assert.equal(hooks.oldestOurHookVersion(s), hooks.HOOK_VERSION + 1);
+  // the newer version decides which events it has: one it dropped is not added back
+  delete s.hooks.SubagentStop;
+  assert.equal(hooks.hasOurHooks(s), true);
+  assert.equal(hooks.ourHooksOutdated(s), false);
+  assert.equal(hooks.upgradeOurHooks(s), 0);
+  assert.equal(hooks.addOurHooks(s), 0, 'Install adds nothing either');
+  assert.equal(s.hooks.SubagentStop, undefined);
+  assert.equal(s.hooks.Stop.at(-1).hooks[0].command, NEWER);
 });
 
 test('hook command is one line without characters that break JSON settings', () => {
@@ -571,14 +619,21 @@ function agentPayload(event: string, agentId: string, extra: Record<string, unkn
 
 for (const shell of ['sh', 'bash', 'zsh']) {
   const available = spawnSync('which', [shell]).status === 0;
-  test(`hook command (${shell}): sub-agent events also go to <sid>.agents/<agent>.json`, { skip: !available }, () => {
+  test(`hook command (${shell}): sub-agent events go to <sid>.agents/<agent>.json only`, { skip: !available }, () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'st-hook-'));
     const state = path.join(home, 'session-tree', 'state');
-    const agentFile = path.join(state, `${SID}.agents`, 'a1b2.json');
+    const sessionFile = path.join(state, `${SID}.json`);
+    const agentDir = path.join(state, `${SID}.agents`);
+    const agentFile = path.join(agentDir, 'a1b2.json');
+    const sessionEvent = () => parseHookPayload(fs.readFileSync(sessionFile, 'utf8'), 0)!.event;
 
+    // the session waits for you (permission) while a sub-agent goes on working
+    assert.equal(runHook(shell, payload('PermissionRequest', { tool_name: 'Bash' }), home).status, 0);
     assert.equal(runHook(shell, agentPayload('PreToolUse', 'a1b2', { tool_name: 'Bash', tool_input: { command: 'ls' } }), home).status, 0);
     assert.equal(parseHookPayload(fs.readFileSync(agentFile, 'utf8'), 0)!.event, 'PreToolUse');
-    assert.equal(parseHookPayload(fs.readFileSync(path.join(state, `${SID}.json`), 'utf8'), 0)!.event, 'PreToolUse', 'the session sees its agents working, as before');
+    assert.equal(sessionEvent(), 'PermissionRequest', 'an agent event never hides the session waiting for you');
+    assert.equal(fs.statSync(agentFile).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(agentDir).mode & 0o777, 0o700);
 
     // the end of a sub-agent does not touch the session's status
     assert.equal(runHook(shell, payload('Stop'), home).status, 0);
@@ -586,27 +641,61 @@ for (const shell of ['sh', 'bash', 'zsh']) {
     assert.equal(r.status, 0);
     assert.equal(r.stdout.length, 0);
     assert.equal(parseHookPayload(fs.readFileSync(agentFile, 'utf8'), 0)!.event, 'SubagentStop');
-    assert.equal(parseHookPayload(fs.readFileSync(path.join(state, `${SID}.json`), 'utf8'), 0)!.event, 'Stop');
+    assert.equal(sessionEvent(), 'Stop');
 
-    // text Claude writes cannot fake an agent: only an agent_id before "tool_input" counts
-    const fake = payload('PreToolUse', { tool_name: 'Write', tool_input: { content: '"agent_id":"evil" "hook_event_name":"SubagentStop"' } });
-    assert.equal(runHook(shell, fake, home).status, 0);
-    assert.deepEqual(fs.readdirSync(path.join(state, `${SID}.agents`)), ['a1b2.json']);
-    assert.equal(parseHookPayload(fs.readFileSync(path.join(state, `${SID}.json`), 'utf8'), 0)!.event, 'PreToolUse', 'the session still gets its event');
+    // text Claude writes cannot fake an agent: only an agent_id before "tool_input" counts —
+    // in a string (escaped quotes), and as a real key of the tool's input or response
+    const fakes = [
+      payload('PreToolUse', { tool_name: 'Write', tool_input: { content: '"agent_id":"evil" "hook_event_name":"SubagentStop"' } }),
+      payload('PreToolUse', { tool_name: 'mcp__x__y', tool_input: { agent_id: 'evil', hook_event_name: 'SubagentStop' } }),
+      payload('PostToolUse', { tool_name: 'mcp__x__y', tool_input: {}, tool_response: { agent_id: 'evil2', hook_event_name: 'SubagentStop' } }),
+    ];
+    for (const fake of fakes) {
+      assert.equal(runHook(shell, payload('Stop'), home).status, 0);
+      assert.equal(runHook(shell, fake, home).status, 0);
+      assert.deepEqual(fs.readdirSync(agentDir), ['a1b2.json']);
+      assert.notEqual(sessionEvent(), 'Stop', 'the session still gets its event');
+    }
     // unsafe agent ids are not used as file names
     runHook(shell, agentPayload('PreToolUse', '../x'), home);
-    assert.deepEqual(fs.readdirSync(path.join(state, `${SID}.agents`)), ['a1b2.json']);
+    assert.deepEqual(fs.readdirSync(agentDir), ['a1b2.json']);
     assert.ok(!fs.readdirSync(state).some((n) => n.endsWith('.tmp')));
+  });
+
+  test(`hook command (${shell}): when an agent ends, agent files older than a day are removed`, { skip: !available }, async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'st-hook-'));
+    const state = path.join(home, 'session-tree', 'state');
+    const other = path.join(state, 'other-session.agents');
+    fs.mkdirSync(other, { recursive: true });
+    const old = path.join(other, 'old.json');
+    const fresh = path.join(other, 'fresh.json');
+    const session = path.join(state, 'old-session.json');
+    for (const f of [old, fresh, session]) fs.writeFileSync(f, '{}');
+    const twoDaysAgo = new Date(Date.now() - 48 * 3600 * 1000);
+    fs.utimesSync(old, twoDaysAgo, twoDaysAgo);
+    fs.utimesSync(session, twoDaysAgo, twoDaysAgo);
+    // that it runs in the background, never holding the hook up, is tested with a find that blocks
+    assert.equal(runHook(shell, agentPayload('SubagentStop', 'a1b2'), home).status, 0);
+    const until = Date.now() + 30_000; // a loaded or sleeping machine
+    while (fs.existsSync(old) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!fs.existsSync(old), 'an old agent file is removed');
+    assert.ok(fs.existsSync(fresh));
+    assert.ok(fs.existsSync(session), "sessions' own files are kept (the extension removes them after 30 days)");
   });
 }
 
-test('sub-agents: what a tool call shows (no paths, no command lines)', () => {
+test('sub-agents: what a tool call shows (no paths, no command lines, no search terms)', () => {
   const ev = (tool: string, input: Record<string, unknown>) => JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input });
   assert.equal(agents.describeAction(ev('Bash', { command: 'npm test -- --grep x', description: 'Run the tests' }), 'Bash'), 'Bash: Run the tests');
   assert.equal(agents.describeAction(ev('Bash', { command: 'curl -H "Authorization: Bearer abc" https://x' }), 'Bash'), 'Bash: curl');
   assert.equal(agents.describeAction(ev('Edit', { file_path: '/Users/x/app/src/tree.ts', old_string: 'a' }), 'Edit'), 'Edit tree.ts');
+  assert.equal(agents.describeAction(ev('NotebookEdit', { notebook_path: '/Users/x/app/a.ipynb' }), 'NotebookEdit'), 'NotebookEdit a.ipynb');
   assert.equal(agents.describeAction(ev('WebFetch', { url: 'https://code.claude.com/docs/hooks?x=1' }), 'WebFetch'), 'WebFetch code.claude.com');
-  assert.equal(agents.describeAction(ev('Grep', { pattern: 'agent_id' }), 'Grep'), 'Grep agent_id');
+  assert.equal(agents.describeAction(ev('Grep', { pattern: 'sk-ant-api03-secret', path: '/Users/jan/x' }), 'Grep'), 'Grep', 'a search pattern can be the secret searched for');
+  assert.equal(agents.describeAction(ev('Glob', { pattern: '/Users/jan.kowalski/Clients/**/*.pdf' }), 'Glob'), 'Glob *.pdf', 'only the last part of a pattern');
+  assert.equal(agents.describeAction(ev('Glob', { pattern: 'C:\\Users\\jan\\Clients\\**\\*.pdf' }), 'Glob'), 'Glob *.pdf', 'Windows paths too');
+  assert.equal(agents.describeAction(ev('WebSearch', { query: 'Jan Kowalski PESEL 85010112345' }), 'WebSearch'), 'WebSearch');
+  assert.equal(agents.describeAction(ev('Agent', { description: 'Find callers', prompt: 'x' }), 'Agent'), 'Agent Find callers');
   assert.equal(agents.describeAction(ev('mcp__youtrack__get_issue', { id: 'X-1' }), 'mcp__youtrack__get_issue'), 'youtrack: get_issue');
   assert.equal(agents.describeAction(ev('Bash', { command: 'echo "description":"fake"' }), 'Bash'), 'Bash: echo', 'a quoted key inside the command is not a field');
   assert.equal(agents.describeAction('{}', undefined), undefined);
@@ -614,62 +703,133 @@ test('sub-agents: what a tool call shows (no paths, no command lines)', () => {
 
 test('sub-agents: status from events, meta, the transcript end and the turn of the session', () => {
   const now = 10_000_000;
-  const base = { now, staleAfterMs: 15 * 60_000, metaAt: now - 60_000, writtenAt: now - 5_000, waited: true, hooked: true };
+  const base = { now, staleAfterMs: 15 * 60_000, metaAt: now - 60_000, writtenAt: now - 5_000, waited: true };
   const ev = (event: string, at: number, toolName?: string) => ({ sessionId: SID, event, at, toolName });
   assert.equal(agents.agentStatus({ ...base, event: ev('PreToolUse', now - 1000, 'Bash') }).status, 'running');
   assert.equal(agents.agentStatus({ ...base, event: ev('PermissionRequest', now - 1000) }).status, 'waiting');
-  assert.deepEqual(agents.agentStatus({ ...base, event: ev('SubagentStop', now - 2000) }), { status: 'done', doneAt: now - 2000, lastAt: now - 2000 });
-  assert.equal(agents.agentStatus({ ...base, finished: true }).status, 'done', 'meta says finished (background agents)');
-  assert.deepEqual(agents.agentStatus({ ...base, ended: true }), { status: 'done', doneAt: now - 5000, lastAt: now - 5000 }, 'the transcript ends with the result');
-  // silent for long: "no signal" when its session's agents send hook events, otherwise finished
+  assert.deepEqual(agents.agentStatus({ ...base, writtenAt: now - 2000, event: ev('SubagentStop', now - 2000) }), { status: 'done', doneAt: now - 2000, lastAt: now - 2000 });
+  assert.equal(agents.agentStatus({ ...base, metaAt: now - 5000, finished: true }).status, 'done', 'meta says finished (written at the end)');
+  assert.deepEqual(agents.agentStatus({ ...base, end: 'ended' }), { status: 'done', doneAt: now - 5000, lastAt: now - 5000 }, 'the transcript ends with the result');
+  // resumed after it finished (SendMessage, a task notification): the transcript goes on after the stop mark
+  const resumed = { ...base, writtenAt: now - 1000, end: 'open' as const };
+  assert.equal(agents.agentStatus({ ...resumed, event: ev('SubagentStop', now - 20 * 60_000) }).status, 'running');
+  assert.equal(agents.agentStatus({ ...resumed, finished: true, metaAt: now - 20 * 60_000 }).status, 'running');
+  // a probable end (refusal, hand-back without the end-of-turn mark) counts only after a quiet while
+  assert.equal(agents.agentStatus({ ...base, end: 'soft', writtenAt: now - 10_000 }).status, 'running');
+  assert.equal(agents.agentStatus({ ...base, end: 'soft', writtenAt: now - agents.SOFT_END_MS - 1000 }).status, 'done');
+  // silent for long: "no signal", with or without hook events (a long tool call, or killed without a mark)
   const quiet = { ...base, event: ev('PostToolUse', now - 20 * 60_000), writtenAt: now - 20 * 60_000 };
   assert.equal(agents.agentStatus(quiet).status, 'stale');
-  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 20 * 60_000, hooked: false }).status, 'done');
+  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 20 * 60_000 }).status, 'stale');
   // thinking without writing: still working (it used to look finished after 90 s)
-  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 5 * 60_000, hooked: false }).status, 'running');
+  assert.equal(agents.agentStatus({ ...base, writtenAt: now - 5 * 60_000 }).status, 'running');
   // the turn that waited for it is over: Stop / new prompt / Esc after its last sign of life
   const fg = { ...base, event: ev('PostToolUse', now - 60_000), writtenAt: now - 60_000 };
   assert.equal(agents.agentStatus({ ...fg, parentEvent: ev('Stop', now - 10_000) }).status, 'done');
+  assert.equal(agents.agentStatus({ ...fg, parentEvent: ev('UserPromptSubmit', now - 10_000) }).status, 'done');
   assert.equal(agents.agentStatus({ ...fg, parentInterruptedAt: now - 10_000 }).status, 'done');
   assert.equal(agents.agentStatus({ ...fg, parentEvent: ev('PostToolUse', now - 10_000) }).status, 'running');
   // …an agent the turn does not wait for (background, workflow) goes on
   assert.equal(agents.agentStatus({ ...fg, waited: false, parentEvent: ev('Stop', now - 10_000) }).status, 'running');
   assert.equal(agents.agentStatus({ ...fg, waited: false, parentInterruptedAt: now - 10_000 }).status, 'running');
-  // …but no agent outlives its session
+  // …but no agent outlives its session, also when it wrote a last line while it was being stopped
   assert.equal(agents.agentStatus({ ...fg, waited: false, parentEvent: ev('SessionEnd', now - 10_000) }).status, 'done');
+  assert.equal(agents.agentStatus({ ...fg, waited: false, parentEvent: ev('SessionEnd', now - 61_000) }).status, 'done');
+  assert.equal(agents.agentStatus({ ...fg, waited: false, parentEvent: ev('SessionEnd', now - 70_000) }).status, 'running', 'started after the session ended (resumed)');
+  // …also after the session was resumed and wrote newer events: the agent died with the old process
+  const resumedSession = { ...fg, waited: false, parentEvent: ev('Stop', now - 5_000), parentEndedAt: now - 40_000 };
+  assert.deepEqual(agents.agentStatus(resumedSession), { status: 'done', doneAt: now - 40_000, lastAt: now - 60_000 });
+  assert.equal(agents.agentStatus({ ...resumedSession, writtenAt: now - 20_000 }).status, 'running', 'it wrote after the end: it goes on');
 });
 
-test('sub-agents: the end of a transcript (result handed back, final answer) vs. work going on', () => {
+test('sub-agents: the session shows what its agents do — waiting wins, then working', () => {
+  const a = (status: agents.AgentStatus) => ({ status });
+  assert.equal(foldAgents('done', [a('running'), a('done')]), 'running', 'a background agent works after the turn ended');
+  assert.equal(foldAgents('running', [a('waiting')]), 'waiting', 'a sub-agent asks for permission');
+  assert.equal(foldAgents('waiting', [a('running')]), 'waiting');
+  assert.equal(foldAgents('idle', [a('stale'), a('done')]), 'idle', 'no signal / finished agents change nothing');
+  assert.equal(foldAgents('stale', [a('running')]), 'running');
+  assert.equal(foldAgents('done', []), 'done');
+});
+
+test('sub-agents: the end of a transcript (result handed back, final answer, error, stop) vs. work going on', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-end-'));
   const write = (name: string, lines: unknown[], trailing = '') => {
     const f = path.join(dir, name);
     fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join('\n') + '\n' + trailing);
     return f;
   };
-  const asst = (content: unknown[], stop_reason: string | null = null) => ({ type: 'assistant', message: { role: 'assistant', content, stop_reason } });
+  const end = (name: string, lines: unknown[], trailing = '') => agents.transcriptEnd(write(name, lines, trailing));
+  const asst = (content: unknown[], stop_reason: string | null = null, extra: Record<string, unknown> = {}) => ({ type: 'assistant', ...extra, message: { role: 'assistant', content, stop_reason } });
   const tool = (name: string) => ({ type: 'tool_use', id: 't', name, input: {} });
+  const text = (t: string) => ({ type: 'text', text: t });
   const result = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } };
+  const accepted = { ...result, toolEndsTurn: true };
+  const failed = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'schema', is_error: true }] } };
+  const prompt = (t: string) => ({ type: 'user', isMeta: true, message: { role: 'user', content: [text(t)] } });
   const big = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'x'.repeat(300_000) }] } };
-  assert.equal(agents.transcriptEnded(write('wf.jsonl', [asst([tool('Read')]), result, asst([tool('StructuredOutput')]), result])), true);
-  assert.equal(agents.transcriptEnded(write('hb.jsonl', [asst([{ type: 'text', text: 'done' }, tool('SubagentHandback')]), result])), true);
-  assert.equal(agents.transcriptEnded(write('txt.jsonl', [asst([tool('Bash')]), result, asst([{ type: 'text', text: 'All good' }], 'end_turn')])), true);
-  assert.equal(agents.transcriptEnded(write('run.jsonl', [asst([tool('StructuredOutput')]), result, asst([tool('Bash')]), result])), false, 'it retried after the result');
-  assert.equal(agents.transcriptEnded(write('think.jsonl', [asst([{ type: 'text', text: 'Let me' }], null)])), false, 'text still being streamed');
-  assert.equal(agents.transcriptEnded(write('partial.jsonl', [asst([tool('Bash')]), result], '{"type":"assistant","message":{"con')), false, 'half-written last line');
-  assert.equal(agents.transcriptEnded(write('bigtail.jsonl', [asst([tool('Grep')]), big])), false, 'a long tool result after a tool call: goes on');
+
+  // ended
+  assert.equal(end('wf.jsonl', [asst([tool('Read')]), result, asst([tool('StructuredOutput')]), accepted]), 'ended');
+  assert.equal(end('hb.jsonl', [asst([text('done'), tool('SubagentHandback')]), accepted]), 'ended');
+  assert.equal(end('txt.jsonl', [asst([tool('Bash')]), result, asst([text('All good')], 'end_turn')]), 'ended');
+  assert.equal(end('apierr.jsonl', [asst([tool('Bash')]), result, asst([text('API Error: rate limit')], 'stop_sequence', { isApiErrorMessage: true })]), 'ended', 'an API error ends it (no SubagentStop)');
+  assert.equal(end('esc.jsonl', [asst([tool('Bash')]), { type: 'user', message: { role: 'user', content: [text('[Request interrupted by user for tool use]')] } }]), 'ended', 'stopped by the user (no SubagentStop)');
+  assert.equal(end('esc2.jsonl', [asst([text('Let me')], null), { type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } }]), 'ended');
+  // probably ended
+  assert.equal(end('refusal.jsonl', [asst([text('I cannot')], 'refusal')]), 'soft', 'a refusal is retried now and then');
+  assert.equal(end('old.jsonl', [asst([tool('StructuredOutput')]), result]), 'soft', 'a hand-back without the end-of-turn mark');
+  // goes on
+  assert.equal(end('schema.jsonl', [asst([tool('StructuredOutput')]), failed]), 'open', 'the output failed the schema: it tries again');
+  assert.equal(end('pending.jsonl', [asst([tool('StructuredOutput')])]), 'open', 'the hand-back has no result yet');
+  assert.equal(end('run.jsonl', [asst([tool('StructuredOutput')]), accepted, prompt('one more thing'), asst([tool('Bash')]), result]), 'open', 'resumed after the result');
+  assert.equal(end('resume.jsonl', [asst([text('All good')], 'end_turn'), prompt('a follow-up')]), 'prompt', 'a new prompt after the final answer');
+  assert.equal(end('textresult.jsonl', [asst([text('Checking')], 'end_turn'), result]), 'open', 'a tool result after a text line: goes on');
+  assert.equal(end('apierrtool.jsonl', [asst([tool('Bash')], 'tool_use', { isApiErrorMessage: true })]), 'open', 'an error line that still calls a tool is no end');
+  // only a line that IS the stop mark ends it — a prompt or a compact summary may quote the mark
+  const user = (content: unknown, extra: Record<string, unknown> = {}) => ({ type: 'user', ...extra, message: { role: 'user', content } });
+  assert.equal(end('quote1.jsonl', [user('Review how "[Request interrupted by user" lines end an agent')]), 'prompt');
+  assert.equal(end('quote2.jsonl', [asst([text('ok')], 'end_turn'), user([text('Check the rule for [Request interrupted by user]')])]), 'prompt');
+  assert.equal(end('quote3.jsonl', [user('Summary: … [Request interrupted by user] …', { isCompactSummary: true })]), 'open');
+  assert.equal(end('esc3.jsonl', [asst([tool('Bash')]), user([text('  [Request interrupted by user for tool use]')])]), 'ended');
+  assert.equal(end('think.jsonl', [asst([{ type: 'thinking', thinking: 'hmm' }], 'end_turn')]), 'open', 'thinking only: the message goes on');
+  assert.equal(end('stream.jsonl', [asst([text('Let me')], null)]), 'open', 'text still being streamed');
+  assert.equal(end('partial.jsonl', [asst([tool('Bash')]), result], '{"type":"assistant","message":{"con'), 'open', 'half-written last line');
+  assert.equal(end('bigtail.jsonl', [asst([tool('Grep')]), big]), 'open', 'a long tool result after a tool call: goes on');
   const att = { type: 'attachment', attachment: 'y'.repeat(200_000) };
-  assert.equal(agents.transcriptEnded(write('attach.jsonl', [asst([tool('StructuredOutput')]), result, att, att])), true, 'big attachments after the result: read further back');
-  assert.equal(agents.transcriptEnded(path.join(dir, 'missing.jsonl')), false);
+  assert.equal(end('attach.jsonl', [asst([tool('StructuredOutput')]), accepted, att, att]), 'ended', 'big attachments after the result: read further back');
+  assert.equal(agents.transcriptEnd(path.join(dir, 'missing.jsonl')), 'open');
+  assert.equal(agents.transcriptEnded(write('ok.jsonl', [asst([text('ok')], 'end_turn')])), true);
 });
 
 test('sub-agents: the program of a shell command — no NAME=value, no arguments, no path', () => {
   assert.equal(agents.program('API_KEY=sk-live-123 FOO=1 npm test'), 'npm');
   assert.equal(agents.program('env TOKEN=abc /usr/local/bin/php -r "echo 1;"'), 'php');
   assert.equal(agents.program('./scripts/deploy.sh --prod'), 'deploy.sh');
-  assert.equal(agents.program('"/Applications/Visual Studio Code.app" x'), 'Visual', 'quoted path with spaces: first part only, still no secret');
+  assert.equal(agents.program('PGPASSWORD="correct horse battery staple" psql -h db'), 'psql', 'a quoted value with spaces');
+  assert.equal(agents.program("A=$'x y' B=(1 2) C=a\\ b make"), 'make');
+  assert.equal(agents.program('PATH+=:/Users/jan/Klinika make'), 'make');
+  // a substitution in an assignment: its inner quotes are not followed, so nothing is shown
+  assert.equal(agents.program('D=`x y` make'), undefined);
+  assert.equal(agents.program("E=$(cat 'k k') make"), undefined);
+  assert.equal(agents.program('KEY="$(op read "op://My Vault/Prod API/key")" cmd'), undefined, 'nested quotes in $(…)');
+  assert.equal(agents.program('PGPASSWORD=${PGPASSWORD:-correct horse} psql'), undefined, 'a default with spaces in ${…}');
+  // wrapper options: only the ones known to take no argument are skipped
+  assert.equal(agents.program('env -C /Users/jan/Klinika node a.js'), undefined);
+  assert.equal(agents.program('exec -a name node'), undefined);
+  assert.equal(agents.program('time -o /Users/jan/out.txt make'), undefined);
+  assert.equal(agents.program('env --chdir=/Users/jan/Klinika node a.js'), 'node');
+  assert.equal(agents.program('nohup time -p make'), 'make');
+  assert.equal(agents.program('env -i X=1 node app.js'), 'node');
+  assert.equal(agents.program('"/Users/jan/Projects/Klinika Nowak/deploy.sh" --prod'), undefined, 'a quoted program path may hold a folder name');
+  assert.equal(agents.program('$(which node) x'), undefined);
+  assert.equal(agents.program('X="not closed npm test'), undefined, 'not closed: nothing rather than a piece');
+  assert.equal(agents.program('cd /x && npm test'), 'cd');
   assert.equal(agents.program('   '), undefined);
-  const ev = JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'PASSWORD=hunter2 mysql -u root' } });
+  const ev = JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'PASSWORD="hunter two" mysql -u root' } });
   assert.equal(agents.describeAction(ev, 'Bash'), 'Bash: mysql');
+  const quoted = JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: '"/Users/jan/Klinika Nowak/x.sh"' } });
+  assert.equal(agents.describeAction(quoted, 'Bash'), 'Bash');
   assert.equal(agents.describeAction(JSON.stringify({ tool_name: 'StructuredOutput', tool_input: {} }), 'StructuredOutput'), 'Handing back the result');
 });
 
@@ -699,6 +859,7 @@ test('sub-agents: collected from meta files (also workflow runs) and hook events
   fs.writeFileSync(path.join(dir, 'agent-a1.meta.json'), JSON.stringify({ agentType: 'general-purpose', description: 'Review the change', requestShape: 'background' }));
   fs.writeFileSync(path.join(dir, 'agent-a1.jsonl'), '{}\n');
   fs.writeFileSync(path.join(dir, 'agent-a2.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Find callers', finished: true, requestShape: 'background' }));
+  fs.writeFileSync(path.join(dir, 'agent-a3.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Nested', requestShape: 'foreground', spawnDepth: 2 }));
   fs.writeFileSync(path.join(wf, 'agent-w1.meta.json'), JSON.stringify({ agentType: 'workflow-subagent', description: 'review:bugs', workflowPhase: 'Review', requestShape: 'foreground', inWorkflowRun: true }));
   fs.writeFileSync(path.join(wf, 'agent-w1.jsonl'), '{}\n');
   const now = Date.now();
@@ -707,24 +868,366 @@ test('sub-agents: collected from meta files (also workflow runs) and hook events
     ['ghost', { sessionId: SID, event: 'PreToolUse', at: now - 1000 }],
   ]);
   const parentStop = { sessionId: SID, event: 'Stop', at: now + 5000 };
-  const got = agents.collectAgents({
-    dir, sessionId: SID, events, now: now + 10_000, staleAfterMs: 15 * 60_000, parentEvent: parentStop,
-    index: agents.newMetaIndex(), firstSeen: new Map(), ends: new Map(),
-  });
+  const index = agents.newMetaIndex();
+  const ends: agents.EndCache = new Map();
+  const collect = (at = now + 10_000) => agents.collectAgents({ dir, sessionId: SID, events, now: at, staleAfterMs: 15 * 60_000, parentEvent: parentStop, index, ends });
+  const got = collect();
   const by = new Map(got.map((x) => [x.id, x]));
-  assert.deepEqual([...by.keys()].sort(), ['a1', 'a2', 'w1']);
+  assert.deepEqual([...by.keys()].sort(), ['a1', 'a2', 'a3', 'w1']);
   assert.equal(by.get('a1')!.status, 'running');
   assert.equal(by.get('a1')!.action, 'Bash: Run tests');
   assert.equal(by.get('a1')!.background, true);
   assert.equal(by.get('a2')!.status, 'done');
+  assert.equal(by.get('a3')!.background, true, 'an agent of an agent: not waited for by the session');
   assert.equal(by.get('w1')!.phase, 'Review');
   assert.equal(by.get('w1')!.status, 'running', 'a workflow agent goes on after the turn that started the workflow ended');
   assert.equal(by.get('w1')!.background, true);
-  // the same agent ends when its transcript hands the result back
-  fs.writeFileSync(path.join(wf, 'agent-w1.jsonl'), JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'StructuredOutput', input: {} }] } }) + '\n');
-  const again = agents.collectAgents({
-    dir, sessionId: SID, events, now: now + 10_000, staleAfterMs: 15 * 60_000, parentEvent: parentStop,
-    index: agents.newMetaIndex(), firstSeen: new Map(), ends: new Map(),
-  });
-  assert.equal(again.find((x) => x.id === 'w1')!.status, 'done');
+  assert.ok(index.missing.has('ghost'), 'an id without a meta file is remembered…');
+  const scanned = index.fullScanAt;
+  collect(now + 10 * 60_000);
+  assert.equal(index.fullScanAt, scanned, '…and does not make every minute a full search');
+  // the same agent ends when its transcript hands the result back (the end cache notices the change)
+  fs.writeFileSync(
+    path.join(wf, 'agent-w1.jsonl'),
+    [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} }] } },
+      { type: 'user', toolEndsTurn: true, message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } },
+    ]
+      .map((l) => JSON.stringify(l))
+      .join('\n') + '\n',
+  );
+  assert.equal(collect().find((x) => x.id === 'w1')!.status, 'done');
 });
+
+test('sub-agents without hooks: listed while they work (not only 10 min after start), ended by their transcript', () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'st-nohook-')), 'subagents');
+  const wf = path.join(dir, 'workflows', 'wf_1');
+  fs.mkdirSync(wf, { recursive: true });
+  const meta = path.join(wf, 'agent-w1.meta.json');
+  const transcript = path.join(wf, 'agent-w1.jsonl');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'workflow-subagent', description: 'long one', inWorkflowRun: true }));
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }) + '\n');
+  const start = Date.now();
+  const touch = (f: string, at: number) => fs.utimesSync(f, new Date(at), new Date(at));
+  touch(meta, start);
+  touch(transcript, start);
+  touch(wf, start);
+  const index = agents.newMetaIndex();
+  const ends: agents.EndCache = new Map();
+  const collect = (at: number) => agents.collectAgents({ dir, sessionId: SID, events: new Map(), now: at, staleAfterMs: 15 * 60_000, index, ends });
+  assert.equal(collect(start + 60_000)[0]?.status, 'running');
+  // 25 min later: the meta and the run folder are old, the transcript is written all the time
+  touch(transcript, start + 25 * 60_000);
+  const later = collect(start + 25 * 60_000 + 1000);
+  assert.equal(later.length, 1, 'still listed');
+  assert.equal(later[0].status, 'running');
+  // it ends with an API error (no SubagentStop, no meta "finished")
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', isApiErrorMessage: true, message: { model: '<synthetic>', content: [{ type: 'text', text: 'API Error' }], stop_reason: 'stop_sequence' } }) + '\n');
+  touch(transcript, start + 26 * 60_000);
+  const done = collect(start + 26 * 60_000 + 1000);
+  assert.equal(done[0]?.status, 'done');
+  assert.equal(agents.visibleAgents(done, start + 26 * 60_000 + 1000).length, 1, 'shown as finished for a moment');
+  // the start time stays the start, also after Claude Code replaces the meta file
+  const started = done[0].startedAt;
+  fs.writeFileSync(meta + '.tmp', JSON.stringify({ agentType: 'workflow-subagent', description: 'long one', inWorkflowRun: true }));
+  fs.renameSync(meta + '.tmp', meta);
+  assert.equal(collect(start + 26 * 60_000 + 2000)[0]?.startedAt, started);
+  // a fresh window (new index) finds an agent that started long ago and still works
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'user', isMeta: true, message: { content: [{ type: 'text', text: 'go on' }] } }) + '\n');
+  touch(transcript, start + 40 * 60_000);
+  touch(meta, start);
+  touch(wf, start);
+  const fresh = agents.collectAgents({ dir, sessionId: SID, events: new Map(), now: start + 40 * 60_000 + 1000, staleAfterMs: 15 * 60_000, index: agents.newMetaIndex(), ends });
+  assert.equal(fresh[0]?.status, 'running');
+});
+
+test('sub-agents: a finished agent that is resumed shows as working again', () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'st-resume-')), 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  fs.writeFileSync(path.join(dir, 'agent-b1.meta.json'), JSON.stringify({ agentType: 'general-purpose', description: 'bg', requestShape: 'background' }));
+  const transcript = path.join(dir, 'agent-b1.jsonl');
+  const final = { type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }], stop_reason: 'end_turn' } };
+  fs.writeFileSync(transcript, JSON.stringify(final) + '\n');
+  fs.utimesSync(transcript, new Date(now - 20 * 60_000), new Date(now - 20 * 60_000));
+  const stop = { sessionId: SID, event: 'SubagentStop', at: now - 20 * 60_000 };
+  const index = agents.newMetaIndex();
+  const collect = () => agents.collectAgents({ dir, sessionId: SID, events: new Map([['b1', stop]]), now, staleAfterMs: 15 * 60_000, index, ends: new Map() });
+  assert.deepEqual(collect(), [], 'finished long ago: out of view');
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'user', isMeta: true, message: { content: [{ type: 'text', text: 'one more thing' }] } }) + '\n');
+  const again = collect();
+  assert.equal(again[0]?.status, 'running', 'the follow-up is being answered');
+});
+
+// ---------- 0.6.3: what the review of 0.6.2 found ----------
+
+test('sub-agents: a stop mark is final unless the agent was resumed after it (grace, new prompt)', () => {
+  const now = 10_000_000;
+  const stopAt = now - 60_000;
+  const base = { now, staleAfterMs: 15 * 60_000, metaAt: now - 120_000, waited: false, event: { sessionId: SID, event: 'SubagentStop', at: stopAt } };
+  // the transcript gets its last line a moment after the stop: still finished
+  assert.equal(agents.agentStatus({ ...base, writtenAt: stopAt + agents.RESUME_GRACE_MS - 500, end: 'open' }).status, 'done');
+  // written well after the stop: it goes on
+  assert.equal(agents.agentStatus({ ...base, writtenAt: stopAt + agents.RESUME_GRACE_MS + 3000, end: 'open' }).status, 'running');
+  // a new prompt right after the stop (within the grace): resumed at once
+  assert.equal(agents.agentStatus({ ...base, writtenAt: stopAt + 800, end: 'prompt' }).status, 'running');
+  // …also a prompt written just before the stop: Claude Code writes its nudge, runs the stop hook, and the model goes on
+  assert.equal(agents.agentStatus({ ...base, writtenAt: stopAt - 200, end: 'prompt' }).status, 'running');
+  // the same for the meta file's "finished"
+  const fin = { ...base, event: undefined, finished: true, metaAt: stopAt };
+  assert.equal(agents.agentStatus({ ...fin, writtenAt: stopAt + 1000, end: 'ended' }).status, 'done');
+  assert.equal(agents.agentStatus({ ...fin, writtenAt: stopAt + 1000, end: 'prompt' }).status, 'running');
+  // a probable end needs a long quiet while (a refusal is sometimes retried after ~2.5 min)
+  assert.equal(agents.agentStatus({ ...base, event: undefined, end: 'soft', writtenAt: now - 4 * 60_000 }).status, 'running');
+  // silent without hook events: no signal (it may write again)
+  assert.equal(agents.agentStatus({ ...base, event: undefined, writtenAt: now - 20 * 60_000 }).status, 'stale');
+});
+
+test('sub-agents: a resumed agent is not waited for by the turn that resumed it', () => {
+  assert.equal(agents.wasResumed(1_000_000 + 60_000, 1_000_000, false), true, 'meta written anew a minute after the transcript began');
+  assert.equal(agents.wasResumed(1_000_000 + 2000, 1_000_000, false), false, 'meta and transcript of one start');
+  assert.equal(agents.wasResumed(1_000_000 + 60_000, 1_000_000, true), false, 'rewritten because it finished');
+  assert.equal(agents.wasResumed(1_000_000 + 60_000, 0, false), false, 'no birth times: unknown');
+  // a resumed foreground agent is not ended by the parent's Stop
+  const now = 10_000_000;
+  const fg = { now, staleAfterMs: 15 * 60_000, metaAt: now - 60_000, writtenAt: now - 30_000, event: { sessionId: SID, event: 'PostToolUse', at: now - 30_000 }, parentEvent: { sessionId: SID, event: 'Stop', at: now - 10_000 } };
+  assert.equal(agents.agentStatus({ ...fg, waited: true }).status, 'done');
+  assert.equal(agents.agentStatus({ ...fg, waited: false }).status, 'running');
+});
+
+test('sub-agents: one waiting for you stays listed however long it waits', () => {
+  const now = 100_000_000;
+  const a = (id: string, status: agents.AgentStatus, lastAt: number): agents.AgentView => ({ id, sessionId: SID, description: id, type: 'Explore', background: false, status, startedAt: 1, lastAt });
+  const ids = agents.visibleAgents([a('asks', 'waiting', now - 2 * agents.AGENT_DROP_MS), a('gone', 'stale', now - 2 * agents.AGENT_DROP_MS)], now).map((x) => x.id);
+  assert.deepEqual(ids, ['asks']);
+});
+
+test('sub-agents: the session tooltip counts the agents by state', () => {
+  const a = (status: agents.AgentStatus) => ({ status });
+  assert.equal(agents.agentCounts([a('running'), a('running'), a('waiting'), a('stale'), a('done')]), '2 working, 1 waiting for you, 1 no signal, 1 finished');
+  assert.equal(agents.agentCounts([a('stale')]), '1 no signal');
+});
+
+test("the session's own file: an agent's end is not the session's", () => {
+  const ev = (event: string, at: number) => ({ sessionId: SID, event, at });
+  assert.equal(isSessionEvent(ev('SubagentStop', 1000)), false, 'hooks before 0.6.0 wrote it there');
+  assert.equal(isSessionEvent(ev('Stop', 1000)), true);
+  assert.equal(isSessionEvent(ev('Notification', 1000)), true, 'the hook keeps the Notification about an agent question out of this file');
+  // hooks before 0.6.3 (still run by an older window, editor or profile) wrote agents' events here too
+  const old = parseHookPayload(JSON.stringify({ session_id: SID, hook_event_name: 'PostToolUse', agent_id: 'a1b2', agent_type: 'Explore', tool_name: 'Bash', tool_input: { command: 'ls' } }), 1000)!;
+  assert.equal(old.agentId, 'a1b2');
+  assert.equal(isSessionEvent(old), false, "an agent's event is not the session's");
+  const own = parseHookPayload(JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'mcp__x__y', tool_input: { agent_id: 'z9' } }), 1000)!;
+  assert.equal(own.agentId, undefined, "an agent_id in the tool's input is not the event's");
+  assert.equal(isSessionEvent(own), true);
+});
+
+test('sub-agents: the end cache notices a rewrite with the same mtime; a stop is looked past only when written after it', () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'st-cache-')), 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const meta = path.join(dir, 'agent-c1.meta.json');
+  const transcript = path.join(dir, 'agent-c1.jsonl');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'Explore', description: 'c', requestShape: 'background' }));
+  const line = (o: unknown) => JSON.stringify(o) + '\n';
+  const at = Date.now() - 60_000;
+  const touch = (f: string, t: number) => fs.utimesSync(f, new Date(t), new Date(t));
+  fs.writeFileSync(transcript, line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }));
+  touch(transcript, at);
+  touch(meta, at);
+  const index = agents.newMetaIndex();
+  const ends: agents.EndCache = new Map();
+  const events = new Map<string, any>([['c1', { sessionId: SID, event: 'PostToolUse', at }]]);
+  const collect = (now = at + 5000) => agents.collectAgents({ dir, sessionId: SID, events, now, staleAfterMs: 15 * 60_000, index, ends });
+  assert.equal(collect()[0].status, 'running');
+  fs.appendFileSync(transcript, line({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done' }], stop_reason: 'end_turn' } }));
+  touch(transcript, at); // same mtime, bigger file
+  assert.equal(collect()[0].status, 'done', 'read again: the size changed');
+  // stopped, then a new prompt within a second (resumed right away)
+  events.set('c1', { sessionId: SID, event: 'SubagentStop', at: at + 1000 });
+  fs.appendFileSync(transcript, line({ type: 'user', isMeta: true, origin: { kind: 'coordinator' }, message: { content: 'one more thing' } }));
+  touch(transcript, at + 1500);
+  assert.equal(collect(at + 3000)[0].status, 'running');
+});
+
+test('sub-agents without hooks: one that went quiet for long shows no signal and comes back when it writes again', () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'st-quiet-')), 'subagents');
+  const wf = path.join(dir, 'workflows', 'wf_1');
+  fs.mkdirSync(wf, { recursive: true });
+  const meta = path.join(wf, 'agent-q1.meta.json');
+  const transcript = path.join(wf, 'agent-q1.jsonl');
+  fs.writeFileSync(meta, JSON.stringify({ agentType: 'workflow-subagent', description: 'quiet', inWorkflowRun: true }));
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } }) + '\n');
+  const start = Date.now() - 3600_000;
+  const touch = (f: string, t: number) => fs.utimesSync(f, new Date(t), new Date(t));
+  for (const f of [meta, transcript, wf]) touch(f, start);
+  const index = agents.newMetaIndex();
+  const ends: agents.EndCache = new Map();
+  const collect = (now: number) => agents.collectAgents({ dir, sessionId: SID, events: new Map(), now, staleAfterMs: 15 * 60_000, index, ends });
+  assert.equal(collect(start + 60_000)[0]?.status, 'running');
+  // a 20-minute tool call: no signal, still listed and watched
+  const quiet = collect(start + 20 * 60_000);
+  assert.equal(quiet[0]?.status, 'stale');
+  assert.equal(agents.visibleAgents(quiet, start + 20 * 60_000).length, 1, 'shown as no signal');
+  assert.ok(index.live.has('q1'));
+  // the call returns: working again (no meta or folder change)
+  touch(transcript, start + 25 * 60_000);
+  assert.equal(collect(start + 25 * 60_000 + 1000)[0]?.status, 'running');
+  // silent for over an hour: no longer watched
+  collect(start + 25 * 60_000 + agents.AGENT_DROP_MS + 1000);
+  assert.ok(!index.live.has('q1'));
+});
+
+test('sub-agents: the start time is when the transcript began, also when first seen after the agent ended', async () => {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'st-start-')), 'subagents');
+  fs.mkdirSync(dir, { recursive: true });
+  const transcript = path.join(dir, 'agent-s1.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' } }) + '\n');
+  const born = fs.statSync(transcript).birthtimeMs;
+  if (!(born > 0)) return; // no birth times on this file system
+  await new Promise((r) => setTimeout(r, 1200));
+  fs.writeFileSync(path.join(dir, 'agent-s1.meta.json'), JSON.stringify({ agentType: 'Explore', description: 's', finished: true }));
+  const got = agents.collectAgents({ dir, sessionId: SID, events: new Map(), now: Date.now(), staleAfterMs: 15 * 60_000, index: agents.newMetaIndex(), ends: new Map() });
+  assert.ok(Math.abs(got[0].startedAt - born) < 50, 'not the time the meta was written at the end');
+});
+
+test('hook command: its text and events are tied to its version (a change needs a new HOOK_VERSION)', () => {
+  const known: Record<number, string> = { 2: '224a2c695dc67f9f8de28c234282454ee00b93b7e24844bf09c8a89f3996f08a' };
+  const hash = require('node:crypto').createHash('sha256').update(hooks.HOOK_COMMAND).update('\n').update(JSON.stringify(hooks.HOOK_SPECS)).digest('hex');
+  assert.equal(hash, known[hooks.HOOK_VERSION], 'changing the command, an event or a matcher? bump HOOK_VERSION and add its hash here, so installed hooks get it');
+});
+
+test('writeSettings: keeps a group-writable mode, makes a new file private, refuses a link to nothing', { skip: process.platform === 'win32' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-mode-'));
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, '{}');
+  fs.chmodSync(file, 0o664);
+  hooks.writeSettings(file, { a: 1 });
+  assert.equal(fs.statSync(file).mode & 0o777, 0o664, 'the umask does not take the group bit away');
+  const fresh = path.join(dir, 'new', 'settings.json');
+  assert.equal(hooks.writeSettings(fresh, { a: 1 }), undefined, 'nothing to back up');
+  assert.equal(fs.statSync(fresh).mode & 0o777, 0o600);
+  const link = path.join(dir, 'linked.json');
+  fs.symlinkSync(path.join(dir, 'dotfiles-not-synced-yet', 'settings.json'), link);
+  const before = fs.readdirSync(dir).sort();
+  assert.throws(() => hooks.writeSettings(link, { a: 1 }), /does not exist/);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'still the link');
+  assert.deepEqual(fs.readdirSync(dir).sort(), before, 'no backup, no temp file');
+});
+
+test('writeSettings: a target that cannot be written leaves no backup behind (e.g. a link into a read-only store)', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ro-'));
+  const store = path.join(dir, 'store');
+  fs.mkdirSync(store);
+  const real = path.join(store, 'settings.json');
+  fs.writeFileSync(real, JSON.stringify({ hooks: {} }));
+  fs.chmodSync(real, 0o444);
+  fs.chmodSync(store, 0o555);
+  const file = path.join(dir, 'settings.json');
+  fs.symlinkSync(real, file);
+  try {
+    for (let i = 0; i < 3; i++) assert.throws(() => hooks.writeSettings(file, { a: 1 }));
+  } finally {
+    fs.chmodSync(store, 0o755);
+  }
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['settings.json', 'store']);
+  assert.deepEqual(fs.readdirSync(store), ['settings.json']);
+});
+
+test('makePrivate: the state folder and its files become private; links and others are left alone', { skip: process.platform === 'win32' }, () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'st-priv-'));
+  const parent = path.join(root, 'session-tree');
+  const state = path.join(parent, 'state');
+  const agentsDir = path.join(state, `${SID}.agents`);
+  fs.mkdirSync(agentsDir, { recursive: true });
+  const outside = path.join(root, 'outside.txt');
+  fs.writeFileSync(outside, 'x');
+  fs.chmodSync(outside, 0o644);
+  const files = [path.join(state, `${SID}.json`), path.join(agentsDir, 'a1.json'), path.join(agentsDir, 'a1.ask')];
+  for (const f of files) {
+    fs.writeFileSync(f, '{}');
+    fs.chmodSync(f, 0o644);
+  }
+  for (const d of [parent, state, agentsDir]) fs.chmodSync(d, 0o755);
+  fs.symlinkSync(outside, path.join(state, 'link.json'));
+  hooks.makePrivate(state);
+  for (const d of [parent, state, agentsDir]) assert.equal(fs.statSync(d).mode & 0o777, 0o700, d);
+  for (const f of files) assert.equal(fs.statSync(f).mode & 0o777, 0o600, f);
+  assert.equal(fs.statSync(outside).mode & 0o777, 0o644, 'not through a link');
+  hooks.makePrivate(path.join(root, 'missing', 'state')); // no folder yet: nothing happens
+});
+
+test('check setup: a hook that writes readable files or misplaces sub-agent events is reported', { skip: process.platform === 'win32' }, () => {
+  assert.match(hookSmokeTest(hooks.HOOK_COMMAND.replace('umask 077; ', 'umask 022; ')).error!, /readable by other users/);
+  // without the sub-agent branch the agent event lands in the session's file
+  const noAgents = hooks.HOOK_COMMAND.replace('if [ -n "$a" ]; then', 'if false; then');
+  assert.match(hookSmokeTest(noAgents).error!, /sub-agent state file was not written/);
+});
+
+for (const shell of ['sh', 'bash', 'zsh', 'dash']) {
+  const available = spawnSync('which', [shell]).status === 0;
+  test(`hook command (${shell}): a sub-agent's permission question is noted (<agent>.ask), private`, { skip: !available || process.platform === 'win32' }, () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ask-'));
+    const dir = path.join(home, 'session-tree', 'state', `${SID}.agents`);
+    assert.equal(runHook(shell, agentPayload('PreToolUse', 'a1b2', { tool_name: 'Bash', tool_input: {} }), home).status, 0);
+    assert.ok(!fs.existsSync(path.join(dir, 'a1b2.ask')), 'not for a plain tool call');
+    const r = runHook(shell, agentPayload('PermissionRequest', 'a1b2', { tool_name: 'Bash', tool_input: {} }), home);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout.length + r.stderr.length, 0);
+    assert.equal(fs.statSync(path.join(dir, 'a1b2.ask')).mode & 0o777, 0o600);
+    // the session's own question is not an agent's
+    assert.equal(runHook(shell, payload('PermissionRequest', { tool_name: 'Bash' }), home).status, 0);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ['a1b2.ask', 'a1b2.json']);
+  });
+
+  test(`hook command (${shell}): the clean-up keeps files younger than a day and never holds the hook up`, { skip: !available || process.platform === 'win32' }, async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ttl-'));
+    const other = path.join(home, 'session-tree', 'state', 'other.agents');
+    fs.mkdirSync(other, { recursive: true });
+    const young = path.join(other, 'young.json');
+    const old = path.join(other, 'old.json');
+    for (const [f, hours] of [[young, 23], [old, 25]] as const) {
+      fs.writeFileSync(f, '{}');
+      const t = new Date(Date.now() - hours * 3600 * 1000);
+      fs.utimesSync(f, t, t);
+    }
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const until = async (done: () => boolean): Promise<boolean> => {
+      for (const t0 = Date.now(); !done() && Date.now() - t0 < 60_000; ) await sleep(50);
+      return done();
+    };
+    // a `find` that does not end by itself (big folder, network home) — the hook must not wait for it.
+    // It notes which event started it, and stops on the release file (or after 30 s).
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'st-bin-'));
+    const marker = path.join(bin, 'ran');
+    const release = path.join(bin, 'release');
+    const fake = path.join(bin, 'find');
+    fs.writeFileSync(fake, `#!/bin/sh\n[ -n "$ST_WARM" ] && exit 0\necho "$ST_EV" >> "${marker}"\nn=0; while [ ! -f "${release}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done\n`, { mode: 0o755 });
+    spawnSync(fake, { env: { ST_WARM: '1' } }); // macOS checks a new script on its first run: not in the timed part
+    const env = (ev: string) => ({ PATH: `${bin}:${process.env.PATH}`, HOME: '/nonexistent', CLAUDE_CONFIG_DIR: home, ST_EV: ev });
+    const runs = () => (fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8').split('\n').filter(Boolean) : []);
+    try {
+      // an ordinary agent event first: a clean-up it started by mistake would start before the right one
+      assert.equal(spawnSync(shell, ['-c', hooks.HOOK_COMMAND], { input: agentPayload('PreToolUse', 'a1b2', { tool_name: 'Bash', tool_input: {} }), env: env('tool'), timeout: 10_000 }).status, 0);
+      // a hook that waited for this find would be killed at the timeout (status null)
+      const r = spawnSync(shell, ['-c', hooks.HOOK_COMMAND], { input: agentPayload('SubagentStop', 'a1b2'), env: env('stop'), timeout: 10_000 });
+      assert.equal(r.status, 0, 'the clean-up runs in the background');
+      assert.equal(r.error, undefined, 'and does not keep the output open (Claude Code reads it to the end)');
+      assert.ok(await until(() => runs().includes('stop')), 'the clean-up starts when an agent ends');
+      await sleep(300);
+      assert.deepEqual(runs(), ['stop'], 'only when an agent ends, not on every event');
+    } finally {
+      fs.writeFileSync(release, '');
+    }
+    // the real find, wrapped to tell when it is done: a 25-hour-old file goes, a 23-hour-old one stays
+    const realFind = spawnSync('sh', ['-c', 'command -v find'], { encoding: 'utf8' }).stdout.trim();
+    const bin2 = fs.mkdtempSync(path.join(os.tmpdir(), 'st-bin-'));
+    const done = path.join(bin2, 'done');
+    fs.writeFileSync(path.join(bin2, 'find'), `#!/bin/sh\n[ -n "$ST_WARM" ] && exit 0\n"${realFind}" "$@"\n: > "${done}"\n`, { mode: 0o755 });
+    spawnSync(path.join(bin2, 'find'), { env: { ST_WARM: '1' } });
+    const r2 = spawnSync(shell, ['-c', hooks.HOOK_COMMAND], { input: agentPayload('SubagentStop', 'a1b2'), env: { ...env('stop'), PATH: `${bin2}:${process.env.PATH}` }, timeout: 10_000 });
+    assert.equal(r2.status, 0);
+    assert.ok(await until(() => fs.existsSync(done)), 'the clean-up finished');
+    assert.ok(!fs.existsSync(old), 'older than a day: removed');
+    assert.ok(fs.existsSync(young), 'younger than a day: kept');
+  });
+}

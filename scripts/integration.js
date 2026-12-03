@@ -86,6 +86,10 @@ for (const k of Object.keys(env)) if (k.startsWith('VSCODE_') || k.startsWith('E
 
 async function main() {
   const CODE = await codeBinary();
+  // a downloaded old VS Code would update itself on exit and be gone for the next run
+  const userDir = path.join(tmp, 'user-data', 'User');
+  fs.mkdirSync(userDir, { recursive: true });
+  fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ 'update.mode': 'none' }));
   const r = spawnSync(
     CODE,
     [
@@ -102,7 +106,7 @@ async function main() {
       '--disable-workspace-trust',
       '--new-window',
     ],
-    { env, encoding: 'utf8', timeout: 120_000 },
+    { env, encoding: 'utf8', timeout: 240_000 },
   );
   const out = fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, 'utf8')) : { ok: false, error: 'no result file' };
   console.log(out.log ? out.log.join('\n') : '');

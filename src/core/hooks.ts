@@ -1,31 +1,65 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 
 /**
  * Claude Code hooks that feed the live status. The hook is a tiny POSIX shell command:
  * it keeps the first 8 KB of the event (session id, event name, tool name come first),
- * drains the rest of stdin and atomically replaces <state dir>/<session id>.json.
- * It prints nothing and always exits 0, so it can never block or change Claude's work.
+ * drains the rest of stdin and atomically replaces <state dir>/<session id>.json — or, for an
+ * event of a sub-agent, <state dir>/<session id>.agents/<agent id>.json. It prints nothing and
+ * always exits 0, so it can never block or change Claude's work. Its files are private to the
+ * user (umask 077), like Claude Code's own transcripts.
  */
 export const MARKER = 'session-tree/state';
 
+/**
+ * Version of the hook command, kept in a no-op at its start. An older command of ours is
+ * replaced on start; a newer one (another window or editor with a newer version) is left alone.
+ */
+export const HOOK_VERSION = 2;
+
 export const HOOK_COMMAND =
+  `: session-tree-hook v${HOOK_VERSION}; ` +
+  'umask 077; ' +
   'd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-tree/state"; ' +
   'h=$(head -c 8192); cat >/dev/null; ' +
   `s=$(printf '%s' "$h" | LC_ALL=C grep -o '"session_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4); ` +
   '[ -n "$s" ] || exit 0; ' +
   // A sub-agent's events carry its agent_id before "tool_input" (so text Claude is writing cannot
-  // fake one): they also go to <session>.agents/<agent>.json. SubagentStop goes there only — the
-  // end of a sub-agent must not change the status of the session.
+  // fake one). They go to <session>.agents/<agent>.json only: the extension folds the agents'
+  // statuses into the session's, so they never hide a "waiting for you" of the session itself.
   'p=${h%%\\"tool_input\\"*}; ' +
-  `a=$(printf '%s' "$p" | LC_ALL=C grep -o '"agent_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4); ` +
-  'if [ -n "$a" ]; then mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$d/$s.agents/$a.$$.tmp" && mv -f "$d/$s.agents/$a.$$.tmp" "$d/$s.agents/$a.json"; ' +
-  `case "$p" in *'"hook_event_name":"SubagentStop"'*) exit 0;; esac; fi; ` +
+  `a=; case "$p" in *'"agent_id":"'*) a=$(printf '%s' "$p" | LC_ALL=C grep -o '"agent_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4);; esac; ` +
+  'if [ -n "$a" ]; then t="$d/$s.agents/$a.$$.tmp"; ' +
+  // The extension removes an empty <session>.agents folder: if that happens between mkdir and the
+  // write, both are tried once more. A temp file that is not renamed is removed.
+  'if { { mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$t"; } 2>/dev/null || { mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$t"; }; } && mv -f "$t" "$d/$s.agents/$a.json"; then ' +
+  // When an agent ends, agent files older than a day go (also when the extension is not running).
+  // When it asks for permission, <agent>.ask notes the time: Claude Code's Notification about it,
+  // a few seconds later, carries no agent_id. (`true`, not `:` — a failed redirect of `:` ends sh.)
+  `case "$p" in *'"hook_event_name":"SubagentStop"'*) (find "$d" -mindepth 2 -maxdepth 2 -type f -mmin +1440 -delete </dev/null >/dev/null 2>&1 &);; ` +
+  `*'"hook_event_name":"PermissionRequest"'*) true > "$d/$s.agents/$a.ask";; esac; ` +
+  'else rm -f "$t"; fi; exit 0; fi; ' +
   // SessionStart also fires when VS Code reloads and Claude Code restores its tabs:
   // keep the status the session already has (finished / waiting) instead of resetting it.
   `case "$h" in *'"hook_event_name":"SessionStart"'*) [ -f "$d/$s.json" ] && exit 0;; esac; ` +
-  'mkdir -p "$d" && printf \'%s\' "$h" > "$d/$s.$$.tmp" && mv -f "$d/$s.$$.tmp" "$d/$s.json"; ' +
+  // That Notification about an agent's question (6 s after it, cancelled when answered) would
+  // replace the session's own last event: dropped while an agent asked less than a minute ago —
+  // also when the session wrote an event in between. Its own question in that minute loses
+  // nothing: its PermissionRequest already says it waits. A quote in a string value is escaped,
+  // so message text cannot fake the key.
+  `case "$p" in *'"notification_type":"permission_prompt"'*) [ -n "$(find "$d/$s.agents" -name '*.ask' -mmin -1 2>/dev/null | head -n 1)" ] && exit 0;; esac; ` +
+  'mkdir -p "$d" && printf \'%s\' "$h" > "$d/$s.$$.tmp" && mv -f "$d/$s.$$.tmp" "$d/$s.json" || rm -f "$d/$s.$$.tmp"; ' +
   'exit 0';
+
+/** Why the automatic update of older hooks failed in this window (for Check Setup). */
+export const upgradeState: { error?: string } = {};
+
+/** The version of one of our hook commands (1: from before versions were marked, up to 0.6.2). */
+export function hookVersion(command: string): number {
+  const m = /^: session-tree-hook v(\d+);/.exec(command);
+  return m ? Number(m[1]) : 1;
+}
 
 export interface HookSpec {
   event: string;
@@ -57,11 +91,16 @@ function entryHasOurs(entry: any): boolean {
 export function hasOurHooks(settings: Settings): boolean {
   const hooks = settings?.hooks;
   if (!hooks || typeof hooks !== 'object') return false;
+  if (ownedByNewer(settings, HOOK_VERSION)) return true; // it decides which events it needs
   return HOOK_SPECS.every((spec) => Array.isArray(hooks[spec.event]) && hooks[spec.event].some(entryHasOurs));
 }
 
-/** Adds missing entries; keeps every existing hook untouched. Returns how many were added. */
+/**
+ * Adds missing entries; keeps every existing hook untouched. Adds nothing to hooks of a newer
+ * version (it may have dropped an event on purpose). Returns how many were added.
+ */
 export function addOurHooks(settings: Settings, command = HOOK_COMMAND): number {
+  if (ownedByNewer(settings, hookVersion(command))) return 0;
   if (!settings.hooks || typeof settings.hooks !== 'object' || Array.isArray(settings.hooks)) settings.hooks = {};
   let added = 0;
   for (const spec of HOOK_SPECS) {
@@ -87,34 +126,77 @@ export function hasAnyOurHooks(settings: Settings): boolean {
   return Object.values(hooks).some((list: any) => Array.isArray(list) && list.some(entryHasOurs));
 }
 
-/** Installed by an older version: a different command or a missing event. */
-export function ourHooksOutdated(settings: Settings, command = HOOK_COMMAND): boolean {
-  if (!hasAnyOurHooks(settings)) return false;
-  if (!hasOurHooks(settings)) return true;
-  for (const list of Object.values(settings.hooks) as any[]) {
+function ourVersions(settings: Settings): number[] {
+  const out: number[] = [];
+  const hooks = settings?.hooks;
+  if (!hooks || typeof hooks !== 'object') return out;
+  for (const list of Object.values(hooks) as any[]) {
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       if (!entry || !Array.isArray(entry.hooks)) continue;
-      for (const h of entry.hooks) if (isOurs(h) && h.command !== command) return true;
+      for (const h of entry.hooks) if (isOurs(h)) out.push(hookVersion(h.command));
     }
   }
-  return false;
+  return out;
 }
 
-/** Brings our entries to the current version; never touches other hooks. Returns how many entries changed. */
+/** The oldest version among our installed hook commands (undefined: none installed). */
+export function oldestOurHookVersion(settings: Settings): number | undefined {
+  const v = ourVersions(settings);
+  return v.length ? Math.min(...v) : undefined;
+}
+
+/** The newest version among our installed hook commands (undefined: none installed). */
+export function newestOurHookVersion(settings: Settings): number | undefined {
+  const v = ourVersions(settings);
+  return v.length ? Math.max(...v) : undefined;
+}
+
+/**
+ * Hooks installed by a newer version of this extension (another window, editor or profile) own the
+ * whole set: which events and matchers it has is that version's choice, not this one's.
+ */
+function ownedByNewer(settings: Settings, version: number): boolean {
+  return (newestOurHookVersion(settings) ?? 0) > version;
+}
+
+/** Installed by an older version: an older command or a missing event. A newer command is left alone. */
+export function ourHooksOutdated(settings: Settings, command = HOOK_COMMAND): boolean {
+  if (!hasAnyOurHooks(settings)) return false;
+  const version = hookVersion(command);
+  if (ownedByNewer(settings, version)) return false;
+  if (!hasOurHooks(settings)) return true;
+  return ourVersions(settings).some((v) => v < version);
+}
+
+/**
+ * Brings our older entries to the current version (command and matcher) and adds missing events;
+ * never touches other hooks, nor a set of a newer version (a downgrade must not take their features
+ * away). Returns how many entries changed.
+ */
 export function upgradeOurHooks(settings: Settings, command = HOOK_COMMAND): number {
   let changed = 0;
+  const version = hookVersion(command);
+  if (ownedByNewer(settings, version)) return 0;
   const hooks = settings?.hooks;
   if (hooks && typeof hooks === 'object') {
-    for (const list of Object.values(hooks) as any[]) {
+    for (const [event, list] of Object.entries(hooks) as [string, any][]) {
       if (!Array.isArray(list)) continue;
+      const spec = HOOK_SPECS.find((s) => s.event === event);
       for (const entry of list) {
         if (!entry || !Array.isArray(entry.hooks)) continue;
+        let upgraded = false;
         for (const h of entry.hooks) {
-          if (isOurs(h) && h.command !== command) {
+          if (isOurs(h) && hookVersion(h.command) < version) {
             h.command = command;
             changed++;
+            upgraded = true;
           }
+        }
+        // the matcher too, unless the entry also runs hooks of others (they keep their matcher)
+        if (upgraded && spec && entry.hooks.every(isOurs)) {
+          if (spec.matcher === undefined) delete entry.matcher;
+          else entry.matcher = spec.matcher;
         }
       }
     }
@@ -148,7 +230,101 @@ export function removeOurHooks(settings: Settings): number {
   return removed;
 }
 
+/**
+ * The hook's files are private to the user, like Claude Code's own (hooks before 0.6.3 left them
+ * readable by others): the state folder, its parent and everything in it, one level of sub-folders.
+ */
+export function makePrivate(dir: string): void {
+  if (process.platform === 'win32') return;
+  const fix = (p: string, mode: number): void => {
+    try {
+      const st = fs.lstatSync(p);
+      if (st.isSymbolicLink() || st.uid !== process.getuid?.()) return; // not ours to change
+      if ((st.mode & 0o077) !== 0) fs.chmodSync(p, mode);
+    } catch {
+      /* gone */
+    }
+  };
+  fix(path.dirname(dir), 0o700);
+  fix(dir, 0o700);
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return; // no state folder yet
+  }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isFile()) fix(p, 0o600);
+    else if (e.isDirectory()) {
+      fix(p, 0o700);
+      let names: string[] = [];
+      try {
+        names = fs.readdirSync(p);
+      } catch {
+        continue;
+      }
+      for (const f of names) fix(path.join(p, f), 0o600);
+    }
+  }
+}
+
+/**
+ * A settings.json that is a link to nothing (e.g. dotfiles not cloned yet): the missing file at the
+ * end of the links. Undefined for anything else.
+ */
+export function danglingLink(file: string): string | undefined {
+  try {
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() || fs.existsSync(file)) return undefined;
+    let p = file;
+    for (let i = 0; i < 40; i++) {
+      const st = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (!st?.isSymbolicLink()) break;
+      p = path.resolve(path.dirname(p), fs.readlinkSync(p));
+    }
+    return p;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Why settings.json cannot be written here, or undefined when it can: the file (or the file a link
+ * points to) is read-only, or its folder is — the update writes a temp file next to it.
+ */
+export function notWritable(file: string): string | undefined {
+  const w = (p: string): boolean => {
+    try {
+      fs.accessSync(p, fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const st = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (st) {
+      if (!fs.existsSync(file)) return undefined; // a link to nothing: see danglingLink
+      const target = fs.realpathSync(file);
+      const name = st.isSymbolicLink() ? `${file} (a link to ${target})` : file;
+      if (!w(target)) return `${name} is read-only`;
+      if (!w(path.dirname(target))) return `${name} is in a folder that cannot be written`;
+      return undefined;
+    }
+    let dir = path.dirname(file);
+    while (!fs.existsSync(dir) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    return w(dir) ? undefined : `${dir} cannot be written, so ${file} cannot be created`;
+  } catch {
+    return undefined;
+  }
+}
+
+const danglingError = (file: string, missing: string): Error => new Error(`${file} is a link to ${missing}, which does not exist`);
+
+/** {} for a file that does not exist; throws for invalid JSON and for a link to nothing. */
 export function readSettings(file: string): Settings {
+  const missing = danglingLink(file);
+  if (missing) throw danglingError(file, missing); // not an empty file: never written over
   if (!fs.existsSync(file)) return {};
   const text = fs.readFileSync(file, 'utf8');
   if (!text.trim()) return {};
@@ -157,16 +333,92 @@ export function readSettings(file: string): Settings {
   return parsed;
 }
 
-/** Backs the file up next to itself, then replaces it atomically. Returns the backup path. */
+/**
+ * Replaces the file atomically and keeps a backup of the old one next to it. A symlinked
+ * settings.json (dotfiles) stays a link — the file it points to is replaced — and the file keeps
+ * its mode (it can hold tokens). A link to nothing, a read-only file, or one in a folder that
+ * cannot be written (e.g. a read-only store) is refused. On any error nothing is changed and no
+ * file of this call is left. Returns the backup path.
+ */
 export function writeSettings(file: string, settings: Settings): string | undefined {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  let backup: string | undefined;
-  if (fs.existsSync(file)) {
-    backup = `${file}.session-tree-${new Date().toISOString().replace(/[:.]/g, '-')}.bak`;
-    fs.copyFileSync(file, backup);
+  const missing = danglingLink(file);
+  if (missing) throw danglingError(file, missing);
+  // A rename would replace it anyway: a file made read-only on purpose is left alone.
+  const why = notWritable(file);
+  if (why) throw new Error(why);
+  let target = file;
+  let mode: number | undefined;
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st) {
+    target = fs.realpathSync(file);
+    mode = fs.statSync(target).mode & 0o7777;
+  } else {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
   }
-  const tmp = `${file}.session-tree.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmp, file);
+  // Names of this call only: two windows updating at once never write, rename or remove each other's files.
+  const own = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  const tmp = `${target}.session-tree.${own}.tmp`;
+  let tmpMade = false;
+  let backup: string | undefined;
+  try {
+    const fd = fs.openSync(tmp, 'wx', mode ?? 0o600);
+    tmpMade = true;
+    try {
+      fs.writeFileSync(fd, JSON.stringify(settings, null, 2) + '\n', 'utf8');
+      if (mode !== undefined) fs.fchmodSync(fd, mode); // the umask applies on create
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (mode !== undefined) {
+      const name = `${file}.session-tree-${new Date().toISOString().replace(/[:.]/g, '-')}-${own}.bak`;
+      fs.copyFileSync(target, name, fs.constants.COPYFILE_EXCL);
+      backup = name;
+    }
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    if (tmpMade) fs.rmSync(tmp, { force: true });
+    if (backup) fs.rmSync(backup, { force: true });
+    throw err;
+  }
   return backup;
+}
+
+/** What the update of older hooks on start did. */
+export interface StartUpgrade {
+  /** Entries changed. */
+  changed: number;
+  /** The oldest version of our hooks before. */
+  from: number;
+  backup?: string;
+  /** Why nothing was changed. */
+  error?: string;
+  /** The write failed, but another window or editor updated the hooks meanwhile: nothing to report. */
+  doneElsewhere?: boolean;
+}
+
+/**
+ * On start: brings hooks of an older version of this extension up to date. Undefined: nothing to
+ * do. Settings that cannot be read throw — they are never touched. A write that failed is kept in
+ * upgradeState for Check Setup (tried again on the next start).
+ */
+export function upgradeOnStart(file: string): StartUpgrade | undefined {
+  upgradeState.error = undefined;
+  const settings = readSettings(file);
+  if (!ourHooksOutdated(settings)) return undefined;
+  const from = oldestOurHookVersion(settings) ?? HOOK_VERSION;
+  const changed = upgradeOurHooks(settings);
+  if (!changed) return undefined;
+  try {
+    return { changed, from, backup: writeSettings(file, settings) };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    let doneElsewhere = false;
+    try {
+      doneElsewhere = !ourHooksOutdated(readSettings(file));
+    } catch {
+      /* unreadable now: the write's error is what to report */
+    }
+    if (!doneElsewhere) upgradeState.error = error;
+    return { changed: 0, from, error, doneElsewhere };
+  }
 }

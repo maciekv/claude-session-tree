@@ -2,7 +2,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { HOOK_COMMAND } from './hooks';
+import * as hooks from './hooks';
 import { encodeProjectPath } from './paths';
 import { HookEvent, parseHookPayload } from './status';
 
@@ -56,7 +56,7 @@ export function formatReport(header: string[], checks: Check[], footer: string[]
  * Runs the hook command the way Claude Code does (sh -c, the event on stdin) against a
  * throw-away folder: proves a POSIX shell is there and the hook writes its state file.
  */
-export function hookSmokeTest(command = HOOK_COMMAND): { ok: boolean; ms: number; error?: string } {
+export function hookSmokeTest(command = hooks.HOOK_COMMAND): { ok: boolean; ms: number; error?: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-tree-check-'));
   try {
     const sid = '00000000-0000-4000-8000-0000000c4ec5';
@@ -69,6 +69,14 @@ export function hookSmokeTest(command = HOOK_COMMAND): { ok: boolean; ms: number
     if (r.stdout) return { ok: false, ms, error: 'the hook printed output (Claude Code would show it to the model)' };
     const file = path.join(tmp, 'session-tree', 'state', `${sid}.json`);
     if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== payload) return { ok: false, ms, error: 'the state file was not written' };
+    if (process.platform !== 'win32' && (fs.statSync(file).mode & 0o077) !== 0) return { ok: false, ms, error: 'the state file is readable by other users' };
+    // a sub-agent's event goes to its own file and leaves the session's alone
+    const agent = JSON.stringify({ session_id: sid, agent_id: 'c4ec5a', agent_type: 'Explore', hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {} });
+    const ra = spawnSync('sh', ['-c', command], { input: agent, env: { ...process.env, CLAUDE_CONFIG_DIR: tmp }, encoding: 'utf8', timeout: 5000 });
+    if (ra.status !== 0 || ra.stdout) return { ok: false, ms, error: `a sub-agent event failed${ra.stderr ? `: ${ra.stderr.trim().slice(0, 200)}` : ''}` };
+    const agentFile = path.join(tmp, 'session-tree', 'state', `${sid}.agents`, 'c4ec5a.json');
+    if (!fs.existsSync(agentFile) || fs.readFileSync(agentFile, 'utf8') !== agent) return { ok: false, ms, error: 'the sub-agent state file was not written' };
+    if (fs.readFileSync(file, 'utf8') !== payload) return { ok: false, ms, error: "a sub-agent event replaced the session's state" };
     return { ok: true, ms };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -98,6 +106,67 @@ export function latestEvent(dir: string): HookEvent | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** A settings file as Check Setup reads it. */
+export interface SettingsRead {
+  settings?: Record<string, any>;
+  /** Not valid JSON (or not an object). */
+  error?: string;
+  missing?: boolean;
+  /** A link to nothing: the missing file it ends at. */
+  dangling?: string;
+  /** Why the file cannot be written (read-only, or in a read-only folder). */
+  readOnly?: string;
+}
+
+export function readSettingsFile(file: string): SettingsRead {
+  const dangling = hooks.danglingLink(file);
+  if (dangling) return { dangling };
+  const ro = hooks.notWritable(file);
+  const readOnly = ro ? { readOnly: ro } : {};
+  if (!fs.existsSync(file)) return { missing: true, ...readOnly };
+  try {
+    return { settings: hooks.readSettings(file), ...readOnly };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Check Setup's lines about the user's settings.json and our hooks in it. `upgradeError`: why the
+ * update of older hooks failed in this window.
+ */
+export function settingsChecks(file: string, read: SettingsRead, upgradeError?: string): Check[] {
+  const out: Check[] = [];
+  const add = (level: Level, title: string, detail?: string, fix?: string): void => {
+    out.push({ level, title, detail, fix });
+  };
+  if (read.dangling) {
+    // Installing would fail: the link is left alone, so no advice to install.
+    add('warn', `${file} is a link to a missing file`, `${read.dangling} does not exist; the link is left as it is, so live-status hooks cannot be installed`, 'Restore the file it links to (e.g. clone your dotfiles), then reload the window.');
+    return out;
+  }
+  if (read.error) add('fail', `${file} is not valid JSON`, read.error, 'Fix the file — the extension does not touch it while it is invalid.');
+  else if (read.missing) add('info', `${file} does not exist yet`, 'it is created when the hooks are installed');
+  const s = read.settings ?? {};
+  const newest = hooks.newestOurHookVersion(s) ?? hooks.HOOK_VERSION;
+  // a file that cannot be written: Install would only fail, so no advice to run it
+  const blocked = read.readOnly ?? upgradeError;
+  const writable = `Make ${file} writable, or add the hooks where it comes from (e.g. your dotfiles or home-manager source), then reload the window.`;
+  const install = 'Run "Session Tree: Install Claude Code Hooks".';
+  if (hooks.hasOurHooks(s)) {
+    if (hooks.ourHooksOutdated(s)) {
+      if (blocked) add('warn', 'Live-status hooks are from an older version and could not be updated', blocked, writable);
+      else add('warn', 'Live-status hooks are from an older version', undefined, 'Reload the window — they are updated on start.');
+    } else add('ok', 'Live-status hooks installed', newest > hooks.HOOK_VERSION ? undefined : `${hooks.HOOK_SPECS.length} of ${hooks.HOOK_SPECS.length} events`);
+    if (newest > hooks.HOOK_VERSION) add('info', 'Live-status hooks are from a newer version of this extension', `hook v${newest}, this version uses v${hooks.HOOK_VERSION}`, 'Left as they are; update this extension where it is older (another editor or profile).');
+  } else if (hooks.hasAnyOurHooks(s)) {
+    add('warn', 'Live-status hooks are incomplete', blocked, blocked ? writable : install);
+  } else {
+    add('warn', 'Live-status hooks are not installed', blocked ?? 'the tree shows sessions, but not working / waiting / done', blocked ? writable : install);
+  }
+  return out;
 }
 
 export interface SettingsSource {

@@ -4,6 +4,7 @@ import { redact } from './core/diagnostics';
 import * as hooks from './core/hooks';
 import * as model from './core/model';
 import { settingsFile } from './core/paths';
+import { Reselect } from './core/reselect';
 import { checkSetup, SetupReport } from './diagnostics';
 import { SessionStore } from './store';
 import { escapeMd, Node, SessionDecorations, SessionTreeProvider } from './tree';
@@ -39,6 +40,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   status.name = 'Session Tree for Claude Code';
 
   const decorations = new SessionDecorations(store);
+  const reselect = new Reselect();
+  let lastSelection: readonly Node[] = view.selection;
   ctx.subscriptions.push(
     store,
     view,
@@ -48,6 +51,23 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     // remembered per folder: a collapsed folder shows what is going on inside
     view.onDidCollapseElement((e) => provider.setCollapsed(e.element, true)),
     view.onDidExpandElement((e) => provider.setCollapsed(e.element, false)),
+    // A session row drawn again under its other id (its first sub-agent came) loses the selection.
+    // It is selected again once the selection really went empty — at once when the view is
+    // visible; a hidden view redraws when it is shown again and reports the empty selection then
+    // (VS Code 1.90 and current) — never over a row picked in the meantime.
+    // The selection as last reported: VS Code's view.selection loses rows it dropped on a refresh
+    // of a hidden view, which fires no selection event (a cleared selection is reported, and kept).
+    provider.onDidRedrawSessions((ids) => reselect.redrawn(ids, lastSelection, view.visible, Date.now())),
+    view.onDidChangeVisibility((e) => {
+      if (e.visible) reselect.shown(Date.now());
+    }),
+    view.onDidChangeSelection((e) => {
+      lastSelection = e.selection;
+      const id = reselect.selectionChanged(e.selection.length, view.visible, Date.now());
+      if (!id || !store.get(id)) return;
+      const node = provider.sessionNode(id);
+      if (provider.isUnfolded(node)) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
+    }),
   );
 
   let hooksOn = checkHooks();
@@ -452,7 +472,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
         modal: true,
         detail:
           `Adds ${hooks.HOOK_SPECS.length} small hooks to ${settingsFile()} (a backup is saved next to it; your existing hooks stay as they are). ` +
-          'Each hook only writes the latest event of a session to ~/.claude/session-tree/state. Nothing leaves your computer.\n\n' +
+          'Each hook only writes the latest event of a session — and of each of its sub-agents, kept for a day — to ~/.claude/session-tree/state, readable only by you. Nothing leaves your computer.\n\n' +
           'Sessions that are already running may need to be reopened to pick them up.',
       },
       'Install',
@@ -496,22 +516,27 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   });
 
   // Hooks from an older version of this extension: update only our own entries (backup next to settings.json).
-  try {
+  if (process.platform !== 'win32') {
     const file = settingsFile();
-    const settings = hooks.readSettings(file);
-    if (process.platform !== 'win32' && hooks.ourHooksOutdated(settings)) {
-      const changed = hooks.upgradeOurHooks(settings);
-      if (changed) {
-        hooks.writeSettings(file, settings);
-        log.info(`Updated ${changed} hook(s) from an older version`);
+    try {
+      const up = hooks.upgradeOnStart(file);
+      if (up?.doneElsewhere) {
+        log.info(`Hooks were updated by another window meanwhile (v${up.from} → v${hooks.HOOK_VERSION}); this one's write failed: ${up.error}`);
         hooksOn = checkHooks();
+      } else if (up?.error !== undefined) {
+        // e.g. a read-only settings.json: tried again on the next start, Check Setup says why
+        log.warn(`Could not update the hooks in ${redact(file)} — nothing was changed: ${up.error}`);
+      } else if (up) {
+        log.info(`Updated ${up.changed} hook(s) from an older version (v${up.from} → v${hooks.HOOK_VERSION})`);
+        hooksOn = checkHooks();
+        const news = up.from < 2 ? ' They now also keep the latest event of each sub-agent for a day, readable only by you.' : '';
         void vscode.window.showInformationMessage(
-          `Session Tree: updated its ${changed} Claude Code hook${changed === 1 ? '' : 's'} to the new version (backup saved next to settings.json).`,
+          `Session Tree: updated its ${up.changed} Claude Code hook${up.changed === 1 ? '' : 's'} to the new version (backup saved next to settings.json).${news}`,
         );
       }
+    } catch (err) {
+      log.warn(`Claude Code settings not readable, left alone: ${errorText(err)}`); // unreadable settings: never touch them
     }
-  } catch (err) {
-    log.warn(`Claude Code settings not readable, left alone: ${errorText(err)}`); // unreadable settings: never touch them
   }
 
   store.start();
@@ -520,7 +545,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     `Started ${ctx.extension.packageJSON.version}: ${store.transcriptDirs.length} folder(s), ${store.all().length} session(s), live status ${hooksOn ? 'on' : 'off (hooks not installed)'}`,
   );
 
-  if (!hooksOn && process.platform !== 'win32' && !ctx.globalState.get(PROMPT_DISMISSED_KEY)) {
+  // A settings.json that links to a missing file or cannot be written cannot get the hooks: Check Setup says so instead.
+  if (!hooksOn && process.platform !== 'win32' && !ctx.globalState.get(PROMPT_DISMISSED_KEY) && !hooks.danglingLink(settingsFile()) && !hooks.notWritable(settingsFile())) {
     void vscode.window
       .showInformationMessage('Session Tree: install Claude Code hooks to see which sessions are working, waiting for you or done?', 'Install…', 'Not now', "Don't ask again")
       .then((pick) => {

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { AgentView } from './core/agents';
+import { agentCounts, type AgentView } from './core/agents';
 import * as model from './core/model';
 import { Status } from './core/status';
 import { ago, compactAgo } from './core/time';
@@ -56,6 +56,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   private readonly changed = new vscode.EventEmitter<Node | Node[] | undefined | void>();
   readonly onDidChangeTreeData = this.changed.event;
+  private readonly switched = new vscode.EventEmitter<string[]>();
+  /**
+   * Sessions whose row was just drawn again under another id (its first sub-agent came): VS Code
+   * drops the selection of such a row, so the view selects it again.
+   */
+  readonly onDidRedrawSessions = this.switched.event;
+  /** Sessions that had sub-agents: their row keeps the other id from then on (see getTreeItem). */
+  private agentRowIds = new Set<string>();
 
   private setupRow = false;
   /** Labels of the Claude Code tabs open in this window (to tell open sessions from history). */
@@ -212,7 +220,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     }
     const prev = this.last;
     this.last = { layout, rows, folders, agentSets, agentRows };
-    if (!prev || prev.layout !== layout) {
+    if (!prev) {
+      for (const [id, set] of agentSets) if (set) this.agentRowIds.add(id);
       this.changed.fire();
       return;
     }
@@ -220,27 +229,31 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     for (const [id, k] of rows) if (prev.rows.get(id) !== k) nodes.push(this.sessionNode(id));
     for (const [id, d] of folders) if (prev.folders.get(id) !== d) nodes.push(this.folderNode(id));
     const sessionsWithNewAgents = new Set<string>();
-    let whole = false;
-    for (const [id, set] of agentSets) {
+    const redrawn: string[] = [];
+    let whole = prev.layout !== layout;
+    for (const id of new Set([...agentSets.keys(), ...prev.agentSets.keys()])) {
+      const set = agentSets.get(id) ?? '';
       const before = prev.agentSets.get(id) ?? '';
-      if (before === set) continue;
+      if (before === set || !rows.has(id)) continue;
       sessionsWithNewAgents.add(id); // agents came or went: the session row and its children
-      if (!before !== !set) {
-        // first agent / last one gone: the row gets another id, so its parent draws it again
+      if (set && !this.agentRowIds.has(id)) {
+        // its first agent: the row gets another id, so its parent draws it again
+        this.agentRowIds.add(id);
+        redrawn.push(id);
         const parent = this.getParent(this.sessionNode(id));
         if (!parent) whole = true;
         else if (!nodes.includes(parent)) nodes.push(parent);
       } else if (!nodes.includes(this.sessionNode(id))) nodes.push(this.sessionNode(id));
     }
-    if (whole) {
-      this.changed.fire();
-      return;
+    if (whole) this.changed.fire();
+    else {
+      for (const [key, k] of agentRows) {
+        const [sid, aid] = key.split('/');
+        if (!sessionsWithNewAgents.has(sid) && prev.agentRows.get(key) !== k) nodes.push(this.agentNode(sid, aid));
+      }
+      if (nodes.length) this.changed.fire(nodes);
     }
-    for (const [key, k] of agentRows) {
-      const [sid, aid] = key.split('/');
-      if (!sessionsWithNewAgents.has(sid) && prev.agentRows.get(key) !== k) nodes.push(this.agentNode(sid, aid));
-    }
-    if (nodes.length) this.changed.fire(nodes);
+    if (redrawn.length) this.switched.fire(redrawn);
   }
 
   private folderDescription(folderId: string): string {
@@ -267,6 +280,16 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (model.isCollapsed(this.store.state, key) !== collapsed) {
       this.store.state.collapsed[key] = collapsed;
       this.store.persist();
+    }
+    // VS Code drops the rows inside a collapsed folder and makes them again, collapsed when they
+    // have no agents at that moment: such a row takes the other id again with its next agents, so
+    // it comes up open (the selection, lost with the dropped row anyway, comes back as for a first agent).
+    const older = node.kind === 'older' ? new Set(this.olderSessions().map((v) => v.id)) : undefined;
+    for (const id of [...this.agentRowIds]) {
+      if (this.store.get(id)?.agents.length) continue;
+      const fid = this.store.state.placement[id];
+      const inside = older ? older.has(id) : fid !== undefined && model.isDescendant(this.store.state, fid, key);
+      if (inside) this.agentRowIds.delete(id);
     }
     this.changed.fire([node]);
   }
@@ -340,6 +363,15 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return undefined;
   }
 
+  /** Is the row on screen as far as folders go (none of the folders around it collapsed)? */
+  isUnfolded(node: Node): boolean {
+    for (let p = this.getParent(node); p; p = this.getParent(p)) {
+      if (p.kind === 'folder' && model.isCollapsed(this.store.state, p.id)) return false;
+      if (p.kind === 'older' && model.isCollapsed(this.store.state, model.OLDER_KEY)) return false;
+    }
+    return true;
+  }
+
   getTreeItem(node: Node): vscode.TreeItem {
     if (node.kind === 'setup') {
       const item = new vscode.TreeItem('Turn on live status', vscode.TreeItemCollapsibleState.None);
@@ -390,7 +422,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     );
     // VS Code applies "expanded" only to a row it has not drawn yet: a session that gets its first
     // sub-agent is a new row for it (its own id), so the agents show at once, without scrolling.
-    item.id = v?.agents.length ? `s:${node.id}:agents` : `s:${node.id}`;
+    // The id is kept after that: each change of it drops the row's selection and scrolls the list.
+    if (v?.agents.length) this.agentRowIds.add(node.id);
+    item.id = this.agentRowIds.has(node.id) ? `s:${node.id}:agents` : `s:${node.id}`;
     item.contextValue = 'session';
     if (!v) return item;
     item.iconPath = v.status === 'idle' ? this.idleIcon(v) : v.status === 'running' ? this.workingIcon(v.id) : this.statusIcon(v.status);
@@ -452,17 +486,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const st = STATUS[v.status];
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
-    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}`);
-    if (v.event) md.appendMarkdown(` — last signal ${ago(v.event.at)} ago (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
+    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.viaAgents ? ' — in a sub-agent' : ''}`);
+    if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${ago(v.event.at)} ago (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
     md.appendMarkdown('\n\n');
     const facts: string[] = [];
     if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);
     if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);
-    if (v.agents.length) {
-      const working = v.agents.filter((a) => a.status !== 'done').length;
-      const finished = v.agents.length - working;
-      facts.push(`$(type-hierarchy-sub) ${[working ? `${working} working` : '', finished ? `${finished} finished` : ''].filter(Boolean).join(', ')} sub-agent${v.agents.length > 1 ? 's' : ''}`);
-    }
+    if (v.agents.length) facts.push(`$(type-hierarchy-sub) Sub-agent${v.agents.length > 1 ? 's' : ''}: ${agentCounts(v.agents)}`);
     facts.push(this.isOpenInTab(v.title) ? '$(window) Open in a tab' : '$(history) Not open in a tab');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
     const showConversation = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showConversationInTooltip', true);

@@ -3,9 +3,11 @@
  * Fake transcripts and hook state files are prepared by the harness in CLAUDE_CONFIG_DIR.
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { HOOK_COMMAND } from '../core/hooks';
 import * as model from '../core/model';
 import type { Api } from '../extension';
 import { agentUri, BLINK_COLORS, folderUri, sessionUri, type Node, type SessionTreeProvider } from '../tree';
@@ -28,6 +30,14 @@ function walk(p: SessionTreeProvider, node?: Node, out: { node: Node; item: vsco
     walk(p, n, out);
   }
   return out;
+}
+
+/** Like the hook: a temp file renamed over the old one. */
+function writeAtomic(file: string, text: string, mtime?: number): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(`${file}.tmp`, text);
+  if (mtime !== undefined) fs.utimesSync(`${file}.tmp`, mtime / 1000, mtime / 1000);
+  fs.renameSync(`${file}.tmp`, file);
 }
 
 const iconId = (item: vscode.TreeItem) => (item.iconPath instanceof vscode.ThemeIcon ? item.iconPath.id : undefined);
@@ -84,7 +94,7 @@ export async function run(): Promise<void> {
       assert.equal(provider.getTreeItem(provider.sessionNode(byTitle('Session B')!.id)).collapsibleState, vscode.TreeItemCollapsibleState.None);
       // SubagentStop → finished, the session itself unchanged
       const f = path.join(process.env.CLAUDE_CONFIG_DIR!, 'session-tree', 'state', `${sa.id}.agents`, 'ag1.json');
-      fs.writeFileSync(f, JSON.stringify({ session_id: sa.id, agent_id: 'ag1', hook_event_name: 'SubagentStop' }));
+      writeAtomic(f, JSON.stringify({ session_id: sa.id, agent_id: 'ag1', hook_event_name: 'SubagentStop' }));
       await until(() => store.get(sa.id)?.agents.find((x) => x.id === 'ag1')?.status === 'done', 'SubagentStop of the agent', 5000);
       assert.equal(store.get(sa.id)?.status, 'running');
       step('sub-agents under the session');
@@ -283,6 +293,353 @@ export async function run(): Promise<void> {
     tree = walk(provider);
     assert.ok(tree.length >= 9);
     step('refresh + view focus');
+
+    // a sub-agent comes to a session: the row gets an arrow and the agent, the session shows what
+    // the agent does, and the selection stays on the row (its id changes); it goes again the same way
+    {
+      const cNode = provider.sessionNode(c.id);
+      const projDir = path.dirname(byTitle('Session A')!.event!.transcriptPath!);
+      const sub = path.join(projDir, c.id, 'subagents');
+      const agentEvent = path.join(stateDir, `${c.id}.agents`, 'fg1.json');
+      const event = (name: string, extra: Record<string, unknown> = {}, mtime?: number) =>
+        writeAtomic(agentEvent, JSON.stringify({ session_id: c.id, agent_id: 'fg1', agent_type: 'general-purpose', hook_event_name: name, ...extra }), mtime);
+      assert.equal(provider.getTreeItem(cNode).collapsibleState, vscode.TreeItemCollapsibleState.None);
+      await api.view.reveal(cNode, { select: true, focus: false });
+      await until(() => api.view.selection.length === 1 && api.view.selection[0] === cNode, 'Session C selected');
+      const treeEvents: unknown[] = [];
+      const listener = provider.onDidChangeTreeData((e) => treeEvents.push(e));
+      fs.mkdirSync(sub, { recursive: true });
+      fs.writeFileSync(path.join(sub, 'agent-fg1.meta.json'), JSON.stringify({ agentType: 'general-purpose', description: 'Check the docs', requestShape: 'foreground' }));
+      fs.writeFileSync(path.join(sub, 'agent-fg1.jsonl'), '{}\n');
+      event('PermissionRequest', { tool_name: 'Bash' });
+      await until(() => store.get(c.id)?.agents.some((x) => x.id === 'fg1'), 'the new sub-agent', 5000);
+      assert.ok(treeEvents.length > 0, 'tree notified');
+      assert.equal(provider.getTreeItem(cNode).collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+      assert.deepEqual(provider.getChildren(cNode).map((n) => (n.kind === 'agent' ? n.id : '?')), ['fg1']);
+      assert.equal(store.get(c.id)?.status, 'waiting', 'a sub-agent asking for permission: the session waits for you');
+      assert.equal(store.get(c.id)?.viaAgents, true);
+      const cTip = () => (provider.resolveTreeItem(provider.getTreeItem(cNode), cNode).tooltip as vscode.MarkdownString).value;
+      assert.match(cTip(), /Waiting for you — in a sub-agent/);
+      assert.match(cTip(), /Sub-agent: 1 waiting for you/);
+      await sleep(1500);
+      assert.deepEqual(api.view.selection, [cNode], 'the selection stays on the session row');
+      // the agent goes on: the session works
+      event('PostToolUse', { tool_name: 'Bash' });
+      await until(() => store.get(c.id)?.status === 'running', 'session works through its agent', 5000);
+      // the turn that waited for the agent ends (Stop after the agent's last sign of life): the agent is done
+      writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }), Date.now() + 3000);
+      await until(() => store.get(c.id)?.agents.find((x) => x.id === 'fg1')?.status === 'done', 'waited agent done after the Stop', 5000);
+      assert.equal(store.get(c.id)?.status, 'done');
+      // showSubagents off: no rows, the status still counts the agents
+      await vscode.workspace.getConfiguration('sessionTree').update('showSubagents', false, vscode.ConfigurationTarget.Global);
+      await until(() => store.get(c.id)?.agents.length === 0, 'agents hidden');
+      assert.equal(provider.getTreeItem(cNode).collapsibleState, vscode.TreeItemCollapsibleState.None);
+      await vscode.workspace.getConfiguration('sessionTree').update('showSubagents', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => store.get(c.id)?.agents.length === 1, 'agents shown again');
+      // dropping a session onto an agent row puts it in that agent's session's folder
+      const dt = new vscode.DataTransfer();
+      provider.handleDrag([cNode], dt);
+      provider.handleDrop(provider.agentNode(b.id, 'whatever'), dt);
+      assert.equal(store.get(c.id)?.folderId, store.get(b.id)?.folderId);
+      model.placeSession(store.state, c.id, null);
+      store.commit();
+      await api.view.reveal(cNode, { select: true, focus: false });
+      // the agent is gone: the row loses its arrow and keeps the selection
+      fs.rmSync(path.join(projDir, c.id), { recursive: true, force: true });
+      fs.rmSync(agentEvent, { force: true });
+      await until(() => store.get(c.id)?.agents.length === 0, 'agent gone', 5000);
+      assert.equal(provider.getTreeItem(cNode).collapsibleState, vscode.TreeItemCollapsibleState.None);
+      await sleep(1500);
+      assert.deepEqual(api.view.selection, [cNode], 'the selection stays after the last agent went');
+      listener.dispose();
+      step('sub-agents come and go: arrow, status through the agent, selection kept, drop on an agent row, showSubagents');
+    }
+
+    // the selection of a session row whose first sub-agent comes (VS Code drops it: the row gets
+    // another id) — each case on a session of its own, as the id is kept once a row had agents
+    {
+      const projDir = path.dirname(byTitle('Session A')!.event!.transcriptPath!);
+      const selected = (n: Node) => api.view.selection.length === 1 && JSON.stringify(api.view.selection[0]) === JSON.stringify(n);
+      let next = 0;
+      const freshSession = (title: string) => {
+        const sid = `aaaaaaaa-0000-4000-8000-0000000002${String(next++).padStart(2, '0')}`;
+        const tp = path.join(projDir, `${sid}.jsonl`);
+        const rows = [
+          { type: 'user', message: { role: 'user', content: 'hello' }, sessionId: sid },
+          { type: 'ai-title', aiTitle: title, sessionId: sid },
+        ];
+        fs.writeFileSync(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+        writeAtomic(path.join(stateDir, `${sid}.json`), JSON.stringify({ session_id: sid, transcript_path: tp, cwd: '/x', hook_event_name: 'Stop' }));
+        return sid;
+      };
+      const addAgent = (sid: string, aid: string) => {
+        const dir = path.join(projDir, sid, 'subagents');
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, `agent-${aid}.jsonl`), '{}\n');
+        fs.writeFileSync(path.join(dir, `agent-${aid}.meta.json`), JSON.stringify({ agentType: 'Explore', description: `Agent ${aid}`, requestShape: 'background' }));
+      };
+      const dropAgents = (sid: string) => fs.rmSync(path.join(projDir, sid), { recursive: true, force: true });
+      const hasAgents = (sid: string, n: number) => store.get(sid)?.agents.length === n;
+      const pick = async (n: Node) => {
+        await api.view.reveal(n, { select: true, focus: false });
+        await until(() => selected(n), 'row selected');
+      };
+
+      // the first agent: selected again; the last one gone and a new one: the row keeps its id
+      const x1 = freshSession('Fresh 1');
+      await until(() => store.get(x1), 'fresh session', 5000);
+      const x1Node = provider.sessionNode(x1);
+      await pick(x1Node);
+      addAgent(x1, 'k1');
+      await until(() => hasAgents(x1, 1), 'first agent', 5000);
+      await until(() => selected(x1Node), 'selected again after the first agent', 5000);
+      dropAgents(x1);
+      await until(() => hasAgents(x1, 0), 'agent gone', 5000);
+      assert.equal(provider.getTreeItem(x1Node).id, `s:${x1}:agents`, 'the row keeps its id');
+      assert.equal(provider.getTreeItem(x1Node).collapsibleState, vscode.TreeItemCollapsibleState.None);
+      await sleep(1500);
+      assert.ok(selected(x1Node), 'still selected');
+      addAgent(x1, 'k2');
+      await until(() => hasAgents(x1, 1), 'a new agent', 5000);
+      assert.equal(provider.getTreeItem(x1Node).collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
+      await sleep(1500);
+      assert.ok(selected(x1Node), 'still selected');
+      dropAgents(x1);
+      step('the first sub-agent: the selection comes back; later ones keep the row id and the selection');
+
+      // the first agent and a new session in the same refresh (the whole tree is drawn again)
+      const x2 = freshSession('Fresh 2');
+      await until(() => store.get(x2), 'fresh session', 5000);
+      const x2Node = provider.sessionNode(x2);
+      await pick(x2Node);
+      freshSession('Fresh 3');
+      addAgent(x2, 'k3');
+      store.refresh();
+      await until(() => hasAgents(x2, 1), 'first agent', 5000);
+      await until(() => selected(x2Node), 'selected again after a whole redraw', 5000);
+      dropAgents(x2);
+
+      // a session in an open folder (the folder draws the row again)
+      const x4 = freshSession('Fresh 4');
+      await until(() => store.get(x4), 'fresh session', 5000);
+      model.placeSession(store.state, x4, work);
+      store.commit();
+      const x4Node = provider.sessionNode(x4);
+      await pick(x4Node);
+      addAgent(x4, 'k4');
+      await until(() => hasAgents(x4, 1), 'first agent', 5000);
+      await until(() => selected(x4Node), 'selected again in its folder', 5000);
+      dropAgents(x4);
+      step('the selection comes back after a whole redraw and inside a folder');
+
+      // the view was hidden when the first agent came: it comes back when the view is shown, and
+      // picking another row after that is not undone
+      const x5 = freshSession('Fresh 5');
+      await until(() => store.get(x5), 'fresh session', 5000);
+      const x5Node = provider.sessionNode(x5);
+      await pick(x5Node);
+      await vscode.commands.executeCommand('workbench.view.explorer');
+      await until(() => !api.view.visible, 'view hidden');
+      addAgent(x5, 'k5');
+      await until(() => hasAgents(x5, 1), 'agent added while the view is hidden', 5000);
+      await sleep(5500); // hidden for longer than the 5 s a visible view waits for the selection to come back
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await until(() => api.view.visible, 'view shown');
+      await until(() => selected(x5Node), 'selection back after the view was shown', 5000);
+      // (clearing the selection needs a list with keyboard focus, which a test window does not get;
+      // the unit tests of Reselect cover it)
+      await sleep(5500);
+      const aNode = provider.sessionNode(a.id);
+      await pick(aNode);
+      await sleep(1500);
+      assert.ok(selected(aNode), 'a row picked after the change stays picked');
+      dropAgents(x5);
+      step('selection after a hidden view; picking another row afterwards is kept');
+
+      // moved into a collapsed folder while hidden: not selected again (that would open the folder)
+      const x6 = freshSession('Fresh 6');
+      await until(() => store.get(x6), 'fresh session', 5000);
+      const closed = model.addFolder(store.state, 'Closed', null);
+      store.state.collapsed[closed] = true;
+      store.commit();
+      const x6Node = provider.sessionNode(x6);
+      await pick(x6Node);
+      await vscode.commands.executeCommand('workbench.view.explorer');
+      await until(() => !api.view.visible, 'view hidden');
+      model.placeSession(store.state, x6, closed);
+      store.commit();
+      addAgent(x6, 'k6');
+      await until(() => hasAgents(x6, 1), 'agent added while the view is hidden', 5000);
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await until(() => api.view.visible, 'view shown');
+      await sleep(1500);
+      assert.equal(store.state.collapsed[closed], true, 'the folder stays collapsed');
+      assert.ok(!selected(x6Node));
+      dropAgents(x6);
+      model.deleteFolder(store.state, closed);
+      store.commit();
+      step('a session moved into a collapsed folder is not selected again');
+
+      // hidden view; the session (in an open folder) starts working before its first agent: the
+      // folder's "1 working" refreshes its row, and VS Code forgets the rows inside until the view is
+      // shown (view.selection reads [] meanwhile) — the selection still comes back
+      {
+        const x7 = freshSession('Fresh 7');
+        await until(() => store.get(x7), 'fresh session', 5000);
+        model.placeSession(store.state, x7, work);
+        store.commit();
+        const x7Node = provider.sessionNode(x7);
+        await pick(x7Node);
+        await vscode.commands.executeCommand('workbench.view.explorer');
+        await until(() => !api.view.visible, 'view hidden');
+        const tp7 = path.join(projDir, `${x7}.jsonl`);
+        writeAtomic(path.join(stateDir, `${x7}.json`), JSON.stringify({ session_id: x7, transcript_path: tp7, cwd: '/x', hook_event_name: 'UserPromptSubmit' }));
+        await until(() => store.get(x7)?.status === 'running', 'session works', 5000);
+        await sleep(500);
+        addAgent(x7, 'k7');
+        await until(() => hasAgents(x7, 1), 'agent added while the view is hidden', 5000);
+        await vscode.commands.executeCommand('sessionTree.view.focus');
+        await until(() => api.view.visible, 'view shown');
+        await until(() => selected(x7Node), 'selected again: its folder was refreshed while hidden', 5000);
+        dropAgents(x7);
+        model.placeSession(store.state, x7, null);
+        store.commit();
+      }
+      // ... and a new session appears (a whole refresh) before a top-level session's first agent
+      {
+        const x8 = freshSession('Fresh 8');
+        await until(() => store.get(x8), 'fresh session', 5000);
+        const x8Node = provider.sessionNode(x8);
+        await pick(x8Node);
+        await vscode.commands.executeCommand('workbench.view.explorer');
+        await until(() => !api.view.visible, 'view hidden');
+        const other = freshSession('Fresh 9');
+        await until(() => store.get(other), 'another new session', 5000);
+        await sleep(500);
+        addAgent(x8, 'k8');
+        await until(() => hasAgents(x8, 1), 'agent added while the view is hidden', 5000);
+        await vscode.commands.executeCommand('sessionTree.view.focus');
+        await until(() => api.view.visible, 'view shown');
+        await until(() => selected(x8Node), 'selected again after a whole refresh while hidden', 5000);
+        dropAgents(x8);
+        step('selection after a refresh of a hidden view before the first agent');
+      }
+      // a top-level session's second agent wave comes up open (revealing an agent fires no expand)
+      {
+        const x11 = freshSession('Fresh 11');
+        await until(() => store.get(x11), 'fresh session', 5000);
+        addAgent(x11, 'k11a');
+        await until(() => hasAgents(x11, 1), 'first agent', 5000);
+        await sleep(800);
+        dropAgents(x11);
+        await until(() => hasAgents(x11, 0), 'agent gone', 5000);
+        await sleep(800);
+        addAgent(x11, 'k11b');
+        await until(() => hasAgents(x11, 1), 'a new agent', 5000);
+        await sleep(1200);
+        const expandedSessions: string[] = [];
+        const sub = api.view.onDidExpandElement((e) => {
+          if (e.element.kind === 'session') expandedSessions.push(e.element.id);
+        });
+        await api.view.reveal(provider.agentNode(x11, 'k11b'), { select: false, focus: false });
+        await sleep(800);
+        assert.ok(!expandedSessions.includes(x11), 'the session row was open');
+        sub.dispose();
+        dropAgents(x11);
+      }
+      // a session in a folder had agents; the folder was collapsed and opened again (VS Code made the
+      // row anew, collapsed): its next agents still come up open
+      {
+        const x10 = freshSession('Fresh 10');
+        await until(() => store.get(x10), 'fresh session', 5000);
+        model.placeSession(store.state, x10, work);
+        store.commit();
+        await sleep(500);
+        addAgent(x10, 'k10a');
+        await until(() => hasAgents(x10, 1), 'first agent', 5000);
+        await sleep(800);
+        dropAgents(x10);
+        await until(() => hasAgents(x10, 0), 'agent gone', 5000);
+        await sleep(800);
+        const expandedSessions: string[] = [];
+        const sub = api.view.onDidExpandElement((e) => {
+          if (e.element.kind === 'session') expandedSessions.push(e.element.id);
+        });
+        await vscode.commands.executeCommand('workbench.actions.treeView.sessionTree.view.collapseAll');
+        await until(() => store.state.collapsed[work] === true, 'Work collapsed');
+        provider.refreshAll(); // any whole refresh: a new session, a re-sort, a Claude tab opened or renamed
+        await sleep(800);
+        await api.view.reveal(provider.sessionNode(x10), { select: false, focus: false }); // opens Work
+        await until(() => store.state.collapsed[work] === false, 'Work expanded');
+        await sleep(800);
+        addAgent(x10, 'k10b');
+        await until(() => hasAgents(x10, 1), 'a new agent', 5000);
+        await sleep(1200);
+        expandedSessions.length = 0;
+        await api.view.reveal(provider.agentNode(x10, 'k10b'), { select: false, focus: false });
+        await sleep(800);
+        assert.ok(!expandedSessions.includes(x10), 'the session row was open');
+        sub.dispose();
+        dropAgents(x10);
+        model.placeSession(store.state, x10, null);
+        store.commit();
+        step('the next agents of a session come up open, also after its folder was collapsed');
+      }
+    }
+
+    // the real hook: Claude Code's Notification about a sub-agent's question (it carries no agent_id)
+    // stays out of the session's file, so no store — also one started later — takes it for the
+    // session's own; the session's own question after it does get there
+    {
+      const sessionFile = path.join(stateDir, `${c.id}.json`);
+      const hook = (event: string, extra: Record<string, unknown> = {}) => {
+        const input = JSON.stringify({ session_id: c.id, transcript_path: '/x.jsonl', cwd: '/x', hook_event_name: event, ...extra });
+        const r = spawnSync('/bin/sh', ['-c', HOOK_COMMAND], { input, env: { ...process.env, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, timeout: 5000 });
+        assert.equal(r.status, 0, `hook ${event}`);
+      };
+      const own = () => JSON.parse(fs.readFileSync(sessionFile, 'utf8')).hook_event_name;
+      const projDir = path.dirname(byTitle('Session A')!.event!.transcriptPath!);
+      const sub = path.join(projDir, c.id, 'subagents');
+      fs.mkdirSync(sub, { recursive: true });
+      fs.writeFileSync(path.join(sub, 'agent-p1.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Asks', requestShape: 'background' }));
+      fs.writeFileSync(path.join(sub, 'agent-p1.jsonl'), '{}\n');
+      hook('PreToolUse', { tool_name: 'Agent', tool_input: { description: 'x' } });
+      hook('PermissionRequest', { agent_id: 'p1', agent_type: 'Explore', tool_name: 'Bash', tool_input: { command: 'ls' } });
+      // the session writes an event of its own before Claude Code's Notification about the agent
+      hook('PreToolUse', { tool_name: 'Agent', tool_input: { description: 'y' } });
+      hook('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' });
+      assert.equal(own(), 'PreToolUse', "the agent's notification is not written to the session's file");
+      await until(() => store.get(c.id)?.status === 'waiting' && store.get(c.id)?.viaAgents, 'the session waits through its agent', 5000);
+      hook('PostToolUse', { agent_id: 'p1', agent_type: 'Explore', tool_name: 'Bash', tool_input: { command: 'ls' } });
+      await until(() => store.get(c.id)?.status === 'running', 'answered: the session works again', 5000);
+      // a minute later the session asks itself
+      const ask = path.join(stateDir, `${c.id}.agents`, 'p1.ask');
+      const minuteAgo = (Date.now() - 70_000) / 1000;
+      fs.utimesSync(ask, minuteAgo, minuteAgo);
+      hook('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/a' } });
+      hook('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Write' });
+      assert.equal(own(), 'Notification', "the session's own question");
+      await until(() => store.get(c.id)?.status === 'waiting' && !store.get(c.id)?.viaAgents, 'the session itself waits', 5000);
+      fs.rmSync(path.join(stateDir, `${c.id}.agents`), { recursive: true, force: true });
+      fs.rmSync(path.join(projDir, c.id), { recursive: true, force: true });
+      writeAtomic(sessionFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }), Date.now() + 1000);
+      await until(() => store.get(c.id)?.status !== 'waiting', 'session C finished again', 5000);
+      step("a sub-agent's permission notification is kept out of the session's file by the hook");
+    }
+
+    // a new agent shows at once, before its first hook event (watched sub-agent folder)
+    {
+      const sa = byTitle('Session A')!;
+      const sub = path.join(path.dirname(sa.event!.transcriptPath!), sa.id, 'subagents');
+      const t0 = Date.now();
+      fs.writeFileSync(path.join(sub, 'agent-ag3.jsonl'), '{}\n');
+      fs.writeFileSync(path.join(sub, 'agent-ag3.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Just started', requestShape: 'background' }));
+      await until(() => store.get(sa.id)?.agents.some((x) => x.id === 'ag3'), 'a new agent without hook events', 5000);
+      step(`a new sub-agent shows without waiting for its first hook event (${Date.now() - t0} ms)`);
+      // Session A is top-level: its first agent redraws the whole tree. VS Code's reveal below
+      // fails ("Data tree node not found") while that redraw is still under way — let it finish.
+      await sleep(800);
+    }
 
     // folders: own icons; a collapsed folder shows the most urgent thing inside; colour on icon + name
     const workRow = () => provider.getTreeItem(provider.folderNode(work));

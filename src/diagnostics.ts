@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { Check, formatReport, hookBlockers, hookSmokeTest, latestEvent, managedSettingsFile, redact, SettingsSource, summarize } from './core/diagnostics';
+import { Check, formatReport, hookBlockers, hookSmokeTest, latestEvent, managedSettingsFile, readSettingsFile, redact, SettingsSource, settingsChecks, summarize } from './core/diagnostics';
 import * as hooks from './core/hooks';
 import { tabShowsTitle } from './core/model';
 import { claudeHome, settingsFile, stateDir } from './core/paths';
@@ -19,15 +19,6 @@ export interface SetupReport {
   text: string;
   problems: number;
   warnings: number;
-}
-
-function readJson(file: string): { settings?: Record<string, any>; error?: string; missing?: boolean } {
-  if (!fs.existsSync(file)) return { missing: true };
-  try {
-    return { settings: hooks.readSettings(file) };
-  } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
-  }
 }
 
 /**
@@ -69,29 +60,20 @@ export async function checkSetup(ctx: vscode.ExtensionContext, store: SessionSto
   const home = claudeHome();
   const configDir = process.env.CLAUDE_CONFIG_DIR ? ' (CLAUDE_CONFIG_DIR)' : '';
   if (!fs.existsSync(home)) add('fail', `Claude Code folder not found: ${home}${configDir}`, undefined, 'Run Claude Code once on this machine.');
-  const user = readJson(settingsFile());
+  const user = readSettingsFile(settingsFile());
   const sources: SettingsSource[] = [{ label: settingsFile(), settings: user.settings }];
-  if (user.error) add('fail', `${settingsFile()} is not valid JSON`, user.error, 'Fix the file — the extension does not touch it while it is invalid.');
-  else if (user.missing) add('info', `${settingsFile()} does not exist yet`, 'it is created when the hooks are installed');
+  checks.push(...settingsChecks(settingsFile(), user, hooks.upgradeState.error));
   const s = user.settings ?? {};
-  if (hooks.hasOurHooks(s)) {
-    if (hooks.ourHooksOutdated(s)) add('warn', 'Live-status hooks are from an older version', undefined, 'Reload the window — they are updated on start.');
-    else add('ok', `Live-status hooks installed`, `${hooks.HOOK_SPECS.length} of ${hooks.HOOK_SPECS.length} events`);
-  } else if (hooks.hasAnyOurHooks(s)) {
-    add('warn', 'Live-status hooks are incomplete', undefined, 'Run "Session Tree: Install Claude Code Hooks".');
-  } else {
-    add('warn', 'Live-status hooks are not installed', 'the tree shows sessions, but not working / waiting / done', 'Run "Session Tree: Install Claude Code Hooks".');
-  }
 
   for (const f of vscode.workspace.workspaceFolders ?? []) {
     if (f.uri.scheme !== 'file') continue;
     for (const name of ['settings.json', 'settings.local.json']) {
       const file = path.join(f.uri.fsPath, '.claude', name);
-      const r = readJson(file);
+      const r = readSettingsFile(file);
       if (r.settings) sources.push({ label: `${f.name}/.claude/${name}`, settings: r.settings });
     }
   }
-  const managed = readJson(managedSettingsFile());
+  const managed = readSettingsFile(managedSettingsFile());
   if (managed.settings) sources.push({ label: managedSettingsFile(), settings: managed.settings, managed: true });
   for (const b of hookBlockers(sources)) add('fail', 'Hooks are switched off', b, 'Remove the setting (managed settings: ask whoever manages this machine).');
 

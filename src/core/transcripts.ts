@@ -22,6 +22,8 @@ export interface SessionInfo {
   lastPrompt?: string;
   lastReply?: string;
   gitBranch?: string;
+  /** What the transcript says about the session's sub-agents. */
+  agentSignals?: AgentSignals;
 }
 
 const HEAD_BYTES = 64 * 1024;
@@ -220,6 +222,49 @@ export function extractResume(tail: string[]): Resume {
   return r;
 }
 
+/** Sub-agents started in or moved to the background, and task notifications that end one. */
+export interface AgentSignals {
+  detached: string[];
+  taskEnds: { id: string; at: number }[];
+}
+
+const AGENT_ID = /^[0-9A-Za-z_-]{1,80}$/;
+/** Final statuses of a task notification (an agent that is resumed later gets a new one). */
+const TASK_DONE = new Set(['completed', 'failed', 'stopped', 'killed']);
+
+/**
+ * From the session's tail: the tool result of an Agent call that went to the background
+ * ("async_launched", also when a running agent is moved there), and Claude Code's task
+ * notifications — it does not always write a stop mark into a stopped agent's own transcript.
+ */
+export function extractAgentSignals(tail: string[]): AgentSignals {
+  const r: AgentSignals = { detached: [], taskEnds: [] };
+  for (const l of tail) {
+    const launched = l.includes('"async_launched"');
+    const notified = l.includes('<task-notification>');
+    if (!launched && !notified) continue;
+    let o: any;
+    try {
+      o = JSON.parse(l);
+    } catch {
+      continue;
+    }
+    if (!o || o.type !== 'user') continue;
+    const res = o.toolUseResult;
+    if (launched && res && typeof res === 'object' && res.status === 'async_launched' && typeof res.agentId === 'string' && AGENT_ID.test(res.agentId)) {
+      r.detached.push(res.agentId);
+    }
+    if (!notified || o.origin?.kind !== 'task-notification') continue;
+    const text = textParts(o).join('\n');
+    if (!text.trimStart().startsWith('<task-notification>')) continue;
+    const id = /<task-id>([0-9A-Za-z_-]{1,80})<\/task-id>/.exec(text)?.[1];
+    const status = /<status>([a-z_]{1,20})<\/status>/.exec(text)?.[1];
+    const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN;
+    if (id && status && TASK_DONE.has(status) && at > 0) r.taskEnds.push({ id, at });
+  }
+  return r;
+}
+
 function isSidechain(head: string[]): boolean {
   for (const l of head.slice(0, 5)) {
     if (l.includes('"isSidechain":true')) return true;
@@ -260,6 +305,7 @@ export class TranscriptCache {
             interrupted: isInterrupted(tail),
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
             ...extractResume(tail),
+            agentSignals: extractAgentSignals(tail),
           };
         }
       } finally {
