@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- On the Visual Studio Marketplace and Open VSX, as `maciekv.session-tree-for-claude-code`.
+- Coming from the `.vsix` (`local-dev.session-tree-for-claude-code`): the folders and labels of every project opened with 0.6.4 are taken over, and the old copy can be uninstalled from the prompt.
+
 ## 0.6.4
 
 - Gets ready for the Visual Studio Marketplace and Open VSX, where the extension will have a new id (`maciekv.session-tree-for-claude-code` instead of `local-dev.…`). VS Code keeps folders and labels separately for each extension id, so from this version on a copy of them is kept in VS Code's storage for every project folder you open. The Marketplace version takes them over the first time it starts in that folder and offers to uninstall this copy. **Before switching, open each project you use with Session Tree once with this version.**

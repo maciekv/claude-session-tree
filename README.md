@@ -25,9 +25,17 @@ Keep many Claude Code sessions under control in VS Code:
 
 ## Install
 
-Until it is on the Marketplace: download the `.vsix` from the [latest release](https://github.com/maciekv/claude-session-tree/releases/latest), then in VS Code **Extensions → … → Install from VSIX…** (or `code --install-extension session-tree-for-claude-code-<version>.vsix`).
+In VS Code: **Extensions** → search for *Session Tree for Claude Code*, or
 
-Every release is built by GitHub Actions from its tag, with signed build provenance:
+```sh
+code --install-extension maciekv.session-tree-for-claude-code
+```
+
+It is on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=maciekv.session-tree-for-claude-code) and on [Open VSX](https://open-vsx.org/extension/maciekv/session-tree-for-claude-code), for editors that install from there.
+
+**Coming from the `.vsix` (0.6.x, `local-dev.…`)?** Update it to 0.6.4 first and open each of your projects once: the Marketplace version takes over the folders and labels from it, then offers to uninstall the old copy.
+
+Every release is also on [GitHub](https://github.com/maciekv/claude-session-tree/releases/latest) as a `.vsix`, built by GitHub Actions from its tag, with signed build provenance:
 
 ```sh
 gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv/claude-session-tree
@@ -122,4 +130,4 @@ git tag -a v<version> -m v<version> && git push origin v<version>
 
 The Release workflow checks that the tag matches `package.json`, runs the tests, builds the `.vsix`, signs its build provenance and publishes a GitHub Release with the CHANGELOG section as notes. A tag with a suffix (`v1.2.0-beta.1`) becomes a pre-release.
 
-Then it publishes that same `.vsix`, checked against its provenance, to the Visual Studio Marketplace and Open VSX — with trusted publishing (GitHub's OIDC token for short-lived credentials, no stored token), from the `marketplace` environment (which can require an approval), and only when the repository variable `PUBLISH_EXTENSION` is `true`. Versions with a suffix are not published there. The trusted publishers in both registries name this repository, `release.yml` and the `marketplace` environment.
+Then it publishes that same `.vsix`, checked against its provenance, to the Visual Studio Marketplace and Open VSX — with trusted publishing (GitHub's OIDC token for short-lived credentials, no stored token), from the `marketplace` environment (which can require an approval), and only when the repository variable `PUBLISH_EXTENSION` is `true`. Versions with a suffix are not published there. The trusted publishers in both registries name this repository, `release.yml` and the `marketplace` environment. Open VSX also needs the variable `PUBLISH_OPENVSX` set to `true`: it accepts a trusted publisher only for an extension it already has, so the first version there was published by hand with a token.

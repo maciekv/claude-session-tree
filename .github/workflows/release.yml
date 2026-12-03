@@ -90,7 +90,7 @@ jobs:
 
   # The .vsix of this release, checked against its build provenance, to the Visual Studio Marketplace
   # and Open VSX. Trusted publishing (OIDC): no stored token. Off until the repository variable
-  # PUBLISH_EXTENSION is "true" (trusted publishers set up in both registries). The "marketplace"
+  # PUBLISH_EXTENSION is "true" (Open VSX also PUBLISH_OPENVSX, see its step). The "marketplace"
   # environment can require an approval before anything goes public. Versions with a suffix
   # (v1.2.0-beta.1) stay GitHub pre-releases: the Marketplace has no semver pre-release versions.
   publish:
@@ -128,5 +128,8 @@ jobs:
       - name: Visual Studio Marketplace
         run: npx vsce publish --oidc --packagePath "$VSIX" --skip-duplicate
 
+      # Open VSX accepts a trusted publisher only for an extension it already has, so its first
+      # version went up by hand with a token; PUBLISH_OPENVSX is set once the trusted publisher is.
       - name: Open VSX
+        if: ${{ vars.PUBLISH_OPENVSX == 'true' }}
         run: npx ovsx publish "$VSIX" --trusted-publishing --skip-duplicate
