@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { agentCounts, type AgentView } from './core/agents';
 import * as model from './core/model';
 import { Status } from './core/status';
-import { ago, compactAgo } from './core/time';
+import { ago, agoText, compactAgo } from './core/time';
 import { SessionStore, SessionView, SORT_WINDOW_MS } from './store';
 
 export type Node =
@@ -462,8 +462,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     md.appendMarkdown(`**${escapeMd(a.description)}**\n\n`);
     const state =
       a.status === 'done'
-        ? `$(check) Finished${a.doneAt ? ` ${ago(a.doneAt) === 'now' ? 'just now' : `${ago(a.doneAt)} ago`}` : ''}`
-        : `$(${STATUS[a.status === 'running' ? 'running' : a.status].icon}) ${a.status === 'running' ? 'Working' : STATUS[a.status].text} — for ${ago(a.startedAt)}`;
+        ? `$(check) Finished${a.doneAt ? ` ${agoText(a.doneAt)}` : ''}`
+        : `$(${STATUS[a.status === 'running' ? 'running' : a.status].icon}) ${a.status === 'running' ? 'Working' : STATUS[a.status].text} — ${ago(a.startedAt) === 'now' ? 'started just now' : `for ${ago(a.startedAt)}`}`;
     md.appendMarkdown(`${state}\n\n`);
     const facts = [`Sub-agent: ${escapeMd(a.type)}`];
     if (a.phase) facts.push(`phase ${escapeMd(a.phase)}`);
@@ -487,7 +487,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
     md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.viaAgents ? ' — in a sub-agent' : ''}`);
-    if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${ago(v.event.at)} ago (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
+    if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${agoText(v.event.at)} (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
     md.appendMarkdown('\n\n');
     const facts: string[] = [];
     if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);

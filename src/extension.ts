@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { attentionOrder, nextInCycle } from './core/attention';
+import { PREVIOUS_IDS } from './core/carry';
 import { redact } from './core/diagnostics';
 import * as hooks from './core/hooks';
 import * as model from './core/model';
@@ -544,6 +545,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   log.info(
     `Started ${ctx.extension.packageJSON.version}: ${store.transcriptDirs.length} folder(s), ${store.all().length} session(s), live status ${hooksOn ? 'on' : 'off (hooks not installed)'}`,
   );
+  if (store.carriedFrom) log.info(`Folders and labels carried over from ${store.carriedFrom}`);
+  offerToUninstallEarlierCopies(ctx, log, !!store.carriedFrom);
 
   // A settings.json that links to a missing file or cannot be written cannot get the hooks: Check Setup says so instead.
   if (!hooksOn && process.platform !== 'win32' && !ctx.globalState.get(PROMPT_DISMISSED_KEY) && !hooks.danglingLink(settingsFile()) && !hooks.notWritable(settingsFile())) {
@@ -563,6 +566,35 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       openSession = fn;
     },
   };
+}
+
+/**
+ * The extension installed from a .vsix under its earlier id, next to this one: two trees and two
+ * sets of commands. Offered once per window start while it is there.
+ */
+function offerToUninstallEarlierCopies(ctx: vscode.ExtensionContext, log: vscode.LogOutputChannel, carried: boolean): void {
+  const own = ctx.extension.id.toLowerCase();
+  const earlier = PREVIOUS_IDS.filter((id) => id !== own && vscode.extensions.getExtension(id));
+  if (!earlier.length) return;
+  log.info(`Also installed under an earlier id: ${earlier.join(', ')}`);
+  void vscode.window
+    .showWarningMessage(
+      `Session Tree is also installed from a .vsix under its earlier name, so its tree shows twice. Uninstall that copy?${carried ? ' Its folders and labels for this window are already here.' : ''}`,
+      'Uninstall',
+      'Not now',
+    )
+    .then(async (pick) => {
+      if (pick !== 'Uninstall') return;
+      try {
+        for (const id of earlier) await vscode.commands.executeCommand('workbench.extensions.uninstallExtension', id);
+      } catch (err) {
+        log.warn(`Uninstalling ${earlier.join(', ')} failed: ${errorText(err)}`);
+        void vscode.window.showWarningMessage(`Could not uninstall ${earlier.join(', ')}: remove it in the Extensions view.`);
+        return;
+      }
+      const reload = await vscode.window.showInformationMessage('Session Tree: the earlier copy is uninstalled. Reload the window to finish.', 'Reload Window');
+      if (reload) void vscode.commands.executeCommand('workbench.action.reloadWindow');
+    });
 }
 
 export function deactivate(): void {

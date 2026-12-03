@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Source of media/icon.png (npm run icon:png). Colours from scripts/icon-palette.json (dark). -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#20252f"/>
+      <stop offset="1" stop-color="#12151b"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+
+  <!-- the folder and its branches -->
+  <path d="M34 34Q34 28 40 28H60L68 36H90Q96 36 96 42V62Q96 68 90 68H40Q34 68 34 62Z" fill="#2b3240" stroke="#aeb6c4" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M56 68V186Q56 196 66 196H82M56 96H82M56 146H82" fill="none" stroke="#6b7486" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- working: an outlined bubble that types -->
+  <path d="M98 80H136Q144 80 144 88V104Q144 112 136 112H108L98 120V112Q90 112 90 104V88Q90 80 98 80Z" fill="#4d8dff" fill-opacity=".14" stroke="#4d8dff" stroke-width="6" stroke-linejoin="round"/>
+  <circle cx="105" cy="96" r="5" fill="#4d8dff"/>
+  <circle cx="117" cy="96" r="5" fill="#3fc8e0"/>
+  <circle cx="129" cy="96" r="5" fill="#b180d7"/>
+
+  <!-- waiting for you -->
+  <path d="M98 130H136Q144 130 144 138V154Q144 162 136 162H108L98 170V162Q90 162 90 154V138Q90 130 98 130Z" fill="#e8912d" stroke="#e8912d" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M111 142Q111 137 117 137Q123 137 123 142Q123 146 117 148V150" fill="none" stroke="#1a1e26" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="117" cy="156" r="3.2" fill="#1a1e26"/>
+
+  <!-- finished -->
+  <path d="M98 180H136Q144 180 144 188V204Q144 212 136 212H108L98 220V212Q90 212 90 204V188Q90 180 98 180Z" fill="#6fd0a8" stroke="#6fd0a8" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M106 196L113.5 203.5L128.5 189" fill="none" stroke="#1a1e26" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- session titles -->
+  <rect x="158" y="90" width="70" height="12" rx="6" fill="#aeb6c4"/>
+  <rect x="158" y="140" width="56" height="12" rx="6" fill="#aeb6c4"/>
+  <rect x="158" y="190" width="44" height="12" rx="6" fill="#6b7486"/>
+</svg>

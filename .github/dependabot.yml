@@ -18,10 +18,6 @@ updates:
     ignore:
       # follows engines.vscode (the oldest supported VS Code), not the latest
       - dependency-name: '@types/vscode'
-      # new majors need Node 22+; CI and local builds use Node 20
-      - dependency-name: '@vscode/test-electron'
-        update-types: ['version-update:semver-major']
-      - dependency-name: '@vscode/vsce'
-        update-types: ['version-update:semver-major']
+      # follows the Node of the oldest supported VS Code, not the Node that builds the extension
       - dependency-name: '@types/node'
         update-types: ['version-update:semver-major']

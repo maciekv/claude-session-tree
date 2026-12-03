@@ -42,7 +42,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
       - run: npm ci
       - name: Install zsh (the hook test runs in sh, bash and zsh)
@@ -87,3 +87,46 @@ jobs:
           else
             gh release create "$TAG" "$VSIX" --verify-tag --title "$TAG" --notes-file notes.md "${prerelease[@]}" --repo "$GITHUB_REPOSITORY"
           fi
+
+  # The .vsix of this release, checked against its build provenance, to the Visual Studio Marketplace
+  # and Open VSX. Trusted publishing (OIDC): no stored token. Off until the repository variable
+  # PUBLISH_EXTENSION is "true" (trusted publishers set up in both registries). The "marketplace"
+  # environment can require an approval before anything goes public. Versions with a suffix
+  # (v1.2.0-beta.1) stay GitHub pre-releases: the Marketplace has no semver pre-release versions.
+  publish:
+    needs: release
+    if: ${{ vars.PUBLISH_EXTENSION == 'true' && !contains(inputs.tag || github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: marketplace
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write # exchanged for short-lived publishing credentials
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Publishing tools (vsce, ovsx — versions from package-lock.json)
+        run: npm ci --ignore-scripts
+
+      - name: The .vsix of this release, checked
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          vsix="session-tree-for-claude-code-$version.vsix"
+          gh release download "$TAG" --pattern "$vsix" --repo "$GITHUB_REPOSITORY"
+          gh attestation verify "$vsix" --repo "$GITHUB_REPOSITORY"
+          echo "VSIX=$vsix" >> "$GITHUB_ENV"
+
+      - name: Visual Studio Marketplace
+        run: npx vsce publish --oidc --packagePath "$VSIX" --skip-duplicate
+
+      - name: Open VSX
+        run: npx ovsx publish "$VSIX" --trusted-publishing --skip-duplicate

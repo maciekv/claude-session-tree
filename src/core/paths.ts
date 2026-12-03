@@ -14,6 +14,14 @@ export const projectsRoot = (): string => path.join(claudeHome(), 'projects');
 export const settingsFile = (): string => path.join(claudeHome(), 'settings.json');
 
 /**
+ * A path for comparing: on Windows without case (VS Code gives the drive as c:\, Claude Code
+ * as C:\, and NTFS does not tell them apart).
+ */
+export function pathKey(p: string, platform: string = process.platform): string {
+  return platform === 'win32' ? p.toLowerCase() : p;
+}
+
+/**
  * Claude Code keeps transcripts in ~/.claude/projects/<cwd>, where every character
  * other than a-z, A-Z, 0-9 is replaced with "-".
  */
@@ -37,10 +45,10 @@ export function findProjectDir(folderPath: string): string {
   } catch {
     return direct;
   }
-  const prefix = encoded.slice(0, 80);
-  const needle = `"cwd":${JSON.stringify(folderPath)}`;
+  const prefix = pathKey(encoded.slice(0, 80));
+  const needle = pathKey(`"cwd":${JSON.stringify(folderPath)}`);
   for (const d of dirs) {
-    if (!d.startsWith(prefix)) continue;
+    if (!pathKey(d).startsWith(prefix)) continue;
     const dir = path.join(root, d);
     let files: string[] = [];
     try {
@@ -54,7 +62,7 @@ export function findProjectDir(folderPath: string): string {
         const buf = Buffer.alloc(64 * 1024);
         const n = fs.readSync(fd, buf, 0, buf.length, 0);
         fs.closeSync(fd);
-        if (buf.toString('utf8', 0, n).includes(needle)) return dir;
+        if (pathKey(buf.toString('utf8', 0, n)).includes(needle)) return dir;
       } catch {
         /* ignore */
       }

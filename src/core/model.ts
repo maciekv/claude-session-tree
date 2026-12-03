@@ -90,6 +90,16 @@ export function emptyState(): TreeState {
   return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
 }
 
+/** Whether the user made anything here: folders, sessions placed or labelled, labels changed ("seen" and collapsed rows do not count). */
+export function hasContent(s: TreeState): boolean {
+  return (
+    Object.keys(s.folders).length > 0 ||
+    Object.keys(s.placement).length > 0 ||
+    Object.keys(s.labels).length > 0 ||
+    JSON.stringify(s.labelDefs) !== JSON.stringify(DEFAULT_LABELS)
+  );
+}
+
 const isObj = (x: unknown): x is Record<string, any> => typeof x === 'object' && x !== null && !Array.isArray(x);
 
 /** Defensive load of whatever was stored before. */

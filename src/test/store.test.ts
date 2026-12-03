@@ -326,3 +326,110 @@ test('store: without hooks, a found agent of a session quiet for hours shows "no
     Date.now = realNow;
   }
 });
+
+/** An extension context with workspace storage, as VS Code gives it to an extension of this id. */
+function carryCtx(hashDir: string, id: string, mem = new Map<string, unknown>()) {
+  return {
+    mem,
+    ctx: {
+      extension: { id },
+      storageUri: { scheme: 'file', fsPath: path.join(hashDir, id) },
+      workspaceState: { get: (k: string) => mem.get(k), update: (k: string, v: unknown) => (mem.set(k, v), Promise.resolve()) },
+    },
+  };
+}
+const OLD_ID = 'local-dev.session-tree-for-claude-code';
+const NEW_ID = 'maciekv.session-tree-for-claude-code';
+const copyOf = (hashDir: string, id: string) => JSON.parse(fs.readFileSync(path.join(hashDir, id, 'tree.json'), 'utf8'));
+
+test('store: folders and labels move from the .vsix id to the Marketplace id', () => {
+  setup();
+  const hash = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ws-'));
+  // the .vsix copy: a folder, a placed and labelled session; its copy is written on start
+  const old = carryCtx(hash, OLD_ID);
+  const a = new SessionStore(old.ctx as any);
+  a.start();
+  const work = 'f-work';
+  a.state.folders[work] = { name: 'Work', parent: null };
+  a.state.placement[SID] = work;
+  a.state.labels[SID] = 'progress';
+  a.persist();
+  a.dispose(); // a pending copy is written when the window closes
+  assert.equal(copyOf(hash, OLD_ID).placement[SID], work);
+  assert.equal(old.mem.get('sessionTree.carried.v1'), 'own', 'its own tree: nothing to carry over later');
+
+  // the Marketplace copy starts with them, and keeps them
+  const now = carryCtx(hash, NEW_ID);
+  const b = new SessionStore(now.ctx as any);
+  assert.equal(b.carriedFrom, OLD_ID);
+  assert.equal(b.state.folders[work]?.name, 'Work');
+  assert.equal(b.state.labels[SID], 'progress');
+  assert.deepEqual((now.mem.get('sessionTree.state.v1') as any).placement, { [SID]: work }, 'stored under the new id at once');
+  assert.equal(now.mem.get('sessionTree.carried.v1'), OLD_ID);
+  b.dispose();
+
+  // emptied on purpose later: the old copy does not come back
+  const again = new SessionStore(carryCtx(hash, NEW_ID, now.mem).ctx as any);
+  delete again.state.folders[work];
+  delete again.state.placement[SID];
+  delete again.state.labels[SID];
+  again.persist();
+  again.dispose();
+  const third = new SessionStore(carryCtx(hash, NEW_ID, now.mem).ctx as any);
+  assert.equal(third.carriedFrom, undefined);
+  assert.deepEqual(third.state.folders, {});
+  third.dispose();
+});
+
+test('store: a tree of its own is never replaced, and an empty one waits for the earlier copy', () => {
+  setup();
+  const hash = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ws-'));
+  // the Marketplace copy started first, the .vsix one had not written its copy yet: nothing to take
+  const now = carryCtx(hash, NEW_ID);
+  const b = new SessionStore(now.ctx as any);
+  b.start();
+  b.state.seen[SID] = Date.now(); // seen / collapsed only: still no tree of its own
+  b.persist();
+  b.dispose();
+  assert.equal(b.carriedFrom, undefined);
+  assert.equal(now.mem.get('sessionTree.carried.v1'), undefined);
+
+  // a .vsix copy with no tree in this workspace (only "seen") is not taken: it would block the real one
+  const blank = new SessionStore(carryCtx(hash, OLD_ID, new Map([['sessionTree.state.v1', { v: 2, seen: { [SID]: 1 } }]])).ctx as any);
+  blank.start();
+  blank.dispose();
+  const still = new SessionStore(carryCtx(hash, NEW_ID, now.mem).ctx as any);
+  assert.equal(still.carriedFrom, undefined);
+  assert.equal(now.mem.get('sessionTree.carried.v1'), undefined);
+  still.dispose();
+
+  // the .vsix copy writes it in the meantime → taken on the next start
+  const old = carryCtx(hash, OLD_ID, new Map([['sessionTree.state.v1', { v: 2, folders: { f: { name: 'Old', parent: null } } }]]));
+  const a = new SessionStore(old.ctx as any);
+  a.start();
+  a.dispose();
+  const next = new SessionStore(carryCtx(hash, NEW_ID, now.mem).ctx as any);
+  assert.equal(next.carriedFrom, OLD_ID);
+  assert.equal(next.state.folders.f?.name, 'Old');
+  next.dispose();
+
+  // a folder made under the new id first: the earlier copy is left alone
+  const mine = carryCtx(hash, NEW_ID, new Map([['sessionTree.state.v1', { v: 2, folders: { m: { name: 'Mine', parent: null } } }]]));
+  const c = new SessionStore(mine.ctx as any);
+  assert.equal(c.carriedFrom, undefined);
+  assert.deepEqual(Object.keys(c.state.folders), ['m']);
+  assert.equal(mine.mem.get('sessionTree.carried.v1'), 'own');
+  c.dispose();
+});
+
+test('store: no workspace storage (no folder open) → no copy, nothing carried', () => {
+  setup();
+  const mem = new Map<string, unknown>();
+  const ctx = { extension: { id: NEW_ID }, workspaceState: { get: (k: string) => mem.get(k), update: (k: string, v: unknown) => (mem.set(k, v), Promise.resolve()) } };
+  const s = new SessionStore(ctx as any);
+  s.start();
+  s.persist();
+  s.dispose();
+  assert.equal(s.carriedFrom, undefined);
+  assert.equal(s.storageDir(), undefined);
+});

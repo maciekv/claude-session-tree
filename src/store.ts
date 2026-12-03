@@ -1,17 +1,22 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import * as carry from './core/carry';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
-import { findProjectDir, stateDir } from './core/paths';
+import { findProjectDir, pathKey, stateDir } from './core/paths';
 import { AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, ParentSignals, visibleAgents } from './core/agents';
 import { makePrivate } from './core/hooks';
 import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status } from './core/status';
 import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
 
 const STATE_KEY = 'sessionTree.state.v1';
+/** Set once this id has a tree of its own (made here or carried over): an earlier id's copy is never read again. */
+const CARRIED_KEY = 'sessionTree.carried.v1';
 /** State files of sessions idle for this long are deleted (they are recreated on the next event). */
 const STATE_FILE_TTL_MS = 30 * 24 * 3600 * 1000;
+/** The copy of the tree state (for a later id of the extension, see core/carry) is written this long after a change. */
+const COPY_DELAY_MS = 1000;
 /** A new session appearing this soon after "New Claude Session" on a folder lands in that folder. */
 const PENDING_PLACEMENT_MS = 3 * 60 * 1000;
 /** Hook files of sub-agents are deleted after this long (state/<session>.agents/<agent>.json). */
@@ -97,12 +102,34 @@ export class SessionStore implements vscode.Disposable {
   private ticker?: NodeJS.Timeout;
   /** What the tree shows; change events fire only when this changes (no flicker on every hook event). */
   private signature = '';
+  private copyTimer?: NodeJS.Timeout;
+  private copyFailed = false;
+  private carryDone: boolean;
+  /** The earlier id of the extension whose folders and labels this workspace started with. */
+  readonly carriedFrom?: string;
 
   constructor(
     private readonly ctx: vscode.ExtensionContext,
     private readonly log?: vscode.LogOutputChannel,
   ) {
     this.state = model.normalize(ctx.workspaceState.get(STATE_KEY));
+    this.carryDone = !!ctx.workspaceState.get(CARRIED_KEY) || model.hasContent(this.state);
+    if (this.carryDone && !ctx.workspaceState.get(CARRIED_KEY)) void ctx.workspaceState.update(CARRIED_KEY, 'own');
+    // No tree here yet under this id: the folders and labels an earlier id (a .vsix) left. Checked
+    // on every start until this id has a tree: with both installed, the earlier one may write its
+    // copy only after this one started.
+    const dir = this.storageDir();
+    if (!this.carryDone && dir && ctx.extension) {
+      const earlier = carry.readEarlierCopy(dir, ctx.extension.id);
+      const state = earlier && model.normalize(earlier.raw);
+      if (earlier && state && model.hasContent(state)) {
+        this.state = state;
+        this.carriedFrom = earlier.id;
+        this.carryDone = true;
+        void ctx.workspaceState.update(STATE_KEY, this.state);
+        void ctx.workspaceState.update(CARRIED_KEY, earlier.id);
+      }
+    }
   }
 
   start(): void {
@@ -110,9 +137,31 @@ export class SessionStore implements vscode.Disposable {
     this.computeProjectDirs();
     this.refresh();
     this.ticker = setInterval(() => this.refresh(), 20_000);
+    this.writeCopy();
+  }
+
+  /** This extension's folder in the workspace's storage (none when no folder is open). */
+  storageDir(): string | undefined {
+    const uri = this.ctx.storageUri;
+    return uri && uri.scheme === 'file' ? uri.fsPath : undefined;
+  }
+
+  /** Keeps a copy of the tree state for a later id of the extension (see core/carry). */
+  writeCopy(): void {
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.copyTimer = undefined;
+    const dir = this.storageDir();
+    if (!dir) return;
+    try {
+      carry.writeCopy(dir, this.state);
+    } catch (e) {
+      if (!this.copyFailed) this.log?.warn(`Could not keep a copy of the folders and labels: ${redact(String(e))}`);
+      this.copyFailed = true;
+    }
   }
 
   dispose(): void {
+    if (this.copyTimer) this.writeCopy();
     if (this.timer) clearTimeout(this.timer);
     if (this.ticker) clearInterval(this.ticker);
     for (const w of this.watchers.values()) w.close();
@@ -420,7 +469,7 @@ export class SessionStore implements vscode.Disposable {
     const staleAfterMs = Math.max(1, cfg.get<number>('staleMinutes', 15)) * 60_000;
     const now = Date.now();
     const next = new Map<string, SessionView>();
-    const dirSet = new Set(this.projectDirs);
+    const dirSet = new Set(this.projectDirs.map((d) => pathKey(d)));
 
     const showAgents = cfg.get<boolean>('showSubagents', true);
     // bounded memory over a long day of workflows
@@ -495,7 +544,7 @@ export class SessionStore implements vscode.Disposable {
     // Sessions that already sent events but have no transcript yet (opened, nothing asked).
     for (const ev of this.events.values()) {
       if (next.has(ev.sessionId) || !ev.transcriptPath) continue;
-      if (!dirSet.has(path.dirname(ev.transcriptPath)) || now - ev.at > 24 * 3600 * 1000) continue;
+      if (!dirSet.has(pathKey(path.dirname(ev.transcriptPath))) || now - ev.at > 24 * 3600 * 1000) continue;
       if (ev.event === 'SessionEnd') continue;
       next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, path.dirname(ev.transcriptPath)));
     }
@@ -552,6 +601,13 @@ export class SessionStore implements vscode.Disposable {
 
   persist(): void {
     void this.ctx.workspaceState.update(STATE_KEY, this.state);
+    if (!this.carryDone && model.hasContent(this.state)) {
+      this.carryDone = true;
+      void this.ctx.workspaceState.update(CARRIED_KEY, 'own');
+    }
+    if (this.copyTimer) clearTimeout(this.copyTimer);
+    this.copyTimer = setTimeout(() => this.writeCopy(), COPY_DELAY_MS);
+    this.copyTimer.unref?.();
   }
 
   /** Persist + rebuild views (labels / placement changed). */

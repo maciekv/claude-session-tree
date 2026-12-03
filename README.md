@@ -2,6 +2,8 @@
 
 Keep many Claude Code sessions under control in VS Code:
 
+![Session Tree in VS Code: sessions in coloured folders with labels, live status icons, sub-agents under a working session and counters in the status bar](docs/images/overview.png)
+
 - **Folders** — organize sessions like files: nested folders, drag & drop, rename, delete. **+** and the folder button on a folder add a session or a sub-folder inside it.
 - **Folder colours** — the same eight colours as labels (right-click → *Folder Colour…*): the folder icon is filled with it and the name is shown in it. (VS Code does not let extensions colour the row background.) Themes can change them: `sessionTree.color.*` in `workbench.colorCustomizations`.
 - **A collapsed folder shows what is going on inside** — instead of the folder icon, the most urgent state of its sessions: waiting for you, then finished, then working (blinking), then no signal. The folder remembers whether it is collapsed.
@@ -15,6 +17,8 @@ Keep many Claude Code sessions under control in VS Code:
 - **One click** opens the session tab (or brings it to front).
 - **Go to next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter: questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
 - **Where it stopped** — hover a session: your last prompt, the beginning of Claude's reply and the git branch.
+
+  ![The tooltip of a session: its status, git branch, label and sub-agents, your last prompt and the beginning of Claude's reply](docs/images/tooltip.png)
 - Counters in the status bar and a badge on the activity bar icon when something needs you.
 
 > Unofficial. Not affiliated with or endorsed by Anthropic. "Claude" is a trademark of Anthropic.
@@ -83,12 +87,14 @@ The report has no titles, prompts or other conversation content, and your home f
 ## Limitations
 
 - Needs the Claude Code extension for VS Code (opening a session uses it).
-- Live status needs a POSIX shell (macOS, Linux, WSL). Windows: planned.
+- Live status needs a POSIX shell (macOS, Linux, WSL). On Windows, sessions, folders and labels work (tested in CI), but live status is not offered yet: Claude Code runs hooks there in Git Bash only when it is installed. Planned.
 - Sessions that were already running when hooks were installed may need to be reopened.
 - "Seen" is detected by matching the active tab's title with the session title.
 - Sessions started in a different folder (e.g. a git worktree opened separately) show up in that folder's window.
 
 ## Development
+
+Node 22 (`.nvmrc`).
 
 ```sh
 npm install
@@ -97,10 +103,12 @@ npm run test:integration      # a throw-away VS Code with fake Claude data
 VSCODE_VERSION=1.90.0 npm run test:integration   # the oldest supported VS Code (downloaded)
 npm run package               # → session-tree-for-claude-code-<version>.vsix
 npm run icons                 # regenerate media/ from scripts/icons.js + scripts/icon-palette.json
+npm run icon:png              # media/icon.png from scripts/marketplace-icon.svg (needs rsvg-convert: brew install librsvg)
+npm run screenshots           # docs/images/*.png: a throw-away VS Code with invented sessions (scripts/screenshots.js)
 code --install-extension session-tree-for-claude-code-<version>.vsix
 ```
 
-CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and attaches the `.vsix` to every run.
+CI (GitHub Actions) runs both test suites on Linux against VS Code 1.90.0 and the latest stable, and on Windows against the latest stable, and attaches the `.vsix` to every run.
 
 Icon colours are checked by `npm test` (folder and label colours too — at least 4.5:1, as they colour names; the default labels stay apart in pairs also under simulated deuteranopia and protanopia): at least 3:1 contrast with the sidebar (Dark / Light Modern and Dark+ / Light+), the working animation uses only cool hues (green, orange and yellow mean finished, waiting and no signal), and finished vs waiting stay apart under simulated deuteranopia and protanopia — their glyphs (✓, ?) differ as well.
 
@@ -113,3 +121,5 @@ git tag -a v<version> -m v<version> && git push origin v<version>
 ```
 
 The Release workflow checks that the tag matches `package.json`, runs the tests, builds the `.vsix`, signs its build provenance and publishes a GitHub Release with the CHANGELOG section as notes. A tag with a suffix (`v1.2.0-beta.1`) becomes a pre-release.
+
+Then it publishes that same `.vsix`, checked against its provenance, to the Visual Studio Marketplace and Open VSX — with trusted publishing (GitHub's OIDC token for short-lived credentials, no stored token), from the `marketplace` environment (which can require an approval), and only when the repository variable `PUBLISH_EXTENSION` is `true`. Versions with a suffix are not published there. The trusted publishers in both registries name this repository, `release.yml` and the `marketplace` environment.

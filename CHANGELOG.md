@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.4
+
+- Gets ready for the Visual Studio Marketplace and Open VSX, where the extension will have a new id (`maciekv.session-tree-for-claude-code` instead of `local-dev.…`). VS Code keeps folders and labels separately for each extension id, so from this version on a copy of them is kept in VS Code's storage for every project folder you open. The Marketplace version takes them over the first time it starts in that folder and offers to uninstall this copy. **Before switching, open each project you use with Session Tree once with this version.**
+- Windows: a new session that has no transcript yet now shows up (paths are compared without case: VS Code gives the drive as `c:`, Claude Code as `C:`). Tests run on Windows too — sessions, folders and labels work there; live status is not offered yet.
+- Tooltips: "last signal now ago" now reads "last signal just now", and a sub-agent that has just started says "started just now" instead of "for now". Check Setup no longer says "now ago" either.
+- An icon for the Marketplace, and screenshots in the README.
+- Built and tested with Node 22.
+
 ## 0.6.3
 
 - Sub-agents that hit an API error (usage limit, overload) or were stopped with Esc showed as working for 15 minutes, then as "no signal" for an hour. They now finish at once — also workflow agents whose run was stopped (even before their first answer), and background agents that Claude Code reports as stopped or failed, which leave no end mark in their transcript. An agent cut off long before its run file came (a stopped run resumed later) is no longer shown as just finished.

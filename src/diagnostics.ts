@@ -6,7 +6,7 @@ import * as hooks from './core/hooks';
 import { tabShowsTitle } from './core/model';
 import { claudeHome, settingsFile, stateDir } from './core/paths';
 import { listTranscripts, TranscriptCache } from './core/transcripts';
-import { ago } from './core/time';
+import { agoText } from './core/time';
 import type { SessionStore } from './store';
 import type { SessionTreeProvider } from './tree';
 
@@ -88,10 +88,10 @@ export async function checkSetup(ctx: vscode.ExtensionContext, store: SessionSto
   const last = latestEvent(stateDir());
   const newestMessage = Math.max(0, ...store.all().map((v) => v.messageAt));
   const hooksOn = hooks.hasOurHooks(s);
-  if (last) add('info', `Last hook event ${ago(last.at) === 'now' ? 'just now' : `${ago(last.at)} ago`}`, last.event);
+  if (last) add('info', `Last hook event ${agoText(last.at)}`, last.event);
   else if (hooksOn) add('warn', 'No hook event has arrived yet', undefined, 'Send a prompt in Claude Code. Sessions that were running before the hooks were installed need to be reopened.');
   if (hooksOn && last && newestMessage - last.at > HOOK_SILENCE_MS) {
-    add('warn', 'Hooks seem silent', `Claude Code wrote to a session ${ago(newestMessage)} ago, the last hook event is from ${ago(last.at)} ago`, 'Restart Claude Code sessions; check the settings above.');
+    add('warn', 'Hooks seem silent', `Claude Code wrote to a session ${agoText(newestMessage)}, the last hook event is from ${agoText(last.at)}`, 'Restart Claude Code sessions; check the settings above.');
   }
 
   // Transcripts of this window's folders

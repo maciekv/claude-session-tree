@@ -11,7 +11,7 @@ import * as hooks from '../core/hooks';
 import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
 import { effectiveStatus, foldAgents, isActivityEvent, isSessionEvent, parseHookPayload, statusFromEvent } from '../core/status';
-import { compactAgo } from '../core/time';
+import { agoText, compactAgo } from '../core/time';
 import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, plainPreview, TranscriptCache } from '../core/transcripts';
 
 const SID = '11111111-2222-4333-8444-555555555555';
@@ -342,8 +342,11 @@ for (const shell of ['sh', 'bash', 'zsh']) {
     assert.equal(r.stderr.toString(), '');
     const stored = fs.readFileSync(stateFile);
     assert.ok(stored.length <= 8192, `stored ${stored.length} bytes`);
-    assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600, 'private to the user, like Claude Code transcripts');
-    assert.equal(fs.statSync(path.dirname(stateFile)).mode & 0o777, 0o700);
+    if (process.platform !== 'win32') {
+      // Windows (Git Bash) has no POSIX modes: the user's profile folder keeps the files private
+      assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600, 'private to the user, like Claude Code transcripts');
+      assert.equal(fs.statSync(path.dirname(stateFile)).mode & 0o777, 0o700);
+    }
     const ev = parseHookPayload(stored.toString('utf8'), 0)!;
     assert.equal(ev.sessionId, SID);
     assert.equal(ev.event, 'PostToolUse');
@@ -632,8 +635,10 @@ for (const shell of ['sh', 'bash', 'zsh']) {
     assert.equal(runHook(shell, agentPayload('PreToolUse', 'a1b2', { tool_name: 'Bash', tool_input: { command: 'ls' } }), home).status, 0);
     assert.equal(parseHookPayload(fs.readFileSync(agentFile, 'utf8'), 0)!.event, 'PreToolUse');
     assert.equal(sessionEvent(), 'PermissionRequest', 'an agent event never hides the session waiting for you');
-    assert.equal(fs.statSync(agentFile).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(agentDir).mode & 0o777, 0o700);
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(agentFile).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(agentDir).mode & 0o777, 0o700);
+    }
 
     // the end of a sub-agent does not touch the session's status
     assert.equal(runHook(shell, payload('Stop'), home).status, 0);
@@ -1231,3 +1236,11 @@ for (const shell of ['sh', 'bash', 'zsh', 'dash']) {
     assert.ok(fs.existsSync(young), 'younger than a day: kept');
   });
 }
+
+test('time: agoText reads as a sentence — never "now ago"', () => {
+  const now = Date.UTC(2026, 0, 1);
+  assert.equal(agoText(now - 5_000, now), 'just now');
+  assert.equal(agoText(now + 5_000, now), 'just now', 'a clock a little ahead');
+  assert.equal(agoText(now - 5 * 60_000, now), '5m ago');
+  assert.equal(agoText(now - 3 * 3600_000, now), '3h ago');
+});

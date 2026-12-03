@@ -162,3 +162,20 @@ test('default labels: every two of them stay apart, also with red-green colour b
     }
   }
 });
+
+test('marketplace icon: media/icon.png is a 256×256 PNG drawn from scripts/marketplace-icon.svg with the status colours', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  assert.equal(pkg.icon, 'media/icon.png');
+  const png = fs.readFileSync(path.join(root, 'media', 'icon.png'));
+  assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'PNG signature (the Marketplace refuses SVG icons)');
+  assert.equal(png.subarray(12, 16).toString('ascii'), 'IHDR');
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [256, 256], 'at least 128×128; 256 stays sharp on high-density screens');
+  const svg = fs.readFileSync(path.join(root, 'scripts', 'marketplace-icon.svg'), 'utf8').toLowerCase();
+  for (const c of [palette.status.dark.orange, palette.status.dark.green, ...palette.working.dark.slice(0, 3)]) {
+    assert.ok(svg.includes(c.toLowerCase()), `${c} (same status colours as the tree)`);
+  }
+  assert.ok(!svg.includes('#d97757'), 'no Claude brand orange');
+  const src = fs.statSync(path.join(root, 'scripts', 'marketplace-icon.svg')).mtimeMs;
+  // a fresh checkout gives both files the same time; an edited SVG without npm run icon:png is newer
+  assert.ok(fs.statSync(path.join(root, 'media', 'icon.png')).mtimeMs >= src - 1000, 'run npm run icon:png after editing the SVG');
+});

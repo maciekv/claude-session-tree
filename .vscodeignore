@@ -9,3 +9,5 @@ out/integration/**
 scripts/**
 .vscode-test/**
 .github/**
+.nvmrc
+docs/**

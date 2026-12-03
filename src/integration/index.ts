@@ -32,6 +32,12 @@ function walk(p: SessionTreeProvider, node?: Node, out: { node: Node; item: vsco
   return out;
 }
 
+/**
+ * Removes a folder. On Windows a folder the extension watches goes only once its watcher lets go,
+ * until then the delete gives EBUSY / EPERM / ENOTEMPTY: retried without blocking the extension host.
+ */
+const rmTree = (p: string) => fs.promises.rm(p, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 });
+
 /** Like the hook: a temp file renamed over the old one. */
 function writeAtomic(file: string, text: string, mtime?: number): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -52,7 +58,8 @@ export async function run(): Promise<void> {
   const step = (s: string) => log.push(`ok  ${s}`);
   const resultFile = process.env.ST_RESULT!;
   try {
-    const ext = vscode.extensions.getExtension('local-dev.session-tree-for-claude-code');
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')) as { publisher: string; name: string };
+    const ext = vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`);
     assert.ok(ext, 'extension found');
     const api = (await ext.activate()) as Api;
     const { store, provider, decorations } = api;
@@ -62,6 +69,8 @@ export async function run(): Promise<void> {
     for (const c of ['sessionTree.open', 'sessionTree.newFolder', 'sessionTree.setLabel', 'sessionTree.manageLabels', 'sessionTree.moveTo', 'sessionTree.installHooks', 'sessionTree.refresh', 'sessionTree.nextAttention']) {
       assert.ok(cmds.includes(c), `command ${c}`);
     }
+    // used to uninstall a copy under an earlier id (extension.ts, offerToUninstallEarlierCopies)
+    assert.ok(cmds.includes('workbench.extensions.uninstallExtension'), 'VS Code command workbench.extensions.uninstallExtension');
     step('commands registered');
 
     await until(() => store.all().length >= 6, 'sessions');
@@ -345,7 +354,7 @@ export async function run(): Promise<void> {
       store.commit();
       await api.view.reveal(cNode, { select: true, focus: false });
       // the agent is gone: the row loses its arrow and keeps the selection
-      fs.rmSync(path.join(projDir, c.id), { recursive: true, force: true });
+      await rmTree(path.join(projDir, c.id));
       fs.rmSync(agentEvent, { force: true });
       await until(() => store.get(c.id)?.agents.length === 0, 'agent gone', 5000);
       assert.equal(provider.getTreeItem(cNode).collapsibleState, vscode.TreeItemCollapsibleState.None);
@@ -378,7 +387,7 @@ export async function run(): Promise<void> {
         fs.writeFileSync(path.join(dir, `agent-${aid}.jsonl`), '{}\n');
         fs.writeFileSync(path.join(dir, `agent-${aid}.meta.json`), JSON.stringify({ agentType: 'Explore', description: `Agent ${aid}`, requestShape: 'background' }));
       };
-      const dropAgents = (sid: string) => fs.rmSync(path.join(projDir, sid), { recursive: true, force: true });
+      const dropAgents = (sid: string) => rmTree(path.join(projDir, sid));
       const hasAgents = (sid: string, n: number) => store.get(sid)?.agents.length === n;
       const pick = async (n: Node) => {
         await api.view.reveal(n, { select: true, focus: false });
@@ -393,7 +402,7 @@ export async function run(): Promise<void> {
       addAgent(x1, 'k1');
       await until(() => hasAgents(x1, 1), 'first agent', 5000);
       await until(() => selected(x1Node), 'selected again after the first agent', 5000);
-      dropAgents(x1);
+      await dropAgents(x1);
       await until(() => hasAgents(x1, 0), 'agent gone', 5000);
       assert.equal(provider.getTreeItem(x1Node).id, `s:${x1}:agents`, 'the row keeps its id');
       assert.equal(provider.getTreeItem(x1Node).collapsibleState, vscode.TreeItemCollapsibleState.None);
@@ -404,7 +413,7 @@ export async function run(): Promise<void> {
       assert.equal(provider.getTreeItem(x1Node).collapsibleState, vscode.TreeItemCollapsibleState.Expanded);
       await sleep(1500);
       assert.ok(selected(x1Node), 'still selected');
-      dropAgents(x1);
+      await dropAgents(x1);
       step('the first sub-agent: the selection comes back; later ones keep the row id and the selection');
 
       // the first agent and a new session in the same refresh (the whole tree is drawn again)
@@ -417,7 +426,7 @@ export async function run(): Promise<void> {
       store.refresh();
       await until(() => hasAgents(x2, 1), 'first agent', 5000);
       await until(() => selected(x2Node), 'selected again after a whole redraw', 5000);
-      dropAgents(x2);
+      await dropAgents(x2);
 
       // a session in an open folder (the folder draws the row again)
       const x4 = freshSession('Fresh 4');
@@ -429,7 +438,7 @@ export async function run(): Promise<void> {
       addAgent(x4, 'k4');
       await until(() => hasAgents(x4, 1), 'first agent', 5000);
       await until(() => selected(x4Node), 'selected again in its folder', 5000);
-      dropAgents(x4);
+      await dropAgents(x4);
       step('the selection comes back after a whole redraw and inside a folder');
 
       // the view was hidden when the first agent came: it comes back when the view is shown, and
@@ -453,7 +462,7 @@ export async function run(): Promise<void> {
       await pick(aNode);
       await sleep(1500);
       assert.ok(selected(aNode), 'a row picked after the change stays picked');
-      dropAgents(x5);
+      await dropAgents(x5);
       step('selection after a hidden view; picking another row afterwards is kept');
 
       // moved into a collapsed folder while hidden: not selected again (that would open the folder)
@@ -475,7 +484,7 @@ export async function run(): Promise<void> {
       await sleep(1500);
       assert.equal(store.state.collapsed[closed], true, 'the folder stays collapsed');
       assert.ok(!selected(x6Node));
-      dropAgents(x6);
+      await dropAgents(x6);
       model.deleteFolder(store.state, closed);
       store.commit();
       step('a session moved into a collapsed folder is not selected again');
@@ -501,7 +510,7 @@ export async function run(): Promise<void> {
         await vscode.commands.executeCommand('sessionTree.view.focus');
         await until(() => api.view.visible, 'view shown');
         await until(() => selected(x7Node), 'selected again: its folder was refreshed while hidden', 5000);
-        dropAgents(x7);
+        await dropAgents(x7);
         model.placeSession(store.state, x7, null);
         store.commit();
       }
@@ -521,7 +530,7 @@ export async function run(): Promise<void> {
         await vscode.commands.executeCommand('sessionTree.view.focus');
         await until(() => api.view.visible, 'view shown');
         await until(() => selected(x8Node), 'selected again after a whole refresh while hidden', 5000);
-        dropAgents(x8);
+        await dropAgents(x8);
         step('selection after a refresh of a hidden view before the first agent');
       }
       // a top-level session's second agent wave comes up open (revealing an agent fires no expand)
@@ -531,7 +540,7 @@ export async function run(): Promise<void> {
         addAgent(x11, 'k11a');
         await until(() => hasAgents(x11, 1), 'first agent', 5000);
         await sleep(800);
-        dropAgents(x11);
+        await dropAgents(x11);
         await until(() => hasAgents(x11, 0), 'agent gone', 5000);
         await sleep(800);
         addAgent(x11, 'k11b');
@@ -545,7 +554,7 @@ export async function run(): Promise<void> {
         await sleep(800);
         assert.ok(!expandedSessions.includes(x11), 'the session row was open');
         sub.dispose();
-        dropAgents(x11);
+        await dropAgents(x11);
       }
       // a session in a folder had agents; the folder was collapsed and opened again (VS Code made the
       // row anew, collapsed): its next agents still come up open
@@ -558,7 +567,7 @@ export async function run(): Promise<void> {
         addAgent(x10, 'k10a');
         await until(() => hasAgents(x10, 1), 'first agent', 5000);
         await sleep(800);
-        dropAgents(x10);
+        await dropAgents(x10);
         await until(() => hasAgents(x10, 0), 'agent gone', 5000);
         await sleep(800);
         const expandedSessions: string[] = [];
@@ -580,7 +589,7 @@ export async function run(): Promise<void> {
         await sleep(800);
         assert.ok(!expandedSessions.includes(x10), 'the session row was open');
         sub.dispose();
-        dropAgents(x10);
+        await dropAgents(x10);
         model.placeSession(store.state, x10, null);
         store.commit();
         step('the next agents of a session come up open, also after its folder was collapsed');
@@ -594,7 +603,8 @@ export async function run(): Promise<void> {
       const sessionFile = path.join(stateDir, `${c.id}.json`);
       const hook = (event: string, extra: Record<string, unknown> = {}) => {
         const input = JSON.stringify({ session_id: c.id, transcript_path: '/x.jsonl', cwd: '/x', hook_event_name: event, ...extra });
-        const r = spawnSync('/bin/sh', ['-c', HOOK_COMMAND], { input, env: { ...process.env, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, timeout: 5000 });
+        // Windows: the sh of Git for Windows (as Claude Code runs hooks there)
+        const r = spawnSync(process.platform === 'win32' ? 'sh' : '/bin/sh', ['-c', HOOK_COMMAND], { input, env: { ...process.env, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, timeout: 5000 });
         assert.equal(r.status, 0, `hook ${event}`);
       };
       const own = () => JSON.parse(fs.readFileSync(sessionFile, 'utf8')).hook_event_name;
@@ -620,8 +630,8 @@ export async function run(): Promise<void> {
       hook('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Write' });
       assert.equal(own(), 'Notification', "the session's own question");
       await until(() => store.get(c.id)?.status === 'waiting' && !store.get(c.id)?.viaAgents, 'the session itself waits', 5000);
-      fs.rmSync(path.join(stateDir, `${c.id}.agents`), { recursive: true, force: true });
-      fs.rmSync(path.join(projDir, c.id), { recursive: true, force: true });
+      await rmTree(path.join(stateDir, `${c.id}.agents`));
+      await rmTree(path.join(projDir, c.id));
       writeAtomic(sessionFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }), Date.now() + 1000);
       await until(() => store.get(c.id)?.status !== 'waiting', 'session C finished again', 5000);
       step("a sub-agent's permission notification is kept out of the session's file by the hook");
@@ -669,7 +679,8 @@ export async function run(): Promise<void> {
     assert.match(r, /^Session Tree for Claude Code \S+ — Check Setup/);
     assert.match(r, /✗ Claude Code for VS Code is not installed/, 'test instance runs without Claude Code');
     assert.match(r, /⚠ Live-status hooks are not installed/);
-    assert.match(r, /✓ The hook runs on this machine — sh, \d+ ms/);
+    if (process.platform === 'win32') assert.match(r, /⚠ Live status needs a POSIX shell/);
+    else assert.match(r, /✓ The hook runs on this machine — sh, \d+ ms/);
     assert.match(r, /· Last hook event .* — Stop/, 'newest event = the Stop written by the watcher step');
     assert.match(r, /✓ Transcripts: .* — \d+ sessions, \d+ with a title/);
     assert.match(r, /· Sessions in the tree: \d+ — \d+ working, \d+ waiting, \d+ finished/);
@@ -683,7 +694,13 @@ export async function run(): Promise<void> {
     const persisted = model.normalize(JSON.parse(JSON.stringify(store.state)));
     assert.equal(persisted.placement[b.id], sub);
     assert.equal(persisted.collapsed[work], false);
-    step('state round-trip');
+    // the copy for a later id of the extension (core/carry): in the folder VS Code names after the id
+    const storage = store.storageDir();
+    assert.ok(storage, 'workspace storage');
+    assert.equal(path.basename(storage), ext.id, 'the storage folder is named after the extension id');
+    store.writeCopy();
+    assert.equal(model.normalize(JSON.parse(fs.readFileSync(path.join(storage, 'tree.json'), 'utf8'))).placement[b.id], sub);
+    step('state round-trip, copy for a later id');
 
     fs.writeFileSync(resultFile, JSON.stringify({ ok: true, log }, null, 2));
   } catch (err) {

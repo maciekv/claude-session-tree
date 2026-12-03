@@ -11,6 +11,12 @@ export function ago(ms: number, now = Date.now()): string {
   return `${Math.round(d / 7)}w`;
 }
 
+/** "just now" or "5m ago": for sentences ("last signal …", "finished …"). */
+export function agoText(ms: number, now = Date.now()): string {
+  const a = ago(ms, now);
+  return a === 'now' ? 'just now' : `${a} ago`;
+}
+
 /**
  * At most 2 characters — VS Code's limit for file decoration badges, which stay visible
  * at the right edge however narrow the view gets: 1m…9m, ½h, 1h…9h, 1d…9d, 1w…9w, 2M…9M, 1y….
