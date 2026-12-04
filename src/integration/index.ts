@@ -748,11 +748,16 @@ export async function run(): Promise<void> {
       assert.ok(!walk(provider).some((t) => t.node.kind === 'line'), 'no line rows while off');
       assert.equal(provider.getTreeItem(provider.sessionNode(b.id)).description, 'Allow? Bash · Testing');
 
+      // a selected session row: every row gets another id with the line, the selection comes back
+      const cNode = provider.sessionNode(c.id);
+      await api.view.reveal(cNode, { select: true, focus: false });
+      await until(() => api.view.selection.length === 1 && api.view.selection[0] === cNode, 'Session C selected');
       await vscode.commands.executeCommand('sessionTree.showSecondLine');
       assert.equal(cfg().inspect('showSecondLine')?.globalValue, true, 'turned on in the user settings');
       await until(() => provider.secondLineOn, 'the tree has the line');
-      assert.ok(treeEvents.some((e) => e === undefined), 'turning it on: one full refresh');
+      assert.equal(treeEvents.filter((e) => e === undefined).length, 1, 'turning it on: one full refresh');
       await sleep(800); // let VS Code finish the whole redraw
+      await until(() => api.view.selection.length === 1 && api.view.selection[0] === cNode, 'Session C still selected', 5000);
       const older = olderIds();
       assert.ok(older.has(d.id), 'Session D is under "Older"');
       let withLine = 0;

@@ -48,7 +48,7 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
 
   Next to the title of a working session: what it is doing now, the same short line as a sub-agent's, a shell command by its description alone ("Run the tests", "Edit tree.ts"). Next to a waiting one: what it asks — "Allow? Write .env", "Question: Auth method" (the question's short header), "Plan to approve". It comes before the label: a narrow view cuts the end of the line, and the label still shows as the colour of the name. Turn off with `sessionTree.showSessionActivity`.
 - **Second line** — off by default: **… → Show Second Line** in the view (or `sessionTree.showSecondLine`). Each session then gets a row of its own right under its title, before its sub-agents, with the whole width of the view; the title keeps only the label. It says:
-  - working: what it is doing now ("Edit tree.ts", "Run the tests"), or "Thinking…" right after your prompt;
+  - working: what it is doing now ("Edit tree.ts", "Run the tests"), "Thinking…" right after your prompt, or "A sub-agent is working" when only its agents are;
   - waiting, in orange: what it asks ("Allow? Write .env", "Question: Auth method", "Plan to approve"), or "A sub-agent is waiting for you";
   - finished or idle: the beginning of Claude's last reply, or "You: …" with your last prompt when there is no reply yet.
 

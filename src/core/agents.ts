@@ -322,6 +322,8 @@ export function toolKind(toolName: string | undefined): ActivityKind {
  * where it gives none.
  */
 export function activityKind(ev: HookEvent): ActivityKind | undefined {
+  // a tool event that names no tool gives no line either
+  if (!ev.toolName && (ev.event === 'PreToolUse' || ev.event === 'PostToolUse' || ev.event === 'PostToolUseFailure' || ev.event === 'PermissionRequest')) return undefined;
   switch (ev.event) {
     case 'PreToolUse':
       if (ev.toolName === 'AskUserQuestion') return 'question';
