@@ -1017,6 +1017,8 @@ test("the session's own file: an agent's end is not the session's", () => {
   const ev = (event: string, at: number) => ({ sessionId: SID, event, at });
   assert.equal(isSessionEvent(ev('SubagentStop', 1000)), false, 'hooks before 0.6.0 wrote it there');
   assert.equal(isSessionEvent(ev('Stop', 1000)), true);
+  assert.equal(isSessionEvent(ev('PreCompact', 1000)), false, 'hooks up to 0.8 wrote it: a compaction in the background, nothing follows it');
+  assert.equal(statusFromEvent(ev('PreCompact', 1000)), 'idle');
   assert.equal(isSessionEvent(ev('Notification', 1000)), true, 'the hook keeps the Notification about an agent question out of this file');
   // hooks before 0.6.3 (still run by an older window, editor or profile) wrote agents' events here too
   const old = parseHookPayload(JSON.stringify({ session_id: SID, hook_event_name: 'PostToolUse', agent_id: 'a1b2', agent_type: 'Explore', tool_name: 'Bash', tool_input: { command: 'ls' } }), 1000)!;
@@ -1096,7 +1098,7 @@ test('sub-agents: the start time is when the transcript began, also when first s
 });
 
 test('hook command: its text and events are tied to its version (a change needs a new HOOK_VERSION)', () => {
-  const known: Record<number, string> = { 2: '224a2c695dc67f9f8de28c234282454ee00b93b7e24844bf09c8a89f3996f08a', 3: '144aaa92d8f7de135531f06ddb4bf8253d8565ee63772facd62c517ad85e27a6' };
+  const known: Record<number, string> = { 2: '224a2c695dc67f9f8de28c234282454ee00b93b7e24844bf09c8a89f3996f08a', 3: 'bcccac801f549d277da0ec1381c2f5f26676c476bef128740c5340596039677e' };
   const hash = require('node:crypto').createHash('sha256').update(hooks.HOOK_COMMAND).update('\n').update(JSON.stringify(hooks.HOOK_SPECS)).digest('hex');
   assert.equal(hash, known[hooks.HOOK_VERSION], 'changing the command, an event or a matcher? bump HOOK_VERSION and add its hash here, so installed hooks get it');
 });

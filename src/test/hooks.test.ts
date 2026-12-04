@@ -365,7 +365,7 @@ test('hooks of a newer version: that version owns the whole set — nothing adde
   const NEWER = `: session-tree-hook v${hooks.HOOK_VERSION + 1}; exit 0 # session-tree/state`;
   const s: any = {};
   hooks.addOurHooks(s, NEWER);
-  delete s.hooks.PreCompact; // dropped by the newer version
+  delete s.hooks.SessionEnd; // dropped by the newer version
   s.hooks.Notification[0].matcher = 'permission_prompt|elicitation_dialog|idle_prompt';
   s.hooks.Stop[0].hooks.push({ type: 'command', command: `: session-tree-hook v1; exit 0 # session-tree/state` });
   const before = JSON.stringify(s);
@@ -398,6 +398,42 @@ test('hooks of an older version: their matchers are updated too, unless the entr
   assert.equal(s.hooks.Notification[0].matcher, 'permission_prompt');
 });
 
+test('hooks of 0.8: their PreCompact entry goes (only ours), the rest is upgraded', () => {
+  const V2 = ': session-tree-hook v2; exit 0 # session-tree/state';
+  const theirs = { type: 'command', command: 'node before-compact.js' };
+  const s: any = { hooks: {} };
+  hooks.addOurHooks(s, V2);
+  s.hooks.PreCompact = [
+    { hooks: [{ type: 'command', command: V2, timeout: 5 }] },
+    { hooks: [{ type: 'command', command: V2, timeout: 5 }, theirs] },
+  ];
+  assert.equal(hooks.ourHooksOutdated(s), true);
+  assert.equal(hooks.upgradeOurHooks(s), hooks.HOOK_SPECS.length + 2, 'every command replaced, both of ours on PreCompact removed');
+  assert.deepEqual(s.hooks.PreCompact, [{ hooks: [theirs] }], 'their hook stays, with its entry');
+  assert.equal(hooks.ourHooksOutdated(s), false);
+  assert.equal(hooks.upgradeOurHooks(s), 0, 'idempotent');
+
+  // only ours there: the event goes; also for an entry of the current version (copied by hand)
+  const t: any = {};
+  hooks.addOurHooks(t);
+  t.hooks.PreCompact = [{ hooks: [hooks.hookEntry()] }];
+  assert.equal(hooks.hasOurHooks(t), true);
+  assert.equal(hooks.ourHooksOutdated(t), true, 'a stray entry is reported, so the upgrade on start takes it');
+  assert.equal(hooks.upgradeOurHooks(t), 1);
+  assert.equal('PreCompact' in t.hooks, false);
+  assert.equal(hooks.ourHooksOutdated(t), false);
+
+  // a newer version owns its set: a PreCompact of its own stays
+  const NEWER = `: session-tree-hook v${hooks.HOOK_VERSION + 1}; exit 0 # session-tree/state`;
+  const n: any = {};
+  hooks.addOurHooks(n, NEWER);
+  n.hooks.PreCompact = [{ hooks: [{ type: 'command', command: NEWER, timeout: 5 }] }];
+  const before = JSON.stringify(n);
+  assert.equal(hooks.ourHooksOutdated(n), false);
+  assert.equal(hooks.upgradeOurHooks(n), 0);
+  assert.equal(JSON.stringify(n), before);
+});
+
 // ---------- Check Setup ----------
 
 test("check setup: the lines about settings.json and the hooks, also why they could not be updated", () => {
@@ -424,7 +460,7 @@ test("check setup: the lines about settings.json and the hooks, also why they co
 
   const newer: any = {};
   hooks.addOurHooks(newer, `: session-tree-hook v${hooks.HOOK_VERSION + 1}; exit 0 # session-tree/state`);
-  delete newer.hooks.PreCompact;
+  delete newer.hooks.SessionEnd;
   const n = settingsChecks(file, { settings: newer }, 'an old error');
   assert.deepEqual(titles(n), ['ok Live-status hooks installed', 'info Live-status hooks are from a newer version of this extension']);
   assert.equal(n[0].detail, undefined, 'its events are its own: no count');

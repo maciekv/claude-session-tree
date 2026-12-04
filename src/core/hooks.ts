@@ -75,7 +75,14 @@ export interface HookSpec {
   matcher?: string;
 }
 
-/** Only long-standing events, so older Claude Code versions accept the settings file. */
+/**
+ * Only long-standing events, so older Claude Code versions accept the settings file.
+ *
+ * Not PreCompact (hooks up to 0.8 had it): Claude Code also compacts outside a turn — in the
+ * background shortly before the prompt cache expires ("idle compaction"), on /compact, when a
+ * session is resumed — and no event follows, so the session showed as working for nothing and its
+ * "finished" was overwritten. Within a turn the session works anyway.
+ */
 export const HOOK_SPECS: HookSpec[] = [
   { event: 'SessionStart' },
   { event: 'UserPromptSubmit' },
@@ -85,9 +92,17 @@ export const HOOK_SPECS: HookSpec[] = [
   { event: 'Notification', matcher: 'permission_prompt|elicitation_dialog' },
   { event: 'Stop' },
   { event: 'SubagentStop' },
-  { event: 'PreCompact' },
   { event: 'SessionEnd' },
 ];
+
+/** Our hooks on an event this version does not use (an older version had it). */
+function oursOnDroppedEvents(settings: Settings): boolean {
+  const hooks = settings?.hooks;
+  if (!hooks || typeof hooks !== 'object') return false;
+  return Object.entries(hooks).some(
+    ([event, list]) => !HOOK_SPECS.some((s) => s.event === event) && Array.isArray(list) && list.some(entryHasOurs),
+  );
+}
 
 type Settings = Record<string, any>;
 
@@ -184,14 +199,14 @@ export function ourHooksOutdated(settings: Settings, command = HOOK_COMMAND): bo
   if (!hasAnyOurHooks(settings)) return false;
   const version = hookVersion(command);
   if (ownedByNewer(settings, version)) return false;
-  if (!hasOurHooks(settings)) return true;
+  if (!hasOurHooks(settings) || oursOnDroppedEvents(settings)) return true;
   return ourVersions(settings).some((v) => v < version);
 }
 
 /**
- * Brings our older entries to the current version (command and matcher) and adds missing events;
- * never touches other hooks, nor a set of a newer version (a downgrade must not take their features
- * away). Returns how many entries changed.
+ * Brings our older entries to the current version (command and matcher), takes ours off events this
+ * version does not use and adds missing events; never touches other hooks, nor a set of a newer
+ * version (a downgrade must not take their features away). Returns how many entries changed.
  */
 export function upgradeOurHooks(settings: Settings, command = HOOK_COMMAND): number {
   let changed = 0;
@@ -202,6 +217,21 @@ export function upgradeOurHooks(settings: Settings, command = HOOK_COMMAND): num
     for (const [event, list] of Object.entries(hooks) as [string, any][]) {
       if (!Array.isArray(list)) continue;
       const spec = HOOK_SPECS.find((s) => s.event === event);
+      if (!spec) {
+        // an event an older version had: only our hooks go, and entries / the event left empty by that
+        let removed = 0;
+        const kept = list.filter((entry) => {
+          if (!entry || !Array.isArray(entry.hooks) || !entry.hooks.some(isOurs)) return true;
+          removed += entry.hooks.filter(isOurs).length;
+          entry.hooks = entry.hooks.filter((h: any) => !isOurs(h));
+          return entry.hooks.length > 0;
+        });
+        if (!removed) continue;
+        changed += removed;
+        if (kept.length) hooks[event] = kept;
+        else delete hooks[event];
+        continue;
+      }
       for (const entry of list) {
         if (!entry || !Array.isArray(entry.hooks)) continue;
         let upgraded = false;

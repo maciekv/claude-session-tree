@@ -69,8 +69,6 @@ export function statusFromEvent(e: HookEvent): Status {
     case 'UserPromptSubmit':
     case 'PostToolUse':
     case 'PostToolUseFailure':
-    case 'PreCompact':
-    case 'PostCompact':
     case 'SubagentStart':
       return 'running';
     case 'PreToolUse':
@@ -82,7 +80,7 @@ export function statusFromEvent(e: HookEvent): Status {
     case 'Stop':
       return 'done';
     default:
-      // SessionStart, SessionEnd, SubagentStop (an older hook wrote it here) and anything unknown
+      // SessionStart, SessionEnd, SubagentStop and PreCompact (older hooks wrote them here) and anything unknown
       return 'idle';
   }
 }
@@ -112,10 +110,12 @@ export function effectiveStatus(e: HookEvent | undefined, ctx: StatusContext): S
  * Does an event in the session's own state file speak for the session itself? Not a sub-agent's
  * event: hooks before 0.6.3 (another window, editor or profile may still run them) wrote those here
  * too, over the session's own. The Notification Claude Code sends a few seconds after a sub-agent
- * asked for permission carries no agent_id: the hook does not write it here.
+ * asked for permission carries no agent_id: the hook does not write it here. Not a compaction
+ * either (hooks up to 0.8 wrote PreCompact): Claude Code also compacts an idle session in the
+ * background, and nothing follows — the event before it still tells the session's state.
  */
 export function isSessionEvent(ev: HookEvent): boolean {
-  return ev.event !== 'SubagentStop' && !ev.agentId;
+  return ev.event !== 'SubagentStop' && ev.event !== 'PreCompact' && ev.event !== 'PostCompact' && !ev.agentId;
 }
 
 /**

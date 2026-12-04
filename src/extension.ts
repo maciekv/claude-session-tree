@@ -537,7 +537,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
           up.from < 2
             ? ' They now also keep the latest event of each sub-agent for a day, readable only by you.'
             : up.from < 3
-              ? ' They are lighter now: each event starts two small programs instead of about nine.'
+              ? ' They are lighter now (each event starts two small programs instead of about nine) and no longer take a compaction in the background as work.'
               : '';
         void vscode.window.showInformationMessage(
           `Session Tree: updated its ${up.changed} Claude Code hook${up.changed === 1 ? '' : 's'} to the new version (backup saved next to settings.json).${news}`,
