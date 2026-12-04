@@ -19,7 +19,9 @@ export class Reselect {
   redrawn(ids: readonly string[], selection: readonly SelectedRow[], visible: boolean, now: number): void {
     const sel = selection.length === 1 ? selection[0] : undefined;
     // a hidden view reports the emptied selection only when it is shown again
-    if (sel && sel.kind === 'session' && sel.id && ids.includes(sel.id)) this.pending = { id: sel.id, until: visible ? now + RESELECT_MS : Infinity };
+    // a session of this window's project, or of another one (sessionTree.showAllProjects)
+    const session = sel && (sel.kind === 'session' || sel.kind === 'xsession');
+    if (sel && session && sel.id && ids.includes(sel.id)) this.pending = { id: sel.id, until: visible ? now + RESELECT_MS : Infinity };
   }
 
   /** The view was shown: the restore waits a few seconds from now, not for ever. */

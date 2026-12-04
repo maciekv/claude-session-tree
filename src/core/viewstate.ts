@@ -4,8 +4,9 @@
  * into the copy of the tree (core/carry) and is never mixed with folders and labels.
  * Pure module (the storage is passed in), unit-tested.
  *
- * Rows are keyed by kind: "s:<session id>". Another kind of row adds its own prefix and passes its
- * own default (e.g. a row that starts collapsed): only a state that differs from the default is kept.
+ * Rows are keyed by kind: "s:<session id>", "p:<project>" (a project row, which may start
+ * collapsed), "o:<session id>" (a session of another project). Each kind passes its own default:
+ * only a state that differs from the default is kept.
  */
 
 /** The part of vscode.Memento this needs. */
@@ -27,6 +28,10 @@ export interface ViewState {
 
 /** Key of a session row. */
 export const sessionRowKey = (id: string): string => `s:${id}`;
+/** Key of a project row (sessionTree.showAllProjects), by the hash of the project's key. */
+export const projectRowKey = (hash: string): string => `p:${hash}`;
+/** Key of a session row of another project (pruned apart from this window's sessions). */
+export const otherSessionRowKey = (id: string): string => `o:${id}`;
 
 export function normalizeViewState(raw: unknown): ViewState {
   const s: ViewState = { v: 1, collapsed: {} };

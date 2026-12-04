@@ -7,6 +7,7 @@ Keep many Claude Code sessions under control in VS Code: folders, labels, and th
 - **Folders** — nested, drag & drop, in colour. A collapsed folder shows the most urgent state inside it.
 - **Live status** — working, waiting for you, finished, no signal. Next to the title: what a working session is doing now, what a waiting one asks.
 - **Second line** (optional) — the same in a row of its own under the title, where a narrow view does not cut it; for a finished session, the beginning of Claude's last reply.
+- **All projects** (optional) — the sessions of every project in one tree, so one waiting in another window is not missed; a session of another project opens in its own window.
 - **Sub-agents** under their session — what each one is doing now, and for how long.
 - **Labels** — board columns (To do … Done) or your own, shown as the colour of the name.
 - **Next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter.
@@ -53,6 +54,11 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - finished or idle: the beginning of Claude's last reply, or "You: …" with your last prompt when there is no reply yet.
 
   An icon tells what kind of thing it is: a shell command, an edit, a file read, a search, a web page, a sub-agent, an MCP tool; a permission, a question, a plan. A click opens the session. Sessions under **Older** have no second line. A session you collapse stays collapsed, also after a reload. The line follows the same privacy settings: what a session does only with `sessionTree.showSessionActivity`, the reply and the prompt only with `sessionTree.showConversationInTooltip` (otherwise the git branch). It puts conversation text in the tree, not just in a tooltip: turn it off on a shared screen.
+- **All projects** — off by default: **… → Show All Projects** in the view (or `sessionTree.showAllProjects`). The tree then has one row per project:
+  - first this window's project, open, with its tree as before — folders, sessions, **Older** — all editable;
+  - below it every other project with a session active within `sessionTree.recentDays` or with something going on (working, waiting for you, finished, no signal), in alphabetical order and collapsed. Quiet projects are left out.
+
+  A project row looks like a folder: its counts ("1 waiting · 2 working") and, collapsed, the icon of the most urgent state inside. Under another project: its folders (names, colours, nesting) and its sessions with their labels, statuses, sub-agents and second line, as its own window shows them, but without **Older**. Other projects are read-only here: no drag and drop, no folder or label commands — only *Open Session* and *Copy Session ID*; change them in their own window. A session of another project never opens in this window (Claude would work in the wrong folder): that project's window comes to the front — VS Code opens it when it is not open — and opens the session. <kbd>⌥⌘J</kbd>, the badge and the status bar counters then cover every project in the tree. It shows the titles of all your projects' sessions (and with the second line, conversation text): turn it off on a shared screen.
 - **Sub-agents** — when Claude starts agents (the Agent tool, workflows), the session opens up and shows them: what each one is for, its kind or workflow phase, what it is doing now ("Bash: Run the tests", "Edit tree.ts") and for how long. They have their own icon — one bubble with "typing" dots instead of the two bubbles of a session; one that needs your permission shows "?", finished ones get a grey check and fold away after a few minutes. Workflow and background agents stay listed until they really end, also after the session's turn is over. The session waits for you when one of its agents does, and works while one of them works. Turn off with `sessionTree.showSubagents`.
 - **Labels** — shown next to the session and as the colour of its name. Only the stages where something is happening are coloured: To do keeps the normal text colour, Done is dimmed, and orange / green are left to the live status. Every label can be renamed, recoloured or deleted (*Manage Labels…*); a new label asks for its colour.
 - **Next session waiting for you** — questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
@@ -67,7 +73,8 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - each hook is one shell command that writes the latest event of a session to `~/.claude/session-tree/state/<session id>.json` (first 8 KB, overwritten every time), prints nothing and always exits 0 — and is set to let Claude go on if it ever cannot run. Events of a sub-agent go to `<session id>.agents/<agent id>.json` instead, and never change the session's file; when a sub-agent ends, the hook removes such files older than a day, also when VS Code is not running (an agent asking for permission also leaves an empty `<agent id>.ask` file, so Claude Code's notification about it, which comes without the agent's id, does not replace the session's own event). All of them are readable only by you, like Claude Code's own transcripts.
 - Sub-agents: their description and kind come from Claude Code's `subagents/*.meta.json` next to the transcript. For what an agent is doing, the tree shows only the name of the file it works on and, for a shell command, the one-line description that comes with it (up to 48 characters), or just its program when there is none. It never shows the command line. The Grep and WebSearch tools show only their name, WebFetch only the host name of the page, Glob only the last part of its pattern, and MCP tools their server and tool name. A shell command's description and an agent's own description are free text that Claude writes: they can name what is searched for, a file or a folder, and recent Claude Code versions search with shell commands (`grep`, `rg`, `find`) rather than the Grep tool. The line next to a working or waiting session (and the second line) follows the same rules; of a question it shows only its short header, never the question. On a shared screen, set `sessionTree.showSubagents` and `sessionTree.showSessionActivity` to `false`: no agent rows, no agent descriptions and nothing about what sessions and agents are doing; sessions keep their title and status. Also set `sessionTree.showConversationInTooltip` to `false` to hide your last prompt and Claude's reply — or simply hide the second line, which shows them in the tree.
 - On Windows, Claude Code runs hooks in Git Bash (from [Git for Windows](https://git-scm.com/downloads/win)): the extension finds it the way Claude Code does — `CLAUDE_CODE_GIT_BASH_PATH`, then `C:\Program Files\Git`, then the `git` on `PATH` — and installs the hooks only when it is there. Without it, Claude Code runs hooks in PowerShell, where they cannot run.
-- Folders (with their colour and collapsed state), labels and "seen" state are stored in VS Code's workspace storage; which session rows you collapsed, separately.
+- Folders (with their colour and collapsed state), labels and "seen" state are stored in VS Code's workspace storage; which session rows and project rows you collapsed, separately.
+- All projects: while it is on, each window keeps a copy of its project — the paths of its folders and its workspace file, its folders, labels and which sessions you have seen, and whether the window is open — in VS Code's storage of this extension (`globalStorage`, one folder for every window of this VS Code, readable only by you), and reads the other windows' copies. The sessions of the other projects come from `~/.claude/projects` and the hook state, by the same rules as this window's. A project that was not open in a window with All Projects on since 0.12 has no copy: its sessions show without folders and labels (named after the folder they ran in), and a finished one is not marked "not seen yet" — open it once and they appear. To open a session of another project, the window writes a small request file there; the window of that project takes it (one window only) and opens the session; a request nobody takes within two minutes is dropped. A window that runs an older version (updated, not reloaded yet) does not take requests: reload it. This works within one VS Code on one computer (all its windows and profiles): VS Code Insiders, other editors and a separate `--user-data-dir` keep their own copies and windows — their projects show only from the Claude Code data, without folders and labels, and opening one starts a new window here. Remote windows (SSH, WSL, containers) are not included. Turned off, nothing is read, written or watched any more; a copy already written stays, marked as closed.
 - Nothing leaves your computer. No telemetry.
 
 Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
@@ -76,11 +83,13 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 | Where | Action |
 |---|---|
-| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Show / Hide Second Line, Settings, Check Setup, Install / Remove hooks |
+| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Show / Hide Second Line, Show All Projects / Show Only This Project, Settings, Check Setup, Install / Remove hooks |
 | Keyboard | <kbd>⌥⌘J</kbd> / <kbd>Ctrl+Alt+J</kbd> — Go to Next Session Waiting for You |
 | Status bar counter | Click → next session waiting for you; tooltip lists them |
 | Folder (right click) | New Claude Session here, New Folder, Rename, Move to Folder…, Delete Folder |
 | Session (right click) | Open, Set Label…, Move to Folder…, Copy Session ID |
+| This window's project row (All Projects) | New Claude Session, New Folder (at its top level) |
+| Session of another project (right click) | Open (in its window), Copy Session ID |
 | Drag & drop | Sessions and folders onto a folder or the empty area (top level) |
 
 "New Claude Session" on a folder puts the next new session into that folder.
@@ -94,6 +103,7 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 - `sessionTree.showSessionActivity` (true) — what a working session is doing and what a waiting one asks, next to its title (or on the second line).
 - `sessionTree.showSubagents` (true) — sub-agents under their session.
 - `sessionTree.showSecondLine` (false) — a second line under each session (see above); it shows conversation text, so turn it off if you share your screen.
+- `sessionTree.showAllProjects` (false) — the sessions of every project in one tree (see above).
 - `sessionTree.animateWorkingTitle` (false) — the title of a working session blinks in changing colours.
 - `sessionTree.showStatusBar` (true)
 
@@ -118,7 +128,8 @@ The report has no titles, prompts or other conversation content, and your home f
 - On Windows, live status needs Git for Windows (see above); folders and labels work without it.
 - Sessions that were already running when hooks were installed may need to be reopened.
 - "Seen" is detected by matching the active tab's title with the session title.
-- Sessions started in a different folder (e.g. a git worktree opened separately) show up in that folder's window.
+- Sessions started in a different folder (e.g. a git worktree opened separately) show up in that folder's window — with All Projects on, as a project of their own.
+- All Projects: a project open as one folder among several in a multi-root workspace that never published a copy cannot be brought to the front: VS Code opens that folder in a new window. Claude Code may record a folder by its real path (`/private/tmp` for `/tmp`): such a project is not matched to the window that has it open.
 
 ## Contributing
 

@@ -150,6 +150,16 @@
         "category": "Session Tree"
       },
       {
+        "command": "sessionTree.showAllProjects",
+        "title": "Show All Projects",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.hideAllProjects",
+        "title": "Show Only This Project",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.openSettings",
         "title": "Settings",
         "category": "Session Tree",
@@ -195,6 +205,16 @@
           "group": "6_view@1"
         },
         {
+          "command": "sessionTree.showAllProjects",
+          "when": "view == sessionTree.view && !config.sessionTree.showAllProjects",
+          "group": "6_view@2"
+        },
+        {
+          "command": "sessionTree.hideAllProjects",
+          "when": "view == sessionTree.view && config.sessionTree.showAllProjects",
+          "group": "6_view@2"
+        },
+        {
           "command": "sessionTree.installHooks",
           "when": "view == sessionTree.view",
           "group": "9_hooks@1"
@@ -223,22 +243,22 @@
       "view/item/context": [
         {
           "command": "sessionTree.newSession",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
           "group": "inline@1"
         },
         {
           "command": "sessionTree.newFolder",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
           "group": "inline@2"
         },
         {
           "command": "sessionTree.newSession",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
           "group": "1_new@1"
         },
         {
           "command": "sessionTree.newFolder",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
           "group": "1_new@2"
         },
         {
@@ -268,7 +288,7 @@
         },
         {
           "command": "sessionTree.open",
-          "when": "view == sessionTree.view && viewItem == session",
+          "when": "view == sessionTree.view && viewItem =~ /^(session|otherSession)$/",
           "group": "1_open@1"
         },
         {
@@ -283,7 +303,7 @@
         },
         {
           "command": "sessionTree.copyId",
-          "when": "view == sessionTree.view && viewItem == session",
+          "when": "view == sessionTree.view && viewItem =~ /^(session|otherSession)$/",
           "group": "3_copy@1"
         }
       ],
@@ -323,6 +343,14 @@
         {
           "command": "sessionTree.hideSecondLine",
           "when": "config.sessionTree.showSecondLine"
+        },
+        {
+          "command": "sessionTree.showAllProjects",
+          "when": "!config.sessionTree.showAllProjects"
+        },
+        {
+          "command": "sessionTree.hideAllProjects",
+          "when": "config.sessionTree.showAllProjects"
         }
       ]
     },
@@ -375,6 +403,11 @@
           "type": "boolean",
           "default": false,
           "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), or the beginning of Claude's last reply — or your last prompt — when nothing is going on (only with \"sessionTree.showConversationInTooltip\", otherwise the git branch). Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
+        },
+        "sessionTree.showAllProjects": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show the sessions of every project in one tree: this window's project first, as always, then every other project with a session active within \"sessionTree.recentDays\" or with something going on (working, waiting for you, finished, no signal), each with its folders and labels as its own window has them. Other projects are read-only here; a session of another project opens in that project's window. Uses only this computer's Claude Code data and VS Code windows."
         },
         "sessionTree.animateWorkingTitle": {
           "type": "boolean",

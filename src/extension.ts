@@ -1,3 +1,4 @@
+import * as fs from 'fs';
 import * as vscode from 'vscode';
 import { attentionOrder, nextInCycle } from './core/attention';
 import { PREVIOUS_IDS } from './core/carry';
@@ -6,11 +7,13 @@ import { GIT_FOR_WINDOWS_URL } from './core/gitbash';
 import * as hooks from './core/hooks';
 import * as model from './core/model';
 import { settingsFile } from './core/paths';
+import { untitledWorkspaceFile, WindowTarget } from './core/projects';
 import { Reselect } from './core/reselect';
 import { ViewStateStore } from './core/viewstate';
 import { checkSetup, SetupReport } from './diagnostics';
+import { ProjectHub } from './projects';
 import { SessionStore } from './store';
-import { escapeMd, Node, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
+import { allProjectsSetting, escapeMd, Node, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
 import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
@@ -19,6 +22,20 @@ const PROMPT_DISMISSED_KEY = 'sessionTree.hooksPromptDismissed';
 
 /** Opens a session tab; tests swap it so nothing leaves the test instance. */
 let openSession: (id: string) => Promise<void> = openClaudeSession;
+/**
+ * Brings the window of another project to the front, or opens one (sessionTree.showAllProjects).
+ * vscode.openFolder looks for a window that has this folder or workspace file open before it looks
+ * at forceNewWindow: that window is focused (restored when minimized). Without the flag, a folder
+ * open nowhere would replace this window's folder. Tests swap it: it would open real windows.
+ */
+let openWindow: (uri: vscode.Uri) => Promise<void> = async (uri) => {
+  await vscode.commands.executeCommand('vscode.openFolder', uri, { forceNewWindow: true });
+};
+
+/** A request for a window that is open and takes requests: not taken this soon = that window cannot (an older version, not reloaded). */
+const UNCLAIMED_OPEN_MS = 5000;
+/** The same for a window that has to be opened first (it takes requests once its extensions have started). */
+const UNCLAIMED_NEW_MS = 20_000;
 
 export interface Api {
   store: SessionStore;
@@ -27,16 +44,27 @@ export interface Api {
   view: vscode.TreeView<Node>;
   /** What the view remembers about its rows (collapsed session rows), apart from the tree state. */
   viewState: ViewStateStore;
+  /** The other windows' projects (sessionTree.showAllProjects). */
+  hub: ProjectHub;
   /** For tests only. */
   setOpener(fn: (id: string) => Promise<void>): void;
+  /** For tests only: what shows another project's window. */
+  setWindowOpener(fn: (uri: vscode.Uri) => Promise<void>): void;
 }
 
 export function activate(ctx: vscode.ExtensionContext): Api {
   const log = vscode.window.createOutputChannel('Session Tree for Claude Code', { log: true });
   ctx.subscriptions.push(log);
-  const store = new SessionStore(ctx, log);
+  const hub = new ProjectHub(ctx.globalStorageUri, log);
+  const store = new SessionStore(ctx, log, hub);
   const viewState = new ViewStateStore(ctx.workspaceState);
   const provider = new SessionTreeProvider(store, ctx.extensionUri, viewState);
+  // all projects: on from the start when set (the store lists them with its first refresh)
+  if (allProjectsSetting() && hub.root) {
+    hub.setEnabled(true);
+    store.setAllProjects(true);
+    provider.setAllProjects(true);
+  }
   const view = vscode.window.createTreeView<Node>('sessionTree.view', {
     treeDataProvider: provider,
     dragAndDropController: provider,
@@ -51,6 +79,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   let lastSelection: readonly Node[] = view.selection;
   ctx.subscriptions.push(
     store,
+    hub,
     view,
     status,
     decorations,
@@ -71,8 +100,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     view.onDidChangeSelection((e) => {
       lastSelection = e.selection;
       const id = reselect.selectionChanged(e.selection.length, view.visible, Date.now());
-      if (!id || !store.get(id)) return;
-      const node = provider.sessionNode(id);
+      const node = id ? provider.nodeForSession(id) : undefined;
+      if (!node) return;
       if (provider.isUnfolded(node)) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
     }),
   );
@@ -135,12 +164,24 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     }),
     vscode.window.onDidChangeWindowState(markActiveTabSeen),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      hub.updateOwn();
       store.computeProjectDirs();
       store.refresh();
+      store.publish();
+    }),
+    // another window published a change of its project; another window asks this one to open a session
+    hub.onDidChangePublished(() => store.scheduleRefresh(300)),
+    hub.onDidRequestOpen((requests) => {
+      for (const r of requests) {
+        log.info('Opening a session another window asked for');
+        if (store.get(r.session)) store.markSeen([r.session]);
+        void openSession(r.session);
+      }
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       // first: the store's refresh below then compares against the tree with or without the line
       if (e.affectsConfiguration('sessionTree.showSecondLine')) provider.setSecondLine(secondLineSetting());
+      if (e.affectsConfiguration('sessionTree.showAllProjects')) setAllProjects(allProjectsSetting());
       if (e.affectsConfiguration('sessionTree')) {
         store.refresh();
         provider.refreshChanged(); // e.g. showConversationInTooltip changes second lines, not the sessions
@@ -154,8 +195,86 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     if (node) return [node];
     return [...view.selection];
   };
+  /** This window's sessions among the rows (the ones folders and labels can be changed for). */
   const sessionIds = (node?: Node, nodes?: Node[]): string[] =>
     selection(node, nodes).flatMap((n) => (n.kind === 'session' ? [n.id] : []));
+
+  /**
+   * Turns all projects on (the store lists them before the tree draws them: one full refresh) or
+   * off (the tree first, so it does not draw the projects going away).
+   */
+  function setAllProjects(on: boolean): void {
+    if (on && !hub.root) return;
+    if (on) {
+      hub.setEnabled(true);
+      store.setAllProjects(true);
+      provider.setAllProjects(true);
+      hub.claimNow();
+    } else {
+      provider.setAllProjects(false);
+      store.setAllProjects(false);
+      hub.setEnabled(false);
+    }
+    updateChrome();
+  }
+
+  /** Brings a project's window to the front or opens it; false when there is nothing that can be opened. */
+  const showProjectWindow = async (t: WindowTarget | undefined): Promise<boolean> => {
+    if (!t) return false;
+    let uri: vscode.Uri;
+    try {
+      uri = t.uri ? vscode.Uri.parse(t.uri, true) : vscode.Uri.file(t.path!);
+    } catch {
+      return false;
+    }
+    // a path that is gone makes VS Code show "Path does not exist" and drop it from Open Recent
+    if (uri.scheme === 'file') {
+      if (!fs.existsSync(uri.fsPath)) return false;
+    } else if (uri.scheme === 'untitled') {
+      // an untitled workspace is deleted when its window closes without saving
+      const file = hub.root && untitledWorkspaceFile(hub.root, uri.path);
+      if (!file || !fs.existsSync(file)) return false;
+    } else return false;
+    try {
+      await openWindow(uri);
+      return true;
+    } catch (err) {
+      log.warn(`Could not open the window of another project: ${errorText(err)}`);
+      return false;
+    }
+  };
+
+  /**
+   * Opens a session of another project in that project's window — never in this one (Claude would
+   * work in the wrong folder): a request for its window (which opens the session and marks it
+   * seen), then that window brought to the front, or opened.
+   */
+  const openInItsWindow = async (projectKey: string, sessionId: string): Promise<void> => {
+    const p = store.other(projectKey);
+    if (!p) return;
+    store.markSeenElsewhere(sessionId);
+    const request = hub.request(p.key, sessionId);
+    const shown = await showProjectWindow(p.target);
+    if (!request) {
+      void vscode.window.showWarningMessage(`Session Tree: could not ask the window of “${p.name}” to open the session. Open it there.`);
+      return;
+    }
+    if (!shown && !p.open) {
+      void vscode.window.showInformationMessage(`Session Tree: “${p.name}” is not open in a window, and its folder could not be opened from here. Open it within two minutes and the session opens there.`);
+      return;
+    }
+    const timer = setTimeout(
+      () => {
+        if (hub.pending(request)) {
+          void vscode.window.showInformationMessage(
+            `Session Tree: the window of “${p.name}” has not opened the session — open it there. (That window opens sessions asked for from here only with Session Tree 0.12 or later and "All Projects" on; reload it after an update.)`,
+          );
+        }
+      },
+      p.open ? UNCLAIMED_OPEN_MS : UNCLAIMED_NEW_MS,
+    );
+    timer.unref?.();
+  };
 
   const pickFolder = async (placeHolder: string, exclude?: string): Promise<string | null | undefined> => {
     const s = store.state;
@@ -175,23 +294,31 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   };
 
   reg('sessionTree.open', async (node?: Node) => {
-    const id = node?.kind === 'session' ? node.id : sessionIds()[0];
-    if (!id) return;
-    store.markSeen([id]);
-    await openSession(id);
+    const target = node?.kind === 'session' || node?.kind === 'xsession' ? node : selection().find((n) => n.kind === 'session' || n.kind === 'xsession');
+    if (target?.kind === 'xsession') return openInItsWindow(target.project, target.id);
+    if (target?.kind !== 'session') return;
+    store.markSeen([target.id]);
+    await openSession(target.id);
   });
 
   /** Waiting for you first, then finished; pressing again moves on to the next one. */
   let lastJump: string | undefined;
   reg('sessionTree.nextAttention', async () => {
-    const id = nextInCycle(attentionOrder(store.all()), lastJump);
+    // the whole tree: with all projects shown, also the sessions of other projects
+    const id = nextInCycle(attentionOrder(store.shown()), lastJump);
     if (!id) {
       void vscode.window.setStatusBarMessage('$(check) No Claude session is waiting for you', 3000);
       return;
     }
     lastJump = id;
+    const node = provider.nodeForSession(id);
+    if (node?.kind === 'xsession') {
+      if (view.visible) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
+      await openInItsWindow(node.project, id);
+      return;
+    }
     store.markSeen([id]);
-    if (view.visible) view.reveal(provider.sessionNode(id), { select: true, focus: false }).then(undefined, () => undefined);
+    if (view.visible && node) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
     await openSession(id);
   });
 
@@ -429,7 +556,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   });
 
   reg('sessionTree.copyId', async (node?: Node, nodes?: Node[]) => {
-    const ids = sessionIds(node, nodes);
+    // also of another project's sessions (reading them changes nothing)
+    const ids = selection(node, nodes).flatMap((n) => (n.kind === 'session' || n.kind === 'xsession' ? [n.id] : []));
     if (!ids.length) return;
     await vscode.env.clipboard.writeText(ids.join('\n'));
     void vscode.window.setStatusBarMessage(`Copied ${ids.length > 1 ? `${ids.length} session IDs` : 'session ID'}`, 2500);
@@ -467,15 +595,20 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   // extension commands).
   reg('sessionTree.showSecondLine', () => setFlag('showSecondLine', true));
   reg('sessionTree.hideSecondLine', () => setFlag('showSecondLine', false));
+  reg('sessionTree.showAllProjects', () => setFlag('showAllProjects', true));
+  reg('sessionTree.hideAllProjects', () => setFlag('showAllProjects', false));
 
   reg('sessionTree.openSettings', () =>
     vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${ctx.extension.id}`),
   );
 
   reg('sessionTree.refresh', () => {
+    hub.updateOwn();
     store.computeProjectDirs();
     hooksOn = checkHooks();
     store.refresh();
+    store.publish();
+    hub.claimNow();
   });
 
   reg('sessionTree.installHooks', async () => {
@@ -564,6 +697,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
 
   store.start();
   updateChrome();
+  // a window opened to show a session of its project: the request is waiting for it
+  hub.claimNow();
   log.info(
     `Started ${ctx.extension.packageJSON.version}: ${store.transcriptDirs.length} folder(s), ${store.all().length} session(s), live status ${hooksOn ? 'on' : 'off (hooks not installed)'}`,
   );
@@ -589,8 +724,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     decorations,
     view,
     viewState,
+    hub,
     setOpener: (fn) => {
       openSession = fn;
+    },
+    setWindowOpener: (fn) => {
+      openWindow = fn;
     },
   };
 }
@@ -647,10 +786,11 @@ export function deactivate(): void {
 function statusTooltip(store: SessionStore, c: { running: number; waiting: number; done: number }): vscode.MarkdownString {
   const md = new vscode.MarkdownString(undefined, true);
   md.appendMarkdown(`Claude sessions: ${c.running} working, ${c.waiting} waiting for you, ${c.done} finished\n\n`);
-  const order = attentionOrder(store.all());
+  const order = attentionOrder(store.shown());
   for (const id of order.slice(0, 8)) {
-    const v = store.get(id);
-    if (v) md.appendMarkdown(`${v.status === 'waiting' ? '$(bell-dot)' : '$(pass-filled)'} ${escapeMd(v.title)}  \n`);
+    const v = store.lookup(id);
+    const project = store.get(id) ? undefined : store.projectOf(id);
+    if (v) md.appendMarkdown(`${v.status === 'waiting' ? '$(bell-dot)' : '$(pass-filled)'} ${escapeMd(v.title)}${project ? ` — ${escapeMd(project.name)}` : ''}  \n`);
   }
   if (order.length > 8) md.appendMarkdown(`… and ${order.length - 8} more  \n`);
   if (order.length) md.appendMarkdown('\nClick to open the next one.');

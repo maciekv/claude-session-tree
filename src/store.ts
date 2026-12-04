@@ -4,11 +4,13 @@ import * as vscode from 'vscode';
 import * as carry from './core/carry';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
-import { findProjectDir, pathKey, stateDir } from './core/paths';
+import { findProjectDir, pathKey, projectsRoot, stateDir } from './core/paths';
+import { compareProjects, DirCandidate, displayNames, groupDirs, hashKey, nameFromPath, projectListed, shownElsewhere, WindowTarget, windowTarget } from './core/projects';
 import { ActivityKind, activityKind, AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, ParentSignals, sessionActivity, visibleAgents } from './core/agents';
 import { makePrivate } from './core/hooks';
-import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status } from './core/status';
-import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
+import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status, statusFromEvent } from './core/status';
+import { listTranscripts, Resume, SessionInfo, TranscriptCache } from './core/transcripts';
+import type { ProjectSource, PublishedView } from './projects';
 
 const STATE_KEY = 'sessionTree.state.v1';
 /** Set once this id has a tree of its own (made here or carried over): an earlier id's copy is never read again. */
@@ -31,6 +33,15 @@ const AGENT_WATCH_WINDOW_MS = 30 * 60 * 1000;
 const WATCH_RETRY_MS = 5 * 60 * 1000;
 /** Sessions active within the same window keep a stable (alphabetical) order instead of swapping on every event. */
 export const SORT_WINDOW_MS = 10 * 60 * 1000;
+/**
+ * Other projects (sessionTree.showAllProjects): their transcript folders are listed again this
+ * often (the 20 s tick); in between, only the transcripts of sessions that sent a hook event are read.
+ */
+const OTHERS_LIST_MS = 19_000;
+/** How recently a transcript folder of another project was written: its files are looked at again after this long. */
+const HINT_RESCAN_MS = 5 * 60 * 1000;
+/** A session of another project opened from here counts as seen at once; the mark is kept this long. */
+const LOCAL_SEEN_MS = 24 * 3600 * 1000;
 
 /** Temp files of hooks that were killed between writing and renaming (<name>.<pid>.tmp). */
 function removeOldTemps(dir: string, names: readonly string[], now: number): void {
@@ -65,6 +76,35 @@ export interface SessionView {
   action?: string;
   /** What kind of thing `action` is (a shell command, an edit, a question…) — for the icon of the second line. */
   actionKind?: ActivityKind;
+}
+
+/** Another project in the tree (sessionTree.showAllProjects): read-only here. */
+export interface OtherProject {
+  key: string;
+  /** Short hash of the key: names its rows (their ids) and its remembered state. */
+  hash: string;
+  /** As shown: two projects of one name get the folder above theirs. */
+  name: string;
+  /** Its folders and labels as its window published them (empty when it published nothing). */
+  state: model.TreeState;
+  published: boolean;
+  /** Its window is open and takes open requests. */
+  open: boolean;
+  /** Its folders on this machine (the cwd of its sessions when it published nothing). */
+  paths: string[];
+  /** What vscode.openFolder gets to show its window. */
+  target?: WindowTarget;
+  /** The sessions shown — as in its own window, without "Older". */
+  sessions: Map<string, SessionView>;
+}
+
+/** Where the sessions being built belong: their folders, labels and "seen". */
+interface Scope {
+  tree: model.TreeState;
+  /** When the user last looked at a session; Infinity: never "finished — not seen" (nothing is known about it). */
+  seenAt(id: string): number | undefined;
+  /** Watch the folders of its sub-agents: this window's sessions only (others refresh on hook events and the tick). */
+  watch: boolean;
 }
 
 export class SessionStore implements vscode.Disposable {
@@ -113,10 +153,34 @@ export class SessionStore implements vscode.Disposable {
   private carryDone: boolean;
   /** The earlier id of the extension whose folders and labels this workspace started with. */
   readonly carriedFrom?: string;
+  // sessionTree.showAllProjects
+  private allOn = false;
+  private othersList: OtherProject[] = [];
+  /** session id → its project, for the sessions of other projects that are shown */
+  private otherIndex = new Map<string, OtherProject>();
+  private othersListedAt = 0;
+  /** Set when the other projects must be listed again at the next refresh (turned on, folders changed). */
+  private othersDirty = true;
+  /** Transcript folders under ~/.claude/projects that are not this window's. */
+  private rootDirs: string[] = [];
+  /** Transcript folder → when its newest transcript was written (an upper bound of its activity). */
+  private dirHints = new Map<string, { scannedAt: number; dirMtime: number; latest: number }>();
+  private otherFiles = new Map<string, string[]>();
+  private otherInfos = new Map<string, SessionInfo>();
+  /** Sessions whose hook files changed in the current refresh. */
+  private touched = new Set<string>();
+  /** Sessions of other projects opened from here: seen at once, before their window says so. */
+  private localSeen = new Map<string, number>();
+  private readonly emptyTree = model.emptyState();
+  private started = false;
+  /** All projects were turned off: the transcript cache forgets the other projects' files at the next refresh. */
+  private pruneCache = false;
 
   constructor(
     private readonly ctx: vscode.ExtensionContext,
     private readonly log?: vscode.LogOutputChannel,
+    /** The other windows' projects (sessionTree.showAllProjects). */
+    private readonly projects?: ProjectSource,
   ) {
     this.state = model.normalize(ctx.workspaceState.get(STATE_KEY));
     this.carryDone = !!ctx.workspaceState.get(CARRIED_KEY) || model.hasContent(this.state);
@@ -139,6 +203,7 @@ export class SessionStore implements vscode.Disposable {
   }
 
   start(): void {
+    this.started = true;
     makePrivate(stateDir());
     this.computeProjectDirs();
     this.refresh();
@@ -152,10 +217,11 @@ export class SessionStore implements vscode.Disposable {
     return uri && uri.scheme === 'file' ? uri.fsPath : undefined;
   }
 
-  /** Keeps a copy of the tree state for a later id of the extension (see core/carry). */
+  /** Keeps a copy of the tree state for a later id of the extension (see core/carry), and for the other windows. */
   writeCopy(): void {
     if (this.copyTimer) clearTimeout(this.copyTimer);
     this.copyTimer = undefined;
+    this.publish();
     const dir = this.storageDir();
     if (!dir) return;
     try {
@@ -179,6 +245,74 @@ export class SessionStore implements vscode.Disposable {
   computeProjectDirs(): void {
     const folders = vscode.workspace.workspaceFolders ?? [];
     this.projectDirs = folders.filter((f) => f.uri.scheme === 'file').map((f) => findProjectDir(f.uri.fsPath));
+    this.othersDirty = true;
+  }
+
+  /** Publishes this window's project for the other windows (only while sessionTree.showAllProjects is on). */
+  publish(): void {
+    if (this.allOn) this.projects?.publish(this.state, this.projectDirs);
+  }
+
+  /** sessionTree.showAllProjects: list the other projects too (one refresh), or forget them. */
+  setAllProjects(on: boolean): void {
+    if (on === this.allOn) return;
+    this.allOn = on;
+    this.othersDirty = true;
+    if (!on) {
+      this.othersList = [];
+      this.otherIndex.clear();
+      this.otherFiles.clear();
+      this.otherInfos.clear();
+      this.dirHints.clear();
+      this.localSeen.clear();
+      this.pruneCache = true;
+    }
+    if (!this.started) return; // start() lists them
+    this.refresh();
+    this.publish();
+  }
+
+  get allProjects(): boolean {
+    return this.allOn;
+  }
+
+  /** This window's project (its key, name and folders), when it has one. */
+  get ownProject(): ProjectSource['own'] {
+    return this.projects?.own;
+  }
+
+  /** The other projects listed, in their order (none while the setting is off). */
+  others(): readonly OtherProject[] {
+    return this.othersList;
+  }
+
+  other(key: string): OtherProject | undefined {
+    return this.othersList.find((p) => p.key === key);
+  }
+
+  /** The project of a session of another project that is shown. */
+  projectOf(sessionId: string): OtherProject | undefined {
+    return this.otherIndex.get(sessionId);
+  }
+
+  /** A session shown anywhere in the tree: this window's or another project's. */
+  lookup(id: string): SessionView | undefined {
+    return this.sessions.get(id) ?? this.otherIndex.get(id)?.sessions.get(id);
+  }
+
+  /** Every session the tree shows the status of: this window's, and with all projects on the others' too. */
+  shown(): SessionView[] {
+    const own = [...this.sessions.values()];
+    if (!this.othersList.length) return own;
+    return [...own, ...this.othersList.flatMap((p) => [...p.sessions.values()])];
+  }
+
+  /** A session of another project was opened from here: it counts as seen at once (its window marks it too). */
+  markSeenElsewhere(id: string): void {
+    const v = this.otherIndex.get(id)?.sessions.get(id);
+    if (!v) return;
+    this.localSeen.set(id, Date.now());
+    if (v.status === 'done') this.refresh();
   }
 
   /** Claude Code's transcript folders for the folders open in this window. */
@@ -282,6 +416,7 @@ export class SessionStore implements vscode.Disposable {
         const text = fs.readFileSync(file, 'utf8');
         const ev = parseHookPayload(text, st.mtimeMs);
         if (!ev && this.retryLater(file, st.mtimeMs)) continue;
+        if (ev) this.touched.add(ev.sessionId);
         if (ev && isSessionEvent(ev)) {
           this.events.set(ev.sessionId, ev);
           // the permission-prompt notification comes a few seconds after the request and names only
@@ -380,6 +515,7 @@ export class SessionStore implements vscode.Disposable {
           const ev = parseHookPayload(text, st.mtimeMs);
           if (!ev && this.retryLater(file, st.mtimeMs)) continue;
           if (ev) map.set(aid, { ...ev, action: describeAction(text, ev.toolName) });
+          this.touched.add(sid);
           this.eventStamps.set(file, st.mtimeMs);
         } catch {
           /* being replaced right now — next refresh */
@@ -483,6 +619,7 @@ export class SessionStore implements vscode.Disposable {
     this.timer = undefined;
     for (const dir of this.projectDirs) this.watch(dir, 800);
     this.watch(stateDir(), 150);
+    this.touched.clear();
     this.readEvents();
 
     const cfg = vscode.workspace.getConfiguration('sessionTree');
@@ -503,7 +640,7 @@ export class SessionStore implements vscode.Disposable {
      * Sub-agents of a recently active session (or of one whose agents sent events, or whose agent
      * folders changed) — also when they are not shown: their status counts for the session.
      */
-    const agentsOf = (id: string, projectDir: string | undefined, activityAt: number, event: HookEvent | undefined, interruptedAt?: number, parent?: ParentSignals): AgentView[] => {
+    const agentsOf = (id: string, projectDir: string | undefined, activityAt: number, event: HookEvent | undefined, interruptedAt?: number, parent?: ParentSignals, watch = true): AgentView[] => {
       if (!projectDir) return [];
       const events = this.agentEvents.get(id) ?? noEvents;
       let index = this.agentIndex.get(id);
@@ -523,22 +660,23 @@ export class SessionStore implements vscode.Disposable {
         index,
         ends: this.agentEnds,
       });
-      if (now - activityAt <= AGENT_WATCH_WINDOW_MS || index.live.size) this.watchAgentDirs(id, projectDir, index, wantedDirs);
+      if (watch && (now - activityAt <= AGENT_WATCH_WINDOW_MS || index.live.size)) this.watchAgentDirs(id, projectDir, index, wantedDirs);
       return visibleAgents(all, now);
     };
 
+    const ownScope: Scope = { tree: this.state, seenAt: (id) => this.state.seen[id], watch: true };
     /** activityAt = last conversation message (or file time when the transcript has none). */
-    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string, parent?: ParentSignals): SessionView => {
+    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
       const event = this.events.get(id);
       const own = effectiveStatus(event, {
         now,
-        seenAt: this.state.seen[id],
+        seenAt: scope.seenAt(id),
         interruptedAt: interrupted ? activityAt : undefined,
         staleAfterMs,
       });
-      const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent);
+      const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent, scope.watch);
       const status = foldAgents(own, agents);
-      const labelId = this.state.labels[id];
+      const labelId = scope.tree.labels[id];
       // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
       const act = showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id) : undefined;
       return {
@@ -548,8 +686,8 @@ export class SessionStore implements vscode.Disposable {
         messageAt: activityAt,
         status,
         event,
-        folderId: this.state.placement[id],
-        label: labelId ? this.state.labelDefs.find((l) => l.id === labelId) : undefined,
+        folderId: scope.tree.placement[id],
+        label: labelId ? scope.tree.labelDefs.find((l) => l.id === labelId) : undefined,
         resume,
         agents: showAgents ? agents : [],
         viaAgents: status !== own || undefined,
@@ -558,8 +696,10 @@ export class SessionStore implements vscode.Disposable {
       };
     };
 
+    const ownFiles = new Set<string>();
     for (const dir of this.projectDirs) {
       for (const file of listTranscripts(dir)) {
+        ownFiles.add(file);
         const info = this.transcripts.read(file);
         if (info) {
           const resume = { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch };
@@ -590,10 +730,27 @@ export class SessionStore implements vscode.Disposable {
     this.initialized = true;
     if (placed) this.persist();
 
+    if (this.pruneCache) {
+      this.pruneCache = false;
+      this.transcripts.retain(ownFiles);
+    }
+    // the other projects (sessionTree.showAllProjects): the same rules, read-only
+    let foreign = new Set<string>();
+    if (this.allOn && this.projects) {
+      foreign = this.refreshOthers(now, next, ownFiles, (id, info, dir, scope) =>
+        info
+          ? build(id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch }, dir, info.agentSignals, scope)
+          : build(id, this.events.get(id)?.sessionTitle || 'New session', this.events.get(id)?.at ?? now, false, undefined, dir, undefined, scope),
+      );
+    } else if (this.othersList.length) {
+      this.othersList = [];
+      this.otherIndex.clear();
+    }
+
     // agent folders of sessions no longer active, and sessions gone: stop watching, forget
     for (const dir of [...this.agentWatched]) if (!wantedDirs.has(dir)) this.unwatch(dir);
     this.agentWatched = wantedDirs;
-    for (const id of [...this.agentIndex.keys()]) if (!next.has(id)) this.agentIndex.delete(id);
+    for (const id of [...this.agentIndex.keys()]) if (!next.has(id) && !foreign.has(id)) this.agentIndex.delete(id);
 
     this.sessions = next;
     const sig = this.computeSignature(now);
@@ -602,6 +759,220 @@ export class SessionStore implements vscode.Disposable {
       this.changed.fire();
     }
     this.refreshed.fire();
+  }
+
+  /**
+   * The sessions of the other projects (sessionTree.showAllProjects), by the same rules as this
+   * window's. Cheap on purpose: transcript folders that were not written within recentDays and
+   * have nothing going on are only looked at every few minutes (their newest file time); listed
+   * folders are listed again on the 20 s tick; in between, only the transcript of a session that
+   * sent a hook event is read again. Returns the ids of every session built (their sub-agent
+   * caches are kept).
+   */
+  private refreshOthers(
+    now: number,
+    ownSessions: ReadonlyMap<string, SessionView>,
+    ownFiles: ReadonlySet<string>,
+    build: (id: string, info: SessionInfo | undefined, dir: string, scope: Scope) => SessionView,
+  ): Set<string> {
+    const src = this.projects!;
+    const days = vscode.workspace.getConfiguration('sessionTree').get<number>('recentDays', 7);
+    const cutoff = now - Math.max(0, days) * 24 * 3600 * 1000;
+    const root = projectsRoot();
+    const ownDirs = this.projectDirs.map((d) => path.basename(d));
+    let full = this.othersDirty || now - this.othersListedAt >= OTHERS_LIST_MS;
+    if (!full) {
+      // a hook event from a transcript folder not seen yet: a project that just started — list again now
+      const known = new Set([...this.rootDirs, ...ownDirs].map((d) => pathKey(d)));
+      for (const id of this.touched) {
+        const tp = this.events.get(id)?.transcriptPath;
+        const d = tp ? path.basename(path.dirname(tp)) : '';
+        if (d && !known.has(pathKey(d)) && fs.existsSync(path.join(root, d))) {
+          full = true;
+          break;
+        }
+      }
+    }
+    const ownPaths = src.own?.paths ?? (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
+    const published = src.published();
+    if (full) {
+      this.othersListedAt = now;
+      this.othersDirty = false;
+      const own = new Set(ownDirs.map((d) => pathKey(d)));
+      let names: string[] = [];
+      try {
+        names = fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+      } catch {
+        /* no transcripts yet */
+      }
+      this.rootDirs = names.filter((n) => !own.has(pathKey(n)));
+      this.updateHints(root, now);
+    }
+
+    // the latest hook event of every session, by transcript folder
+    const eventsIn = new Map<string, HookEvent[]>();
+    for (const ev of this.events.values()) {
+      if (!ev.transcriptPath) continue;
+      const d = pathKey(path.basename(path.dirname(ev.transcriptPath)));
+      const list = eventsIn.get(d);
+      if (list) list.push(ev);
+      else eventsIn.set(d, [ev]);
+    }
+    // a folder's published project (for "seen": a session finished but not seen keeps its project listed)
+    const pubOf = new Map<string, PublishedView>();
+    for (const g of groupDirs({ dirs: ownDirs, paths: ownPaths }, published, [])) {
+      for (const d of g.dirs) if (g.published) pubOf.set(pathKey(d), g.published as PublishedView);
+    }
+    const seenAt = (pub: PublishedView, id: string): number | undefined => {
+      const at = Math.max(pub.state.seen[id] ?? 0, this.localSeen.get(id) ?? 0);
+      return at || undefined;
+    };
+    /** Anything going on in the folder, or written within recentDays? Only then are its transcripts read. */
+    const candidate = (dir: string): boolean => {
+      const k = pathKey(dir);
+      if ((this.dirHints.get(k)?.latest ?? 0) >= cutoff) return true;
+      for (const ev of eventsIn.get(k) ?? []) {
+        if (isActivityEvent(ev) && ev.at >= cutoff) return true;
+        if (this.agentEvents.has(ev.sessionId)) return true;
+        const raw = statusFromEvent(ev);
+        if (raw === 'running' || raw === 'waiting') return true;
+        const pub = pubOf.get(k);
+        if (raw === 'done' && pub && (seenAt(pub, ev.sessionId) ?? 0) < ev.at) return true;
+      }
+      return false;
+    };
+    const candidates = this.rootDirs.filter(candidate);
+    const isCandidate = new Set(candidates.map((d) => pathKey(d)));
+
+    // transcripts of a folder: its list again on the tick, a file again when its session sent an event
+    const infosOf = new Map<string, SessionInfo[]>();
+    const keepFiles = new Set<string>();
+    const readDir = (name: string): SessionInfo[] => {
+      const k = pathKey(name);
+      const done = infosOf.get(k);
+      if (done) return done;
+      const dir = path.join(root, name);
+      let files = this.otherFiles.get(k);
+      if (full || !files) this.otherFiles.set(k, (files = listTranscripts(dir)));
+      // a session that started since the last listing: its first events name its transcript
+      if (!full) {
+        for (const ev of eventsIn.get(k) ?? []) {
+          const f = ev.transcriptPath!;
+          if (this.touched.has(ev.sessionId) && !files.some((x) => path.basename(x) === path.basename(f)) && fs.existsSync(path.join(dir, path.basename(f)))) {
+            files.push(path.join(dir, path.basename(f)));
+          }
+        }
+      }
+      const out: SessionInfo[] = [];
+      for (const file of files) {
+        keepFiles.add(file);
+        let info = this.otherInfos.get(file);
+        if (full || !info || this.touched.has(path.basename(file, '.jsonl'))) {
+          info = this.transcripts.read(file);
+          if (info) this.otherInfos.set(file, info);
+          else this.otherInfos.delete(file);
+        }
+        if (info) out.push(info);
+      }
+      infosOf.set(k, out);
+      return out;
+    };
+
+    // folders nobody published are named after the cwd their sessions ran in
+    const found: DirCandidate[] = candidates
+      .filter((d) => !pubOf.has(pathKey(d)))
+      .map((d) => {
+        const infos = readDir(d);
+        const newest = [...infos].sort((a, b) => b.mtimeMs - a.mtimeMs).find((i) => i.cwd);
+        const ev = (eventsIn.get(pathKey(d)) ?? []).find((e) => e.cwd);
+        return { dir: d, cwd: newest?.cwd ?? ev?.cwd };
+      });
+
+    const built = new Set<string>();
+    const projects: OtherProject[] = [];
+    for (const g of groupDirs({ dirs: ownDirs, paths: ownPaths }, published, found)) {
+      if (!g.dirs.some((d) => isCandidate.has(pathKey(d)))) continue; // nothing going on there
+      const pub = g.published as PublishedView | undefined;
+      const scope: Scope = {
+        tree: pub ? pub.state : this.emptyTree,
+        // nothing published, nothing known about what was seen: a finished session is not "new"
+        seenAt: pub ? (id) => seenAt(pub, id) : () => Infinity,
+        watch: false,
+      };
+      const sessions = new Map<string, SessionView>();
+      for (const d of g.dirs) {
+        const dir = path.join(root, d);
+        for (const info of readDir(d)) {
+          if (ownSessions.has(info.id) || built.has(info.id)) continue; // never twice
+          built.add(info.id);
+          sessions.set(info.id, build(info.id, info, dir, scope));
+        }
+        // sessions that already sent events but have no transcript yet (opened, nothing asked)
+        for (const ev of eventsIn.get(pathKey(d)) ?? []) {
+          if (sessions.has(ev.sessionId) || ownSessions.has(ev.sessionId) || built.has(ev.sessionId)) continue;
+          if (now - ev.at > 24 * 3600 * 1000 || ev.event === 'SessionEnd') continue;
+          built.add(ev.sessionId);
+          sessions.set(ev.sessionId, build(ev.sessionId, undefined, dir, scope));
+        }
+      }
+      const all = [...sessions.values()];
+      if (!projectListed(all, cutoff)) continue;
+      projects.push({
+        key: g.key,
+        hash: hashKey(g.key),
+        name: pub ? pub.name : nameFromPath(g.cwd ?? '') || g.dirs[0],
+        state: scope.tree,
+        published: !!pub,
+        open: !!pub?.open,
+        paths: pub ? pub.paths : g.cwd ? [g.cwd] : [],
+        target: windowTarget(g),
+        sessions: new Map(all.filter((v) => shownElsewhere(v, cutoff)).map((v) => [v.id, v])),
+      });
+    }
+    // this window's project takes part: another "shop-app" is told apart from it too
+    const ownName = src.own ? [{ key: src.own.key, name: src.own.name, path: src.own.paths[0] }] : [];
+    const names = displayNames([...ownName, ...projects.map((p) => ({ key: p.key, name: p.name, path: p.paths[0] }))]);
+    for (const p of projects) p.name = names.get(p.key) ?? p.name;
+    projects.sort(compareProjects);
+    this.othersList = projects;
+    this.otherIndex = new Map(projects.flatMap((p) => [...p.sessions.keys()].map((id) => [id, p] as [string, OtherProject])));
+
+    if (full) {
+      // forget what is no longer listed (bounded memory however many projects there were)
+      for (const k of [...this.otherFiles.keys()]) if (!infosOf.has(k)) this.otherFiles.delete(k);
+      for (const f of [...this.otherInfos.keys()]) if (!keepFiles.has(f)) this.otherInfos.delete(f);
+      this.transcripts.retain(new Set([...ownFiles, ...keepFiles]));
+      for (const [id, at] of [...this.localSeen]) if (now - at > LOCAL_SEEN_MS) this.localSeen.delete(id);
+    }
+    return built;
+  }
+
+  /** When each transcript folder was last written (its newest file): read again when the folder changed or every few minutes. */
+  private updateHints(root: string, now: number): void {
+    const present = new Set<string>();
+    for (const name of this.rootDirs) {
+      const k = pathKey(name);
+      present.add(k);
+      const dir = path.join(root, name);
+      let dirMtime = 0;
+      try {
+        dirMtime = fs.statSync(dir).mtimeMs;
+      } catch {
+        continue;
+      }
+      const h = this.dirHints.get(k);
+      if (h && h.dirMtime === dirMtime && now - h.scannedAt < HINT_RESCAN_MS) continue;
+      let latest = 0;
+      for (const f of listTranscripts(dir)) {
+        try {
+          latest = Math.max(latest, fs.statSync(f).mtimeMs);
+        } catch {
+          /* gone */
+        }
+      }
+      this.dirHints.set(k, { scannedAt: now, dirMtime, latest });
+    }
+    for (const k of [...this.dirHints.keys()]) if (!present.has(k)) this.dirHints.delete(k);
   }
 
   /** Deliberately without the time badge — badges change every minute and are updated per row (SessionDecorations). */
@@ -613,25 +984,27 @@ export class SessionStore implements vscode.Disposable {
     // reply, your prompt or the branch): only then, and only with the line on — Claude writes its
     // reply into the transcript many times while it works, and nothing else shows it.
     const secondLine = cfg.get<boolean>('showSecondLine', false);
-    const rows = [...this.sessions.values()]
-      .map((v) =>
-        [
-          v.id,
-          v.title,
-          v.status,
-          v.action ?? '',
-          v.actionKind ?? '',
-          v.viaAgents ? 'a' : '',
-          secondLine && v.status !== 'running' && v.status !== 'waiting' ? `${v.resume?.lastReply ?? ''}\u0003${v.resume?.lastPrompt ?? ''}\u0003${v.resume?.gitBranch ?? ''}` : '',
-          v.folderId ?? '',
-          v.label?.id ?? '',
-          Math.floor(v.lastActivity / SORT_WINDOW_MS),
-          v.lastActivity < cutoff ? 'o' : '',
-          v.agents.map((a) => `${a.id}:${a.status}:${a.action ?? ''}:${a.description}`).join(','),
-        ].join('\u0001'),
-      )
-      .sort();
-    return `${JSON.stringify(this.state.folders)}\u0002${JSON.stringify(this.state.labelDefs)}\u0002${rows.join('\u0002')}`;
+    const row = (v: SessionView): string =>
+      [
+        v.id,
+        v.title,
+        v.status,
+        v.action ?? '',
+        v.actionKind ?? '',
+        v.viaAgents ? 'a' : '',
+        secondLine && v.status !== 'running' && v.status !== 'waiting' ? `${v.resume?.lastReply ?? ''}\u0003${v.resume?.lastPrompt ?? ''}\u0003${v.resume?.gitBranch ?? ''}` : '',
+        v.folderId ?? '',
+        v.label?.id ?? '',
+        Math.floor(v.lastActivity / SORT_WINDOW_MS),
+        v.lastActivity < cutoff ? 'o' : '',
+        v.agents.map((a) => `${a.id}:${a.status}:${a.action ?? ''}:${a.description}`).join(','),
+      ].join('\u0001');
+    const rows = [...this.sessions.values()].map(row).sort();
+    // other projects: which ones, in which order, their folders, labels and sessions
+    const others = this.othersList.map((p) =>
+      [p.key, p.name, JSON.stringify(p.state.folders), JSON.stringify(p.state.labelDefs), ...[...p.sessions.values()].map(row).sort()].join('\u0004'),
+    );
+    return `${JSON.stringify(this.state.folders)}\u0002${JSON.stringify(this.state.labelDefs)}\u0002${rows.join('\u0002')}\u0005${others.join('\u0005')}`;
   }
 
   persist(): void {
@@ -684,9 +1057,10 @@ export class SessionStore implements vscode.Disposable {
     if (ids.length) this.markSeen(ids);
   }
 
+  /** What needs you, in the whole tree (with all projects on, the other projects too). */
   counts(): { running: number; waiting: number; done: number } {
     const c = { running: 0, waiting: 0, done: 0 };
-    for (const s of this.sessions.values()) {
+    for (const s of this.shown()) {
       if (s.status === 'running') c.running++;
       else if (s.status === 'waiting') c.waiting++;
       else if (s.status === 'done') c.done++;

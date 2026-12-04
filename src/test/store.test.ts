@@ -8,6 +8,7 @@ import Module from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
+import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
 
 class EventEmitter<T> {
@@ -504,5 +505,158 @@ test('store: no action and no kind with showSessionActivity off', () => {
   s.refresh();
   assert.equal(s.get(SID)?.status, 'running');
   assert.deepEqual([s.get(SID)?.action, s.get(SID)?.actionKind], [undefined, undefined]);
+  s.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------
+// All projects (sessionTree.showAllProjects): the other projects' sessions, by the same rules
+
+const OTHER = (n: number) => `22222222-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+
+function allProjects() {
+  const e = setup();
+  const now = Date.now();
+  const ownFolder = vscodeStub.workspace.workspaceFolders[0].uri.fsPath;
+  const projects = path.join(path.dirname(e.proj));
+  /** A project's transcript folder with sessions written `ago` ms ago. */
+  const project = (cwd: string, sessions: { n: number; title: string; ago: number }[]) => {
+    const dir = path.join(projects, encodeProjectPath(cwd));
+    fs.mkdirSync(dir, { recursive: true });
+    for (const s of sessions) {
+      const f = path.join(dir, `${OTHER(s.n)}.jsonl`);
+      const ts = new Date(now - s.ago).toISOString();
+      fs.writeFileSync(
+        f,
+        [
+          { type: 'user', cwd, timestamp: ts, message: { role: 'user', content: 'Do it' } },
+          { type: 'ai-title', aiTitle: s.title },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+      );
+      e.touch(f, now - s.ago);
+    }
+    return dir;
+  };
+  const hook = (dir: string, n: number, event: string, ago: number) => {
+    const f = path.join(e.state, `${OTHER(n)}.json`);
+    fs.writeFileSync(f, JSON.stringify({ session_id: OTHER(n), transcript_path: path.join(dir, `${OTHER(n)}.jsonl`), cwd: '/x', hook_event_name: event }));
+    e.touch(f, now - ago);
+  };
+  const published: any[] = [];
+  const source = {
+    own: { key: `f:${ownFolder}`, hash: 'own', name: 'shop-app', folders: [], paths: [ownFolder] },
+    published: () => published,
+    publish: () => undefined,
+  };
+  const store = () => {
+    const ctx = { workspaceState: { get: () => undefined, update: () => Promise.resolve() } };
+    const s = new SessionStore(ctx as any, undefined, source as any);
+    s.computeProjectDirs();
+    s.setAllProjects(true); // not started: only the flag
+    return s;
+  };
+  return { ...e, now, ownFolder, project, hook, published, store };
+}
+
+test('store, all projects: another project with a published file — its folders, labels, "seen"; no "Older"', () => {
+  const e = allProjects();
+  const cwd = path.join(e.root, 'billing-service');
+  const dir = e.project(cwd, [
+    { n: 1, title: 'Fix invoices', ago: 60_000 },
+    { n: 2, title: 'Old idea', ago: 30 * DAY },
+    { n: 3, title: 'Archived in a folder', ago: 30 * DAY },
+    { n: 4, title: 'Finished, seen', ago: 120_000 },
+  ]);
+  e.hook(dir, 1, 'PermissionRequest', 10_000);
+  e.hook(dir, 4, 'Stop', 100_000);
+  const state = model.emptyState();
+  state.folders.fb = { name: 'Backlog', parent: null };
+  state.placement[OTHER(3)] = 'fb';
+  model.setLabel(state, OTHER(1), 'review');
+  state.seen[OTHER(4)] = e.now;
+  e.published.push({ v: 1, key: `f:${cwd}`, name: 'billing-service', folders: [`file://${cwd}`], paths: [cwd], dirs: [path.basename(dir)], state, at: 1, open: false });
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.others().length, 1);
+  const p = s.others()[0];
+  assert.equal(p.name, 'billing-service');
+  assert.equal(p.published, true);
+  assert.deepEqual([...p.sessions.keys()].sort(), [OTHER(1), OTHER(3), OTHER(4)], 'no "Older": the old loose session is left out, the one in a folder stays');
+  assert.equal(p.sessions.get(OTHER(1))?.status, 'waiting');
+  assert.equal(p.sessions.get(OTHER(1))?.label?.name, 'In review');
+  assert.equal(p.sessions.get(OTHER(3))?.folderId, 'fb');
+  assert.equal(p.sessions.get(OTHER(4))?.status, 'idle', 'seen in its window');
+  assert.deepEqual(p.target, { uri: `file://${cwd}` });
+  assert.equal(s.get(OTHER(1)), undefined, "not one of this window's sessions");
+  assert.equal(s.lookup(OTHER(1))?.title, 'Fix invoices');
+  assert.equal(s.projectOf(OTHER(1)), p);
+  assert.deepEqual(s.counts(), { running: 0, waiting: 1, done: 0 }, 'counters cover the whole tree');
+  s.setAllProjects(false);
+  assert.deepEqual(s.others(), []);
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 }, 'off: this window only');
+  s.dispose();
+});
+
+test('store, all projects: a project that published nothing is named after its cwd; a finished session there is not "new"', () => {
+  const e = allProjects();
+  const cwd = path.join(e.root, 'docs-site');
+  const dir = e.project(cwd, [
+    { n: 5, title: 'Write the guide', ago: 60_000 },
+    { n: 6, title: 'Asks', ago: 60_000 },
+  ]);
+  e.hook(dir, 5, 'Stop', 30_000);
+  e.hook(dir, 6, 'PermissionRequest', 10_000);
+  const s = e.store();
+  s.refresh();
+  const p = s.others()[0];
+  assert.equal(p.name, 'docs-site');
+  assert.equal(p.published, false);
+  assert.deepEqual(p.paths, [cwd]);
+  assert.deepEqual(p.target, { path: cwd });
+  assert.equal(p.sessions.get(OTHER(5))?.status, 'idle', 'nothing known about what was seen there');
+  assert.equal(p.sessions.get(OTHER(6))?.status, 'waiting');
+  s.dispose();
+});
+
+test('store, all projects: only projects with recent activity or something going on; never this window\'s sessions twice', () => {
+  const e = allProjects();
+  const quiet = e.project(path.join(e.root, 'quiet'), [{ n: 7, title: 'Long ago', ago: 30 * DAY }]);
+  const waiting = e.project(path.join(e.root, 'still-waiting'), [{ n: 8, title: 'Waits', ago: 30 * DAY }]);
+  e.hook(waiting, 8, 'PermissionRequest', 20 * DAY);
+  // this window's own folder, under another name too (a cwd open here)
+  e.project(e.ownFolder, [{ n: 9, title: 'Mine', ago: 60_000 }]);
+  const s = e.store();
+  s.refresh();
+  assert.deepEqual(s.others().map((p) => p.name), ['still-waiting'], 'the quiet one is not listed; one waiting for weeks is');
+  assert.equal(s.get(OTHER(9))?.title, 'Mine');
+  assert.equal(s.projectOf(OTHER(9)), undefined);
+  assert.ok(quiet);
+  s.dispose();
+});
+
+test('store, all projects: a session opened from here counts as seen at once; a new hook event shows without waiting for the 20 s listing', () => {
+  const e = allProjects();
+  const cwd = path.join(e.root, 'api-gateway');
+  const dir = e.project(cwd, [{ n: 10, title: 'Ship it', ago: 60_000 }]);
+  e.hook(dir, 10, 'Stop', 30_000);
+  e.published.push({ v: 1, key: `f:${cwd}`, name: 'api-gateway', folders: [], paths: [cwd], dirs: [path.basename(dir)], state: model.emptyState(), at: 1, open: true });
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.lookup(OTHER(10))?.status, 'done', 'finished, not seen yet in its window');
+  let fired = 0;
+  s.onDidChange(() => fired++);
+  s.markSeenElsewhere(OTHER(10));
+  assert.equal(s.lookup(OTHER(10))?.status, 'idle');
+  assert.equal(fired, 1);
+  // its next prompt: working at the next refresh (a hook event, not the tick)
+  e.hook(dir, 10, 'UserPromptSubmit', 0);
+  s.refresh();
+  assert.equal(s.lookup(OTHER(10))?.status, 'running');
+  // a session that started since the last listing shows with its first event
+  e.project(cwd, [{ n: 11, title: 'Brand new there', ago: 1000 }]);
+  e.hook(dir, 11, 'UserPromptSubmit', 0);
+  s.refresh();
+  assert.equal(s.lookup(OTHER(11))?.title, 'Brand new there');
   s.dispose();
 });

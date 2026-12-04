@@ -134,9 +134,19 @@ export async function checkSetup(ctx: vscode.ExtensionContext, store: SessionSto
     }
   }
 
-  // The tree
-  const counts = store.counts();
-  add('info', `Sessions in the tree: ${store.all().length}`, `${counts.running} working, ${counts.waiting} waiting, ${counts.done} finished`);
+  // The tree (this window's sessions; the other projects in a line of their own)
+  const own = store.all();
+  const count = (status: string) => own.filter((v) => v.status === status).length;
+  add('info', `Sessions in the tree: ${own.length}`, `${count('running')} working, ${count('waiting')} waiting, ${count('done')} finished`);
+  if (store.allProjects) {
+    const others = store.others();
+    const sessions = others.reduce((n, p) => n + p.sessions.size, 0);
+    add(
+      'info',
+      `All projects: ${others.length} other project${others.length === 1 ? '' : 's'} shown, ${sessions} session${sessions === 1 ? '' : 's'}`,
+      `${others.filter((p) => p.published).length} with folders and labels from their window, ${others.filter((p) => p.open).length} open in a window now`,
+    );
+  }
   const tabs = provider.openTabs;
   if (tabs.length) {
     const matched = tabs.filter((t) => store.all().some((v) => tabShowsTitle(t, v.title))).length;

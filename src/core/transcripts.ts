@@ -24,6 +24,8 @@ export interface SessionInfo {
   gitBranch?: string;
   /** What the transcript says about the session's sub-agents. */
   agentSignals?: AgentSignals;
+  /** The folder the session ran in (names a project of another window that published nothing). */
+  cwd?: string;
 }
 
 const HEAD_BYTES = 64 * 1024;
@@ -265,6 +267,20 @@ export function extractAgentSignals(tail: string[]): AgentSignals {
   return r;
 }
 
+/** The cwd of the first message that has one. */
+export function firstCwd(lines: string[]): string | undefined {
+  for (const l of lines) {
+    if (!l.includes('"cwd"')) continue;
+    try {
+      const o = JSON.parse(l);
+      if (o && typeof o.cwd === 'string' && o.cwd) return o.cwd;
+    } catch {
+      /* partial line */
+    }
+  }
+  return undefined;
+}
+
 function isSidechain(head: string[]): boolean {
   for (const l of head.slice(0, 5)) {
     if (l.includes('"isSidechain":true')) return true;
@@ -306,6 +322,7 @@ export class TranscriptCache {
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
             ...extractResume(tail),
             agentSignals: extractAgentSignals(tail),
+            cwd: firstCwd(head) ?? firstCwd(tail),
           };
         }
       } finally {
@@ -317,6 +334,19 @@ export class TranscriptCache {
     this.cache.set(file, info);
     this.stamps.set(file, stamp);
     return info ?? undefined;
+  }
+
+  /** Forgets every file not in `keep` (files of projects no longer listed). */
+  retain(keep: ReadonlySet<string>): void {
+    for (const file of [...this.stamps.keys()]) {
+      if (keep.has(file)) continue;
+      this.stamps.delete(file);
+      this.cache.delete(file);
+    }
+  }
+
+  get size(): number {
+    return this.stamps.size;
   }
 }
 

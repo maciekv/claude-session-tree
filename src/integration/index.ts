@@ -10,6 +10,8 @@ import * as vscode from 'vscode';
 import { findGitBash, hookEnv } from '../core/gitbash';
 import { HOOK_COMMAND } from '../core/hooks';
 import * as model from '../core/model';
+import { encodeProjectPath } from '../core/paths';
+import { folderProjectKey, hashKey, readPublished, writePrivate, writeRequest } from '../core/projects';
 import { secondLine } from '../core/secondline';
 import { sessionRowKey } from '../core/viewstate';
 import type { Api } from '../extension';
@@ -80,6 +82,8 @@ export async function run(): Promise<void> {
       'sessionTree.nextAttention',
       'sessionTree.showSecondLine',
       'sessionTree.hideSecondLine',
+      'sessionTree.showAllProjects',
+      'sessionTree.hideAllProjects',
     ]) {
       assert.ok(cmds.includes(c), `command ${c}`);
     }
@@ -930,6 +934,258 @@ export async function run(): Promise<void> {
       writeAtomic(sFile, JSON.stringify({ session_id: s.id, cwd: '/x', hook_event_name: 'Stop' }));
       await until(() => store.get(s.id)?.status === 'done', 'Session S done', 5000);
       step('second line: off — the rows as before; the command changes the setting where it is set');
+    }
+
+    // all projects (sessionTree.showAllProjects): off by default — the tree as before; on, one row
+    // per project: this window's first (its tree as before), then the others alphabetically,
+    // collapsed, read-only, without "Older"; a session of another project opens in its window
+    {
+      const cfg = () => vscode.workspace.getConfiguration('sessionTree');
+      const hub = api.hub;
+      assert.ok(hub.root && hub.projectsDir && hub.requestsDir, 'globalStorage on disk');
+      const claudeDir = process.env.CLAUDE_CONFIG_DIR!;
+      const wsPath = vscode.workspace.workspaceFolders![0].uri.fsPath;
+      const now = Date.now();
+      const xid = (n: number) => `bbbbbbbb-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+      /** A project next to the workspace: its folder, its transcripts, the hook's state files. */
+      const otherProject = (name: string, sessions: { n: number; title: string; ago: number; event?: string; tool?: string }[]) => {
+        const cwd = path.join(path.dirname(wsPath), name);
+        fs.mkdirSync(cwd, { recursive: true });
+        const dir = path.join(claudeDir, 'projects', encodeProjectPath(cwd));
+        fs.mkdirSync(dir, { recursive: true });
+        for (const s of sessions) {
+          const tp = path.join(dir, `${xid(s.n)}.jsonl`);
+          const ts = new Date(now - s.ago).toISOString();
+          const rows = [
+            { type: 'user', cwd, timestamp: ts, sessionId: xid(s.n), message: { role: 'user', content: 'go on' } },
+            { type: 'ai-title', aiTitle: s.title, sessionId: xid(s.n) },
+          ];
+          writeAtomic(tp, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', now - s.ago);
+          if (s.event) writeAtomic(path.join(stateDir, `${xid(s.n)}.json`), JSON.stringify({ session_id: xid(s.n), transcript_path: tp, cwd, hook_event_name: s.event, tool_name: s.tool }), now - Math.min(s.ago, 20_000));
+        }
+        return { cwd, dir };
+      };
+      const billing = otherProject('billing-service', [
+        { n: 1, title: 'Fix invoices', ago: 60_000, event: 'PermissionRequest', tool: 'Bash' },
+        { n: 2, title: 'Old idea', ago: 30 * 24 * 3600_000 },
+        { n: 3, title: 'Refactor ledger', ago: 60_000, event: 'PreToolUse', tool: 'Bash' },
+        { n: 4, title: 'Archived plan', ago: 30 * 24 * 3600_000 },
+      ]);
+      otherProject('docs-site', [{ n: 5, title: 'Write the guide', ago: 3 * 3600_000 }]);
+      otherProject('api-gateway', [{ n: 6, title: 'Rate limits', ago: 2 * 3600_000, event: 'Stop' }]);
+      otherProject('legacy-tool', [{ n: 7, title: 'Long ago', ago: 40 * 24 * 3600_000 }]);
+      // billing-service was open in a window of this version: its folders, labels and "seen" are published
+      const billingKey = folderProjectKey(billing.cwd);
+      const billingState = model.emptyState();
+      billingState.folders.fbugs = { name: 'Bugs', parent: null, color: 'red' };
+      billingState.placement[xid(1)] = 'fbugs';
+      billingState.placement[xid(4)] = 'fbugs';
+      model.setLabel(billingState, xid(1), 'review');
+      writePrivate(
+        path.join(hub.projectsDir!, `${hashKey(billingKey)}.json`),
+        JSON.stringify({ v: 1, key: billingKey, name: 'billing-service', folders: [vscode.Uri.file(billing.cwd).toString()], paths: [billing.cwd], dirs: [path.basename(billing.dir)], state: billingState, at: now }),
+      );
+      store.refresh();
+
+      // off: nothing else is read, the tree is as before
+      assert.equal(cfg().get('showAllProjects'), false, 'off by default');
+      assert.deepEqual(store.others(), []);
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'project'), 'no project rows');
+      assert.equal(store.lookup(xid(1)), undefined);
+      assert.ok(!fs.readdirSync(hub.projectsDir!).includes(`${store.ownProject!.hash}.json`), 'nothing published while off');
+      const countsOff = store.counts();
+      const rootOff = provider.getChildren();
+
+      // on with the command: one full refresh, this window's project first, then the others alphabetically;
+      // a selected session row (it gets a new parent) is selected again
+      const cNode = provider.sessionNode(c.id);
+      const cSelected = () => api.view.selection.length === 1 && api.view.selection[0] === cNode;
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await api.view.reveal(cNode, { select: true, focus: false });
+      await until(cSelected, 'Session C selected');
+      const treeEvents: (Node | Node[] | undefined | void)[] = [];
+      const listener = provider.onDidChangeTreeData((e) => treeEvents.push(e));
+      await vscode.commands.executeCommand('sessionTree.showAllProjects');
+      assert.equal(cfg().inspect('showAllProjects')?.globalValue, true, 'turned on in the user settings');
+      await until(() => provider.allProjectsOn, 'all projects in the tree');
+      await sleep(800);
+      assert.equal(treeEvents.filter((e) => e === undefined).length, 1, 'turning it on: one full refresh');
+      await until(cSelected, 'Session C still selected under its project', 5000);
+      const own = provider.ownProjectNode()!;
+      const root = provider.getChildren();
+      assert.deepEqual(root.map((n) => n.kind), ['setup', 'project', 'project', 'project', 'project'], 'the setup row stays on top');
+      assert.equal(root[1], own);
+      const names = root.slice(1).map((n) => String(provider.getTreeItem(n).label));
+      assert.deepEqual(names, [vscode.workspace.name, 'api-gateway', 'billing-service', 'docs-site'], 'own first, then alphabetical; legacy-tool is quiet: not listed');
+      assert.deepEqual(provider.getChildren(own), rootOff.filter((n) => n.kind !== 'setup'), "this window's tree, as before");
+      const ownItem = provider.getTreeItem(own);
+      assert.equal(ownItem.collapsibleState, vscode.TreeItemCollapsibleState.Expanded, 'own: open');
+      assert.equal(ownItem.contextValue, 'project');
+      assert.equal(iconId(ownItem), 'root-folder-opened');
+      assert.equal(ownItem.id, `p:${store.ownProject!.hash}`);
+      assert.ok(!String(ownItem.description).includes('this window'), 'no extra text');
+      const billingNode = provider.projectNode(billingKey);
+      const bItem = provider.getTreeItem(billingNode);
+      assert.equal(bItem.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed, 'others: closed');
+      assert.equal(bItem.contextValue, 'otherProject');
+      assert.equal(bItem.description, '1 waiting · 1 working');
+      assert.equal(iconFile(bItem), 'waiting-dark.svg', 'closed: the most urgent state inside');
+      assert.equal(provider.getTreeItem(root[1]).description, provider.getTreeItem(own).description);
+      step('all projects: off — nothing read; on with the command — one full refresh, own project first and open, the others alphabetical and closed');
+
+      // inside another project: its folders, labels and statuses 1:1, read-only, without "Older"
+      const bKids = provider.getChildren(billingNode);
+      assert.deepEqual(bKids.map((n) => n.kind), ['xfolder', 'xsession']);
+      const bugs = bKids[0];
+      const bugsItem = provider.getTreeItem(bugs);
+      assert.equal(bugsItem.label, 'Bugs');
+      assert.equal(bugsItem.contextValue, 'otherFolder');
+      assert.equal(iconFile(bugsItem), 'red-opened-dark.svg', 'its colour');
+      assert.match(bugsItem.id!, /^p:[0-9a-f]{16}\/f:fbugs$/, 'ids of another project start with its hash');
+      assert.equal(bugsItem.description, '1 waiting');
+      assert.equal((decorations.provideFileDecoration(bugsItem.resourceUri!)?.color as { id?: string } | undefined)?.id, 'sessionTree.color.red');
+      const inBugs = provider.getChildren(bugs);
+      assert.deepEqual(inBugs.map((n) => n.kind === 'xsession' && store.lookup(n.id)?.title), ['Fix invoices', 'Archived plan'], 'a folder shows all its sessions, old ones too');
+      const x1 = inBugs[0];
+      const x1Item = provider.getTreeItem(x1);
+      assert.equal(x1Item.contextValue, 'otherSession');
+      assert.equal(x1Item.description, 'Allow? Bash · In review', 'what it asks, its label');
+      assert.equal(iconFile(x1Item), 'waiting-dark.svg');
+      assert.equal(x1Item.command?.command, 'sessionTree.open');
+      assert.equal(decorations.provideFileDecoration(sessionUri(xid(1)))?.tooltip, 'In review', 'label colour and time badge as here');
+      assert.deepEqual(provider.getChildren(bKids[1]), [], 'no second line while it is off');
+      assert.equal(store.lookup(xid(3))?.status, 'running');
+      assert.ok(!walk(provider, billingNode).some((t) => t.node.kind === 'older' || (t.node.kind === 'xsession' && t.node.id === xid(2))), 'no "Older": its old loose session is not shown');
+      assert.equal(provider.getParent(x1), bugs);
+      assert.equal(provider.getParent(bugs), billingNode);
+      assert.equal(provider.getParent(billingNode), undefined);
+      assert.equal(provider.getParent(provider.sessionNode(c.id)), own, "this window's top-level rows hang under its project");
+      // read-only: not dragged, nothing dropped onto it
+      const dtx = new vscode.DataTransfer();
+      provider.handleDrag([x1, bugs, billingNode], dtx);
+      assert.equal(dtx.get('application/vnd.code.tree.sessiontree.view'), undefined, 'nothing of another project is dragged');
+      const before = JSON.stringify(store.state);
+      const dto = new vscode.DataTransfer();
+      provider.handleDrag([provider.sessionNode(c.id)], dto);
+      for (const target of [bugs, x1, billingNode]) provider.handleDrop(target, dto);
+      assert.equal(JSON.stringify(store.state), before, 'dropping onto another project changes nothing');
+      provider.handleDrop(own, dto);
+      assert.equal(store.get(c.id)?.folderId, undefined, 'dropping onto this window\'s project row: the top level');
+      // counters and the badge cover the whole tree
+      assert.deepEqual(store.counts(), { ...countsOff, running: countsOff.running + 1, waiting: countsOff.waiting + 1 });
+      assert.equal(api.view.badge?.value, store.counts().waiting + store.counts().done);
+      step('all projects: another project 1:1 (folders, colours, labels, statuses), read-only, without "Older"; counters cover it');
+
+      // what this window publishes for the others
+      const ownFile = path.join(hub.projectsDir!, `${store.ownProject!.hash}.json`);
+      await until(() => fs.existsSync(ownFile), 'this window published', 5000);
+      const published = readPublished(ownFile)!;
+      assert.equal(published.key, store.ownProject!.key);
+      assert.equal(published.pid, process.pid, 'open here: requests are taken');
+      assert.deepEqual(published.dirs, store.transcriptDirs.map((d) => path.basename(d)));
+      assert.ok(published.state.folders[work], 'its folders');
+      if (process.platform !== 'win32') assert.equal(fs.statSync(ownFile).mode & 0o777, 0o600, 'readable only by the user');
+      step('all projects: this window publishes its project (folders, labels, seen, transcript folders) for the other windows');
+
+      // opening a session of another project: never here — a request for its window, its window to the front
+      const opened: string[] = [];
+      const windows: string[] = [];
+      api.setOpener(async (id) => {
+        opened.push(id);
+      });
+      api.setWindowOpener(async (uri) => {
+        windows.push(uri.toString());
+      });
+      const requests = () => fs.readdirSync(hub.requestsDir!).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(hub.requestsDir!, n), 'utf8')));
+      const clearRequests = () => {
+        for (const n of fs.readdirSync(hub.requestsDir!)) fs.rmSync(path.join(hub.requestsDir!, n), { force: true });
+      };
+      await vscode.commands.executeCommand(x1Item.command!.command, ...(x1Item.command!.arguments ?? []));
+      assert.equal(opened.length, 0, 'not opened in this window');
+      assert.deepEqual(windows, [vscode.Uri.file(billing.cwd).toString()], 'its window brought to the front (or opened)');
+      assert.deepEqual(requests().map((r) => [r.project, r.session]), [[billingKey, xid(1)]], 'a request for its window');
+      await sleep(600);
+      assert.equal(requests().length, 1, 'not taken by this window');
+      clearRequests();
+      // a request for this window's project: taken at once, the session opened here
+      writeRequest(hub.requestsDir!, store.ownProject!.key, c.id, Date.now());
+      await until(() => opened.includes(c.id), 'a request for this project is taken and opened', 5000);
+      assert.deepEqual(requests(), [], 'claimed and removed');
+      assert.equal(api.provider.getTreeItem(provider.sessionNode(c.id)).command?.command, 'sessionTree.open');
+      // the second line and a sub-agent row of another project's session open it in its window too
+      await vscode.commands.executeCommand('sessionTree.showSecondLine');
+      await until(() => provider.secondLineOn, 'second line on');
+      const x3 = provider.xsessionNode(billingKey, xid(3));
+      const x3Line = provider.getChildren(x3)[0];
+      assert.equal(x3Line.kind, 'xline');
+      const x3LineItem = provider.getTreeItem(x3Line);
+      assert.deepEqual([x3LineItem.label, iconId(x3LineItem)], ['Bash', 'terminal'], 'the second line under another project\'s session');
+      assert.match(x3LineItem.id!, /^p:[0-9a-f]{16}\/l:/);
+      assert.match(provider.getTreeItem(x3).id!, /^p:[0-9a-f]{16}\/s:.*:line$/);
+      windows.length = 0;
+      await vscode.commands.executeCommand(x3LineItem.command!.command, ...(x3LineItem.command!.arguments ?? []));
+      assert.deepEqual(opened, [c.id], 'still nothing of another project opened here');
+      assert.deepEqual(requests().map((r) => r.session), [xid(3)]);
+      clearRequests();
+      await vscode.commands.executeCommand('sessionTree.hideSecondLine');
+      await until(() => !provider.secondLineOn, 'second line off');
+      // Copy Session ID works on another project's session; Set Label does nothing there
+      await vscode.commands.executeCommand('sessionTree.copyId', x1);
+      assert.equal(await vscode.env.clipboard.readText(), xid(1));
+      step('all projects: a session of another project opens in its window (a request + vscode.openFolder), never here; a request for this project is taken');
+
+      // go to next waiting covers the other projects; a jump there opens nothing here
+      windows.length = 0;
+      opened.length = 0;
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await until(() => api.view.visible, 'view visible');
+      for (let i = 0; i < 8 && !windows.length; i++) await vscode.commands.executeCommand('sessionTree.nextAttention');
+      assert.ok(windows.length, 'reached the waiting session of another project');
+      assert.ok(!opened.includes(xid(1)));
+      assert.ok(requests().some((r) => r.session === xid(1) && r.project === billingKey));
+      clearRequests();
+      await sleep(800); // the jump revealed the row: VS Code opened billing-service
+      assert.equal(provider.isProjectCollapsed(billingNode), false, 'opened rows are remembered');
+      step('all projects: Go to Next Session Waiting for You reaches the other projects');
+
+      // remembered per project: collapse all, then this window's project comes up closed after a redraw
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await vscode.commands.executeCommand('workbench.actions.treeView.sessionTree.view.collapseAll');
+      await until(() => provider.isProjectCollapsed(own), 'own project collapsed: remembered');
+      assert.ok(api.viewState.keys('p:').includes(`p:${store.ownProject!.hash}`));
+      assert.ok(!api.viewState.keys('p:').includes(`p:${hashKey(billingKey)}`), 'closed is the default of other projects: nothing kept');
+      assert.equal(iconFile(provider.getTreeItem(own)), 'waiting-dark.svg', "closed: what is going on inside (Session B waits)");
+      await api.view.reveal(provider.sessionNode(b.id), { select: false, focus: false }); // opens the project, Work and Sub
+      await until(() => !provider.isProjectCollapsed(own) && store.state.collapsed[work] === false, 'open again');
+      assert.ok(!api.viewState.keys('p:').includes(`p:${store.ownProject!.hash}`), 'back to the default: forgotten');
+      step('all projects: a collapsed project is remembered (view state); reveal opens it');
+
+      // a session of another project that starts now shows with its first hook event
+      const late = otherProject('edge-proxy', [{ n: 8, title: 'Cache headers', ago: 1000, event: 'UserPromptSubmit' }]);
+      await until(() => store.others().some((p) => p.name === 'edge-proxy'), 'a new project with a working session', 5000);
+      assert.equal(store.lookup(xid(8))?.status, 'running');
+      assert.ok(late);
+      step('all projects: a project that starts working is listed on its first hook event');
+
+      // off again: the tree as before, the published file says "closed", nothing watched
+      await api.view.reveal(cNode, { select: true, focus: false });
+      await until(cSelected, 'Session C selected');
+      treeEvents.length = 0;
+      await vscode.commands.executeCommand('sessionTree.hideAllProjects');
+      assert.equal(cfg().inspect('showAllProjects')?.globalValue, undefined, 'back to the default: no entry left in the user settings');
+      await until(() => !provider.allProjectsOn, 'off');
+      await sleep(800);
+      assert.equal(treeEvents.filter((e) => e === undefined).length, 1, 'turning it off: one full refresh');
+      await until(cSelected, 'Session C still selected at the top level', 5000);
+      assert.deepEqual(provider.getChildren().map((n) => n.kind), rootOff.map((n) => n.kind));
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'project'));
+      assert.deepEqual(store.others(), []);
+      assert.deepEqual(store.counts(), countsOff);
+      assert.equal(hub.enabled, false);
+      assert.equal(readPublished(ownFile)?.pid, undefined, 'the published file stays, without the pid: no window takes requests for it');
+      assert.equal(provider.getParent(provider.sessionNode(c.id)), undefined);
+      listener.dispose();
+      step('all projects: off — the tree as before, the published file says "closed"');
     }
 
     // persisted state survives a reload of the model
