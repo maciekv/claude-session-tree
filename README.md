@@ -66,7 +66,7 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
 
 ## How it works
 
-- Sessions are read from Claude Code's own transcripts (`~/.claude/projects/…`), only for the folder opened in the current window. Read: the title, the time of the last message, the git branch, your last prompt and the first ~280 characters of Claude's last reply (for the tooltip — turn off with `sessionTree.showConversationInTooltip`), and — to know when a sub-agent ends — the ids of agents moved to the background and Claude Code's notices that a background task ended (id and status only). Only the beginning and the end of each file are read.
+- Sessions are read from Claude Code's own transcripts (`~/.claude/projects/…`), only for the folder opened in the current window (with All Projects on, also for the other projects with recent activity). Read: the title, the time of the last message, the git branch, your last prompt and the first ~280 characters of Claude's last reply (for the tooltip — turn off with `sessionTree.showConversationInTooltip`), and — to know when a sub-agent ends — the ids of agents moved to the background and Claude Code's notices that a background task ended (id and status only). Only the beginning and the end of each file are read.
 - Live status comes from [Claude Code hooks](https://code.claude.com/docs/en/hooks). On first start the extension offers to add them to `~/.claude/settings.json` (on Windows, `%USERPROFILE%\.claude\settings.json`):
   - a backup of `settings.json` is saved next to it (`settings.json.session-tree-<time>-<id>.bak`),
   - your existing hooks are kept,

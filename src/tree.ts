@@ -346,12 +346,12 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   /**
    * Shows every project (one row each, this window's first) or only this window's sessions: one
-   * full refresh. This window's rows get another parent then, and VS Code drops their selection:
-   * a selected session is selected again.
+   * full refresh. This window's rows get another parent but keep their ids, and VS Code keeps their
+   * selection (1.90 and current): nothing to select again (a pending re-select could pick a row
+   * the user left later).
    */
   setAllProjects(on: boolean): void {
     if (on === this.allOn) return;
-    const own = this.store.all().map((v) => v.id);
     this.allOn = on;
     if (!on) {
       // the other projects' rows are gone: forget them (they come back as new rows)
@@ -360,7 +360,6 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       for (const k of [...this.agentRowIds]) if (k.includes('\u0000')) this.agentRowIds.delete(k);
     }
     this.onStoreChange(); // the top level has the setting: a full refresh
-    this.switched.fire(own);
   }
 
   /**

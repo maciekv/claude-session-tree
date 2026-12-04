@@ -96,6 +96,11 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
     return this.on;
   }
 
+  /** Folders watched now (two while on, none while off) and whether the timer runs. */
+  get activity(): { watchers: number; timer: boolean } {
+    return { watchers: this.watchers.size, timer: !!this.ticker };
+  }
+
   get projectsDir(): string | undefined {
     return this.root && path.join(this.root, core.PROJECTS_DIR);
   }

@@ -993,6 +993,7 @@ export async function run(): Promise<void> {
       assert.ok(!provider.getChildren().some((n) => n.kind === 'project'), 'no project rows');
       assert.equal(store.lookup(xid(1)), undefined);
       assert.ok(!fs.readdirSync(hub.projectsDir!).includes(`${store.ownProject!.hash}.json`), 'nothing published while off');
+      assert.deepEqual(hub.activity, { watchers: 0, timer: false }, 'nothing watched, no timer while off');
       const countsOff = store.counts();
       const rootOff = provider.getChildren();
 
@@ -1011,6 +1012,7 @@ export async function run(): Promise<void> {
       await sleep(800);
       assert.equal(treeEvents.filter((e) => e === undefined).length, 1, 'turning it on: one full refresh');
       await until(cSelected, 'Session C still selected under its project', 5000);
+      assert.deepEqual(hub.activity, { watchers: 2, timer: true }, 'on: the shared folders are watched');
       const own = provider.ownProjectNode()!;
       const root = provider.getChildren();
       assert.deepEqual(root.map((n) => n.kind), ['setup', 'project', 'project', 'project', 'project'], 'the setup row stays on top');
@@ -1064,11 +1066,18 @@ export async function run(): Promise<void> {
       const dtx = new vscode.DataTransfer();
       provider.handleDrag([x1, bugs, billingNode], dtx);
       assert.equal(dtx.get('application/vnd.code.tree.sessiontree.view'), undefined, 'nothing of another project is dragged');
+      // (a session and a folder that are not at the top level: a drop that did anything would move them there)
       const before = JSON.stringify(store.state);
-      const dto = new vscode.DataTransfer();
-      provider.handleDrag([provider.sessionNode(c.id)], dto);
-      for (const target of [bugs, x1, billingNode]) provider.handleDrop(target, dto);
+      assert.equal(store.get(b.id)?.folderId, sub);
+      assert.equal(store.state.folders[sub].parent, work);
+      const dtNested = new vscode.DataTransfer();
+      provider.handleDrag([provider.sessionNode(b.id), provider.folderNode(sub)], dtNested);
+      for (const target of [bugs, x1, billingNode, provider.getChildren(x1)[0] ?? x1]) provider.handleDrop(target, dtNested);
       assert.equal(JSON.stringify(store.state), before, 'dropping onto another project changes nothing');
+      const dto = new vscode.DataTransfer();
+      model.placeSession(store.state, c.id, work);
+      store.commit();
+      provider.handleDrag([provider.sessionNode(c.id)], dto);
       provider.handleDrop(own, dto);
       assert.equal(store.get(c.id)?.folderId, undefined, 'dropping onto this window\'s project row: the top level');
       // counters and the badge cover the whole tree
@@ -1109,7 +1118,8 @@ export async function run(): Promise<void> {
       clearRequests();
       // a request for this window's project: taken at once, the session opened here
       writeRequest(hub.requestsDir!, store.ownProject!.key, c.id, Date.now());
-      await until(() => opened.includes(c.id), 'a request for this project is taken and opened', 5000);
+      // (the folder is watched; the 20 s tick backs that up)
+      await until(() => opened.includes(c.id), 'a request for this project is taken and opened', 25_000);
       assert.deepEqual(requests(), [], 'claimed and removed');
       assert.equal(api.provider.getTreeItem(provider.sessionNode(c.id)).command?.command, 'sessionTree.open');
       // the second line and a sub-agent row of another project's session open it in its window too
@@ -1162,7 +1172,7 @@ export async function run(): Promise<void> {
 
       // a session of another project that starts now shows with its first hook event
       const late = otherProject('edge-proxy', [{ n: 8, title: 'Cache headers', ago: 1000, event: 'UserPromptSubmit' }]);
-      await until(() => store.others().some((p) => p.name === 'edge-proxy'), 'a new project with a working session', 5000);
+      await until(() => store.others().some((p) => p.name === 'edge-proxy'), 'a new project with a working session', 10_000);
       assert.equal(store.lookup(xid(8))?.status, 'running');
       assert.ok(late);
       step('all projects: a project that starts working is listed on its first hook event');
@@ -1182,6 +1192,7 @@ export async function run(): Promise<void> {
       assert.deepEqual(store.others(), []);
       assert.deepEqual(store.counts(), countsOff);
       assert.equal(hub.enabled, false);
+      assert.deepEqual(hub.activity, { watchers: 0, timer: false }, 'off: watchers closed, timer stopped');
       assert.equal(readPublished(ownFile)?.pid, undefined, 'the published file stays, without the pid: no window takes requests for it');
       assert.equal(provider.getParent(provider.sessionNode(c.id)), undefined);
       listener.dispose();

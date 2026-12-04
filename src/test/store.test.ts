@@ -658,5 +658,13 @@ test('store, all projects: a session opened from here counts as seen at once; a 
   e.hook(dir, 11, 'UserPromptSubmit', 0);
   s.refresh();
   assert.equal(s.lookup(OTHER(11))?.title, 'Brand new there');
+  // so does a project whose transcript folder did not exist at the last listing (no 20 s wait)
+  const fresh = e.project(path.join(e.root, 'edge-proxy'), [{ n: 12, title: 'Cache headers', ago: 1000 }]);
+  s.refresh();
+  assert.equal(s.lookup(OTHER(12)), undefined, 'without a hook event: found at the next listing');
+  e.hook(fresh, 12, 'UserPromptSubmit', 0);
+  s.refresh();
+  assert.equal(s.lookup(OTHER(12))?.status, 'running', 'its first hook event lists it at once');
+  assert.ok(s.others().some((p) => p.name === 'edge-proxy'));
   s.dispose();
 });
