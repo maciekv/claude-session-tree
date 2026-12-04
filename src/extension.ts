@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { attentionOrder, nextInCycle } from './core/attention';
 import { PREVIOUS_IDS } from './core/carry';
 import { redact } from './core/diagnostics';
+import { GIT_FOR_WINDOWS_URL } from './core/gitbash';
 import * as hooks from './core/hooks';
 import * as model from './core/model';
 import { settingsFile } from './core/paths';
@@ -9,6 +10,7 @@ import { Reselect } from './core/reselect';
 import { checkSetup, SetupReport } from './diagnostics';
 import { SessionStore } from './store';
 import { escapeMd, Node, SessionDecorations, SessionTreeProvider } from './tree';
+import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
 const CLAUDE_NEW_SESSION = 'claude-vscode.editor.open';
@@ -463,8 +465,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   });
 
   reg('sessionTree.installHooks', async () => {
-    if (process.platform === 'win32') {
-      void vscode.window.showWarningMessage('Live status needs a POSIX shell (macOS / Linux / WSL). Windows support is planned.');
+    if (process.platform === 'win32' && !gitBashHere().path) {
+      offerGitForWindows(true);
       return;
     }
     const ok = await vscode.window.showInformationMessage(
@@ -517,7 +519,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   });
 
   // Hooks from an older version of this extension: update only our own entries (backup next to settings.json).
-  if (process.platform !== 'win32') {
+  // Also on Windows without Git Bash: older entries lack onFailure "continue" (see hooks.hookEntry).
+  {
     const file = settingsFile();
     try {
       const up = hooks.upgradeOnStart(file);
@@ -530,7 +533,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       } else if (up) {
         log.info(`Updated ${up.changed} hook(s) from an older version (v${up.from} → v${hooks.HOOK_VERSION})`);
         hooksOn = checkHooks();
-        const news = up.from < 2 ? ' They now also keep the latest event of each sub-agent for a day, readable only by you.' : '';
+        const news =
+          up.from < 2
+            ? ' They now also keep the latest event of each sub-agent for a day, readable only by you.'
+            : up.from < 3
+              ? ' They are lighter now: each event starts two small programs instead of about nine.'
+              : '';
         void vscode.window.showInformationMessage(
           `Session Tree: updated its ${up.changed} Claude Code hook${up.changed === 1 ? '' : 's'} to the new version (backup saved next to settings.json).${news}`,
         );
@@ -549,13 +557,17 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   offerToUninstallEarlierCopies(ctx, log, !!store.carriedFrom);
 
   // A settings.json that links to a missing file or cannot be written cannot get the hooks: Check Setup says so instead.
-  if (!hooksOn && process.platform !== 'win32' && !ctx.globalState.get(PROMPT_DISMISSED_KEY) && !hooks.danglingLink(settingsFile()) && !hooks.notWritable(settingsFile())) {
-    void vscode.window
-      .showInformationMessage('Session Tree: install Claude Code hooks to see which sessions are working, waiting for you or done?', 'Install…', 'Not now', "Don't ask again")
-      .then((pick) => {
-        if (pick === 'Install…') void vscode.commands.executeCommand('sessionTree.installHooks');
-        if (pick === "Don't ask again") void ctx.globalState.update(PROMPT_DISMISSED_KEY, true);
-      });
+  if (!hooksOn && !ctx.globalState.get(PROMPT_DISMISSED_KEY) && !hooks.danglingLink(settingsFile()) && !hooks.notWritable(settingsFile())) {
+    if (process.platform === 'win32' && !gitBashHere().path) {
+      offerGitForWindows(false, ctx);
+    } else {
+      void vscode.window
+        .showInformationMessage('Session Tree: install Claude Code hooks to see which sessions are working, waiting for you or done?', 'Install…', 'Not now', "Don't ask again")
+        .then((pick) => {
+          if (pick === 'Install…') void vscode.commands.executeCommand('sessionTree.installHooks');
+          if (pick === "Don't ask again") void ctx.globalState.update(PROMPT_DISMISSED_KEY, true);
+        });
+    }
   }
   return {
     store,
@@ -566,6 +578,21 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       openSession = fn;
     },
   };
+}
+
+/**
+ * Live status on Windows needs Git for Windows: Claude Code runs hooks in its Git Bash. `asked`:
+ * the user chose Install (a warning); otherwise the first-start offer (with "Don't ask again").
+ */
+function offerGitForWindows(asked: boolean, ctx?: vscode.ExtensionContext): void {
+  const text =
+    'Session Tree: live status (working, waiting for you, done) needs Git for Windows — Claude Code runs hooks in its Git Bash, and it is not installed here. ' +
+    'Install it, restart VS Code, then install the hooks. Folders and labels work without it.';
+  const picks = asked ? ['Get Git for Windows'] : ['Get Git for Windows', 'Not now', "Don't ask again"];
+  void (asked ? vscode.window.showWarningMessage : vscode.window.showInformationMessage)(text, ...picks).then((pick) => {
+    if (pick === 'Get Git for Windows') void vscode.env.openExternal(vscode.Uri.parse(GIT_FOR_WINDOWS_URL));
+    if (pick === "Don't ask again" && ctx) void ctx.globalState.update(PROMPT_DISMISSED_KEY, true);
+  });
 }
 
 /**

@@ -1096,7 +1096,7 @@ test('sub-agents: the start time is when the transcript began, also when first s
 });
 
 test('hook command: its text and events are tied to its version (a change needs a new HOOK_VERSION)', () => {
-  const known: Record<number, string> = { 2: '224a2c695dc67f9f8de28c234282454ee00b93b7e24844bf09c8a89f3996f08a' };
+  const known: Record<number, string> = { 2: '224a2c695dc67f9f8de28c234282454ee00b93b7e24844bf09c8a89f3996f08a', 3: '144aaa92d8f7de135531f06ddb4bf8253d8565ee63772facd62c517ad85e27a6' };
   const hash = require('node:crypto').createHash('sha256').update(hooks.HOOK_COMMAND).update('\n').update(JSON.stringify(hooks.HOOK_SPECS)).digest('hex');
   assert.equal(hash, known[hooks.HOOK_VERSION], 'changing the command, an event or a matcher? bump HOOK_VERSION and add its hash here, so installed hooks get it');
 });

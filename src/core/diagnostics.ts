@@ -2,6 +2,7 @@ import { spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { hookEnv } from './gitbash';
 import * as hooks from './hooks';
 import { encodeProjectPath } from './paths';
 import { HookEvent, parseHookPayload } from './status';
@@ -53,16 +54,19 @@ export function formatReport(header: string[], checks: Check[], footer: string[]
 }
 
 /**
- * Runs the hook command the way Claude Code does (sh -c, the event on stdin) against a
- * throw-away folder: proves a POSIX shell is there and the hook writes its state file.
+ * Runs the hook command the way Claude Code does (sh -c, or Git Bash's bash.exe -c on Windows,
+ * the event on stdin) against a throw-away folder: proves the shell is there and the hook writes
+ * its state file. `ms`: the first event (one run of the hook).
  */
-export function hookSmokeTest(command = hooks.HOOK_COMMAND): { ok: boolean; ms: number; error?: string } {
+export function hookSmokeTest(command = hooks.HOOK_COMMAND, shell = 'sh'): { ok: boolean; ms: number; error?: string } {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'session-tree-check-'));
   try {
     const sid = '00000000-0000-4000-8000-0000000c4ec5';
     const payload = JSON.stringify({ session_id: sid, hook_event_name: 'UserPromptSubmit', transcript_path: path.join(tmp, 'x.jsonl'), cwd: tmp });
     const t0 = Date.now();
-    const r = spawnSync('sh', ['-c', command], { input: payload, env: { ...process.env, CLAUDE_CONFIG_DIR: tmp }, encoding: 'utf8', timeout: 5000 });
+    const env = shell === 'sh' ? { ...process.env } : hookEnv(shell, process.env);
+    env.CLAUDE_CONFIG_DIR = tmp;
+    const r = spawnSync(shell, ['-c', command], { input: payload, env, encoding: 'utf8', timeout: 5000, windowsHide: true });
     const ms = Date.now() - t0;
     if (r.error) return { ok: false, ms, error: r.error.message };
     if (r.status !== 0) return { ok: false, ms, error: `exit code ${r.status}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}` };
@@ -72,7 +76,7 @@ export function hookSmokeTest(command = hooks.HOOK_COMMAND): { ok: boolean; ms: 
     if (process.platform !== 'win32' && (fs.statSync(file).mode & 0o077) !== 0) return { ok: false, ms, error: 'the state file is readable by other users' };
     // a sub-agent's event goes to its own file and leaves the session's alone
     const agent = JSON.stringify({ session_id: sid, agent_id: 'c4ec5a', agent_type: 'Explore', hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: {} });
-    const ra = spawnSync('sh', ['-c', command], { input: agent, env: { ...process.env, CLAUDE_CONFIG_DIR: tmp }, encoding: 'utf8', timeout: 5000 });
+    const ra = spawnSync(shell, ['-c', command], { input: agent, env, encoding: 'utf8', timeout: 5000, windowsHide: true });
     if (ra.status !== 0 || ra.stdout) return { ok: false, ms, error: `a sub-agent event failed${ra.stderr ? `: ${ra.stderr.trim().slice(0, 200)}` : ''}` };
     const agentFile = path.join(tmp, 'session-tree', 'state', `${sid}.agents`, 'c4ec5a.json');
     if (!fs.existsSync(agentFile) || fs.readFileSync(agentFile, 'utf8') !== agent) return { ok: false, ms, error: 'the sub-agent state file was not written' };

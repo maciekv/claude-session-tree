@@ -372,6 +372,9 @@ export class SessionStore implements vscode.Disposable {
       // an empty folder unchanged for a day goes (the hook's mkdir -p does not touch an existing
       // folder, so a shorter wait could remove it under the hook's write — which the hook retries)
       if (!names.length && !all.some((n) => n.endsWith('.ask')) && now - subSt.mtimeMs > AGENT_FILE_TTL_MS) {
+        // its watcher first: on Windows a folder removed while a watcher holds it stays "pending
+        // delete" until the watcher closes, and the hook could not make it again meanwhile
+        this.unwatch(sub);
         try {
           fs.rmdirSync(sub);
           listed.delete(sub);

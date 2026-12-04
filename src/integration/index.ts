@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { findGitBash, hookEnv } from '../core/gitbash';
 import { HOOK_COMMAND } from '../core/hooks';
 import * as model from '../core/model';
 import type { Api } from '../extension';
@@ -601,10 +602,13 @@ export async function run(): Promise<void> {
     // session's own; the session's own question after it does get there
     {
       const sessionFile = path.join(stateDir, `${c.id}.json`);
+      const gitBash = process.platform === 'win32' ? findGitBash({ env: process.env, exists: (f) => fs.existsSync(f) }).path : undefined;
+      if (process.platform === 'win32') assert.ok(gitBash, 'Git Bash on the Windows runner');
+      const shell = gitBash ?? '/bin/sh';
       const hook = (event: string, extra: Record<string, unknown> = {}) => {
         const input = JSON.stringify({ session_id: c.id, transcript_path: '/x.jsonl', cwd: '/x', hook_event_name: event, ...extra });
-        // Windows: the sh of Git for Windows (as Claude Code runs hooks there)
-        const r = spawnSync(process.platform === 'win32' ? 'sh' : '/bin/sh', ['-c', HOOK_COMMAND], { input, env: { ...process.env, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, timeout: 5000 });
+        // Windows: Git Bash, found and started as Claude Code does (its folder first on PATH)
+        const r = spawnSync(shell, ['-c', HOOK_COMMAND], { input, env: { ...(gitBash ? hookEnv(gitBash, process.env) : process.env), CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }, timeout: 5000 });
         assert.equal(r.status, 0, `hook ${event}`);
       };
       const own = () => JSON.parse(fs.readFileSync(sessionFile, 'utf8')).hook_event_name;
@@ -679,7 +683,7 @@ export async function run(): Promise<void> {
     assert.match(r, /^Session Tree for Claude Code \S+ — Check Setup/);
     assert.match(r, /✗ Claude Code for VS Code is not installed/, 'test instance runs without Claude Code');
     assert.match(r, /⚠ Live-status hooks are not installed/);
-    if (process.platform === 'win32') assert.match(r, /⚠ Live status needs a POSIX shell/);
+    if (process.platform === 'win32') assert.match(r, /✓ The hook runs on this machine — Git Bash \(default folder: C:\\Program Files\\Git\\bin\\bash\.exe\), \d+ ms/);
     else assert.match(r, /✓ The hook runs on this machine — sh, \d+ ms/);
     assert.match(r, /· Last hook event .* — Stop/, 'newest event = the Stop written by the watcher step');
     assert.match(r, /✓ Transcripts: .* — \d+ sessions, \d+ with a title/);

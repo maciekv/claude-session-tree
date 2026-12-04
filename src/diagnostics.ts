@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { Check, formatReport, hookBlockers, hookSmokeTest, latestEvent, managedSettingsFile, readSettingsFile, redact, SettingsSource, settingsChecks, summarize } from './core/diagnostics';
+import { GIT_FOR_WINDOWS_URL } from './core/gitbash';
 import * as hooks from './core/hooks';
 import { tabShowsTitle } from './core/model';
 import { claudeHome, settingsFile, stateDir } from './core/paths';
@@ -9,6 +10,7 @@ import { listTranscripts, TranscriptCache } from './core/transcripts';
 import { agoText } from './core/time';
 import type { SessionStore } from './store';
 import type { SessionTreeProvider } from './tree';
+import { gitBashHere } from './windows';
 
 const CLAUDE_EXTENSION = 'anthropic.claude-code';
 const OPEN_COMMAND = 'claude-vscode.primaryEditor.open';
@@ -78,7 +80,26 @@ export async function checkSetup(ctx: vscode.ExtensionContext, store: SessionSto
   for (const b of hookBlockers(sources)) add('fail', 'Hooks are switched off', b, 'Remove the setting (managed settings: ask whoever manages this machine).');
 
   if (process.platform === 'win32') {
-    add('warn', 'Live status needs a POSIX shell', 'Windows is not supported yet (WSL works)');
+    const bash = gitBashHere();
+    if (bash.ignored) {
+      add('warn', 'CLAUDE_CODE_GIT_BASH_PATH is not used', `${bash.ignored} is not a bash.exe or sh.exe at a full path that exists — Claude Code ignores it too`, 'Fix the path in the env of Claude Code settings or in your environment, or remove it.');
+    }
+    if (bash.path) {
+      const smoke = hookSmokeTest(hooks.HOOK_COMMAND, bash.path);
+      add(
+        smoke.ok ? 'ok' : 'fail',
+        smoke.ok ? 'The hook runs on this machine' : 'The hook does not run on this machine',
+        smoke.ok ? `Git Bash (${bash.via}: ${bash.path}), ${smoke.ms} ms` : `Git Bash (${bash.path}): ${smoke.error}`,
+        smoke.ok ? undefined : 'Please report it with this report.',
+      );
+    } else {
+      add(
+        hooks.hasAnyOurHooks(s) ? 'fail' : 'warn',
+        'Git Bash not found',
+        'Claude Code runs hooks in Git Bash on Windows — without it, in PowerShell, where the hooks of this extension cannot run (they do not stop Claude: they are set to go on when they fail)',
+        `Install Git for Windows (${GIT_FOR_WINDOWS_URL}), then restart VS Code. Installed somewhere else? Set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe.`,
+      );
+    }
   } else {
     const smoke = hookSmokeTest();
     add(smoke.ok ? 'ok' : 'fail', smoke.ok ? 'The hook runs on this machine' : 'The hook does not run on this machine', smoke.ok ? `sh, ${smoke.ms} ms` : smoke.error, smoke.ok ? undefined : 'Check that /bin/sh works; please report it with this report.');

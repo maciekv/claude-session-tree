@@ -9,6 +9,10 @@ import * as path from 'path';
  * event of a sub-agent, <state dir>/<session id>.agents/<agent id>.json. It prints nothing and
  * always exits 0, so it can never block or change Claude's work. Its files are private to the
  * user (umask 077), like Claude Code's own transcripts.
+ *
+ * On Windows Claude Code runs it in Git Bash, where starting a program costs tens of
+ * milliseconds and the hook runs before and after every tool call: an event of a session starts
+ * two programs (cut, mv) — the rest is done by the shell itself.
  */
 export const MARKER = 'session-tree/state';
 
@@ -16,24 +20,29 @@ export const MARKER = 'session-tree/state';
  * Version of the hook command, kept in a no-op at its start. An older command of ours is
  * replaced on start; a newer one (another window or editor with a newer version) is left alone.
  */
-export const HOOK_VERSION = 2;
+export const HOOK_VERSION = 3;
 
 export const HOOK_COMMAND =
   `: session-tree-hook v${HOOK_VERSION}; ` +
   'umask 077; ' +
-  'd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-tree/state"; ' +
-  'h=$(head -c 8192); cat >/dev/null; ' +
-  `s=$(printf '%s' "$h" | LC_ALL=C grep -o '"session_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4); ` +
-  '[ -n "$s" ] || exit 0; ' +
+  // Claude Code keeps ~/.claude in %USERPROFILE% on Windows; Git Bash's HOME can be set to another folder.
+  'u=$HOME; case "$OSTYPE" in msys*|cygwin*) [ -n "$USERPROFILE" ] && u=$USERPROFILE;; esac; ' +
+  'd="${CLAUDE_CONFIG_DIR:-$u/.claude}/session-tree/state"; ' +
+  // The first 8 KB, and the rest of stdin read to its end, by one program: the event is one line.
+  'h=$(LC_ALL=C cut -b 1-8192); ' +
+  // The first "session_id" is the event's own (it comes first); a value that is not a plain id ends the hook.
+  "case \"$h\" in *'\"session_id\":\"'*) s=${h#*\\\"session_id\\\":\\\"}; s=${s%%\\\"*};; *) exit 0;; esac; " +
+  "case \"$s\" in ''|*[!0-9A-Za-z_-]*) exit 0;; esac; " +
   // A sub-agent's events carry its agent_id before "tool_input" (so text Claude is writing cannot
   // fake one). They go to <session>.agents/<agent>.json only: the extension folds the agents'
   // statuses into the session's, so they never hide a "waiting for you" of the session itself.
   'p=${h%%\\"tool_input\\"*}; ' +
-  `a=; case "$p" in *'"agent_id":"'*) a=$(printf '%s' "$p" | LC_ALL=C grep -o '"agent_id":"[0-9A-Za-z_-]*"' | head -n 1 | cut -d'"' -f4);; esac; ` +
+  "a=; case \"$p\" in *'\"agent_id\":\"'*) a=${p#*\\\"agent_id\\\":\\\"}; a=${a%%\\\"*}; case \"$a\" in *[!0-9A-Za-z_-]*) exit 0;; esac;; esac; " +
   'if [ -n "$a" ]; then t="$d/$s.agents/$a.$$.tmp"; ' +
-  // The extension removes an empty <session>.agents folder: if that happens between mkdir and the
-  // write, both are tried once more. A temp file that is not renamed is removed.
-  'if { { mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$t"; } 2>/dev/null || { mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$t"; }; } && mv -f "$t" "$d/$s.agents/$a.json"; then ' +
+  // Written at once when the folder is there. The extension removes an empty <session>.agents
+  // folder: if that happens between mkdir and the write, both are tried once more. A temp file
+  // that is not renamed is removed.
+  'if { { printf \'%s\' "$h" > "$t"; } 2>/dev/null || { mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$t"; } 2>/dev/null || { mkdir -p "$d/$s.agents" && printf \'%s\' "$h" > "$t"; }; } && mv -f "$t" "$d/$s.agents/$a.json"; then ' +
   // When an agent ends, agent files older than a day go (also when the extension is not running).
   // When it asks for permission, <agent>.ask notes the time: Claude Code's Notification about it,
   // a few seconds later, carries no agent_id. (`true`, not `:` — a failed redirect of `:` ends sh.)
@@ -49,7 +58,7 @@ export const HOOK_COMMAND =
   // nothing: its PermissionRequest already says it waits. A quote in a string value is escaped,
   // so message text cannot fake the key.
   `case "$p" in *'"notification_type":"permission_prompt"'*) [ -n "$(find "$d/$s.agents" -name '*.ask' -mmin -1 2>/dev/null | head -n 1)" ] && exit 0;; esac; ` +
-  'mkdir -p "$d" && printf \'%s\' "$h" > "$d/$s.$$.tmp" && mv -f "$d/$s.$$.tmp" "$d/$s.json" || rm -f "$d/$s.$$.tmp"; ' +
+  '{ { printf \'%s\' "$h" > "$d/$s.$$.tmp"; } 2>/dev/null || { mkdir -p "$d" && printf \'%s\' "$h" > "$d/$s.$$.tmp"; }; } && mv -f "$d/$s.$$.tmp" "$d/$s.json" || rm -f "$d/$s.$$.tmp"; ' +
   'exit 0';
 
 /** Why the automatic update of older hooks failed in this window (for Check Setup). */
@@ -82,6 +91,16 @@ export const HOOK_SPECS: HookSpec[] = [
 
 type Settings = Record<string, any>;
 
+/**
+ * One of our hooks in settings.json. `onFailure: "continue"`: a hook that cannot run never stops
+ * Claude. On Windows without Git Bash, Claude Code runs a command in PowerShell and, before a
+ * tool call or a permission request, treats any exit but 0 or 2 as a block — so a settings.json
+ * copied from another computer would stop every tool call. Older Claude Code versions ignore the field.
+ */
+export function hookEntry(command = HOOK_COMMAND): Record<string, unknown> {
+  return { type: 'command', command, timeout: 5, onFailure: 'continue' };
+}
+
 const isOurs = (h: any): boolean => !!h && typeof h.command === 'string' && h.command.includes(MARKER);
 
 function entryHasOurs(entry: any): boolean {
@@ -111,7 +130,7 @@ export function addOurHooks(settings: Settings, command = HOOK_COMMAND): number 
     }
     const entry: Record<string, any> = {};
     if (spec.matcher !== undefined) entry.matcher = spec.matcher;
-    entry.hooks = [{ type: 'command', command, timeout: 5 }];
+    entry.hooks = [hookEntry(command)];
     list.push(entry);
     settings.hooks[spec.event] = list;
     added++;
@@ -189,6 +208,7 @@ export function upgradeOurHooks(settings: Settings, command = HOOK_COMMAND): num
         for (const h of entry.hooks) {
           if (isOurs(h) && hookVersion(h.command) < version) {
             h.command = command;
+            h.onFailure = 'continue';
             changed++;
             upgraded = true;
           }
