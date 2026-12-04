@@ -64,3 +64,33 @@ jobs:
         run: npm test
       - name: Integration test (real VS Code, fake Claude data)
         run: npm run test:integration
+
+  # The hooks in the real Claude Code (the latest from npm), against a fake API: no key, no account,
+  # nothing goes to Anthropic (scripts/e2e-claude.js). On Windows also without Git Bash, where
+  # Claude Code runs hooks in PowerShell: they must not stop anything.
+  claude:
+    name: Hooks in Claude Code (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run compile
+      - name: Claude Code (the latest, from npm)
+        run: npm install --prefix "${{ runner.temp }}/claude-code" --no-audit --no-fund @anthropic-ai/claude-code
+      - name: Hooks in Claude Code
+        run: node scripts/e2e-claude.js "${{ runner.temp }}/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+      - name: 'Windows without Git Bash: the hooks stop nothing'
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Rename-Item 'C:\Program Files\Git' 'Git-hidden'
+          node scripts/e2e-claude.js "${{ runner.temp }}\claude-code\node_modules\@anthropic-ai\claude-code\bin\claude.exe" --no-git-bash
