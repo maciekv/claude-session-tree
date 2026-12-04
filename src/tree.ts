@@ -193,14 +193,27 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
    */
   setSecondLine(on: boolean): void {
     if (on === this.lineOn) return;
-    const cutoff = this.recentCutoff();
-    const redrawn = this.store.all().filter((v) => !this.isOlder(v, cutoff)).map((v) => v.id);
+    const before = new Map(this.store.all().map((v) => [v.id, this.rowId(v.id)]));
     this.lineOn = on;
     // With the line off again, a row keeps the "agents" id only while it has agents: one drawn
     // anew without them must still switch ids with its first agent (see onStoreChange).
     this.agentRowIds = new Set(this.store.all().filter((v) => v.agents.length).map((v) => v.id));
+    const redrawn = [...before].filter(([id, rowId]) => this.rowId(id) !== rowId).map(([id]) => id);
     this.onStoreChange(); // the layout key has the setting: a full refresh
     this.switched.fire(redrawn); // a selected session row lost its selection with its id
+  }
+
+  /**
+   * The id of a session's row. VS Code applies "expanded" only to a row it has not drawn yet: a
+   * session that gets its first sub-agent is a new row for it (its own id), so the agents show at
+   * once, without scrolling. The id is kept after that: each change of it drops the row's
+   * selection and scrolls the list. With the second line the row always has a child: one id of
+   * its own while the line is on, new when the line is turned on (so VS Code applies the
+   * remembered state), kept when agents come and go.
+   */
+  private rowId(id: string, line = this.hasLine(id)): string {
+    if (line) return `s:${id}:line`;
+    return this.agentRowIds.has(id) || this.store.get(id)?.agents.length ? `s:${id}:agents` : `s:${id}`;
   }
 
   /** Does this session have the second line under it? (the line is on and the session is not in "Older") */
@@ -558,13 +571,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
           ? vscode.TreeItemCollapsibleState.Expanded
           : vscode.TreeItemCollapsibleState.None,
     );
-    // VS Code applies "expanded" only to a row it has not drawn yet: a session that gets its first
-    // sub-agent is a new row for it (its own id), so the agents show at once, without scrolling.
-    // The id is kept after that: each change of it drops the row's selection and scrolls the list.
-    // With the second line the row always has a child: one id of its own while the line is on,
-    // new when the line is turned on (so VS Code applies the remembered state), kept with agents.
     if (v?.agents.length) this.agentRowIds.add(node.id);
-    item.id = line ? `s:${node.id}:line` : this.agentRowIds.has(node.id) ? `s:${node.id}:agents` : `s:${node.id}`;
+    item.id = this.rowId(node.id, line);
     item.contextValue = 'session';
     if (!v) return item;
     item.iconPath = v.status === 'idle' ? this.idleIcon(v) : v.status === 'running' ? this.workingIcon(v.id) : this.statusIcon(v.status);
