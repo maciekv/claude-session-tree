@@ -1,0 +1,102 @@
+/**
+ * The second line under a session (setting sessionTree.showSecondLine): a row of its own, so what
+ * the session does, asks or answered last gets the whole width of the view instead of the end of
+ * a row that a narrow view cuts. Pure module: no VS Code imports, unit-tested.
+ */
+import type { ActivityKind } from './agents';
+import type { Status } from './status';
+
+/** What the line is made from — a SessionView fits as it is. */
+export interface SecondLineInput {
+  status: Status;
+  /** What the session itself does or asks (core/agents.ts sessionActivity). */
+  action?: string;
+  actionKind?: ActivityKind;
+  /** The status comes from a sub-agent, not from the session itself. */
+  viaAgents?: boolean;
+  resume?: { lastPrompt?: string; lastReply?: string; gitBranch?: string };
+}
+
+export interface SecondLineOptions {
+  /** sessionTree.showSessionActivity: tools, file names, what is asked. */
+  showActivity: boolean;
+  /** sessionTree.showConversationInTooltip: your last prompt and Claude's last reply. */
+  showConversation: boolean;
+  /** workbench.reduceMotion is "on": nothing spins. */
+  reduceMotion: boolean;
+}
+
+/** Theme colours the line uses: orange = waiting for you (as the session's icon), dimmed = past conversation. */
+export type LineColor = 'charts.orange' | 'disabledForeground';
+
+export interface SecondLine {
+  text: string;
+  /** A codicon id (ThemeIcon). */
+  icon: string;
+  color?: LineColor;
+}
+
+const WAITING: LineColor = 'charts.orange';
+const DIM: LineColor = 'disabledForeground';
+
+/** Icons of what a session does (working) or asks (waiting). */
+export const KIND_ICONS: Record<ActivityKind, string> = {
+  shell: 'terminal',
+  edit: 'edit',
+  read: 'file',
+  search: 'search',
+  web: 'globe',
+  agent: 'type-hierarchy-sub',
+  mcp: 'plug',
+  tool: 'tools',
+  permission: 'key',
+  question: 'question',
+  plan: 'checklist',
+  input: 'comment',
+};
+
+const ASKS: ReadonlySet<ActivityKind> = new Set(['permission', 'question', 'plan', 'input']);
+
+/** Markdown previews are already one line; prompts and branch names may still hold line breaks. */
+const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * What the second line of a session says, and its icon:
+ * - working / no signal with a known action → the action ("Edit tree.ts", "Run the tests");
+ * - working without one yet → "Thinking…" (or, when only a sub-agent works, that);
+ * - waiting → what it asks ("Allow? Write .env", "Question: Auth method"), or that a sub-agent asks;
+ * - otherwise where it stopped: the beginning of Claude's last reply, else your last prompt.
+ * The privacy settings hold here too: no action without showActivity, no conversation text
+ * without showConversation (the git branch then, when known).
+ */
+export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine {
+  const action = o.showActivity ? oneLine(v.action) : '';
+  const kind = action ? v.actionKind ?? 'tool' : undefined;
+  if (v.status === 'waiting') {
+    // a sub-agent asks: the session's own line (if any) is about the work it waits on, not the question
+    if (v.viaAgents) return { text: 'A sub-agent is waiting for you', icon: 'type-hierarchy-sub', color: WAITING };
+    if (action) return { text: action, icon: kind && ASKS.has(kind) ? KIND_ICONS[kind] : 'bell', color: WAITING };
+    return { text: 'Waiting for you', icon: 'bell', color: WAITING };
+  }
+  if ((v.status === 'running' || v.status === 'stale') && action) return { text: action, icon: KIND_ICONS[kind!] };
+  if (v.status === 'running') {
+    // its own turn is over (or nothing known about it) while a background agent or a workflow works
+    if (v.viaAgents) return { text: 'A sub-agent is working', icon: 'type-hierarchy-sub' };
+    return { text: 'Thinking…', icon: o.reduceMotion ? 'ellipsis' : 'loading~spin' };
+  }
+  // finished, idle, or no signal without an action: where the conversation stopped
+  if (o.showConversation) {
+    const reply = oneLine(v.resume?.lastReply);
+    if (reply) return { text: reply, icon: 'comment', color: DIM };
+    const prompt = oneLine(v.resume?.lastPrompt);
+    if (prompt) return { text: `You: ${prompt}`, icon: 'comment', color: DIM };
+    return { text: 'No messages yet', icon: 'blank' };
+  }
+  const branch = oneLine(v.resume?.gitBranch);
+  return branch ? { text: `on ${branch}`, icon: 'git-branch', color: DIM } : { text: '—', icon: 'blank' };
+}
+
+/** Compares two lines (the tree re-renders a line row only when this changes). */
+export function lineKey(l: SecondLine): string {
+  return `${l.icon}\u0001${l.color ?? ''}\u0001${l.text}`;
+}

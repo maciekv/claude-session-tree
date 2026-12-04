@@ -140,6 +140,16 @@
         "category": "Session Tree"
       },
       {
+        "command": "sessionTree.showSecondLine",
+        "title": "Show Second Line",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.hideSecondLine",
+        "title": "Hide Second Line",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.openSettings",
         "title": "Settings",
         "category": "Session Tree",
@@ -173,6 +183,16 @@
           "command": "sessionTree.refresh",
           "when": "view == sessionTree.view",
           "group": "navigation@3"
+        },
+        {
+          "command": "sessionTree.showSecondLine",
+          "when": "view == sessionTree.view && !config.sessionTree.showSecondLine",
+          "group": "6_view@1"
+        },
+        {
+          "command": "sessionTree.hideSecondLine",
+          "when": "view == sessionTree.view && config.sessionTree.showSecondLine",
+          "group": "6_view@1"
         },
         {
           "command": "sessionTree.installHooks",
@@ -295,6 +315,14 @@
         {
           "command": "sessionTree.setFolderColor",
           "when": "false"
+        },
+        {
+          "command": "sessionTree.showSecondLine",
+          "when": "!config.sessionTree.showSecondLine"
+        },
+        {
+          "command": "sessionTree.hideSecondLine",
+          "when": "config.sessionTree.showSecondLine"
         }
       ]
     },
@@ -342,6 +370,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show sub-agents (Agent tool, workflows) under their session while they work, and for a few minutes after they finish."
+        },
+        "sessionTree.showSecondLine": {
+          "type": "boolean",
+          "default": false,
+          "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), or the beginning of Claude's last reply — or your last prompt — when nothing is going on (only with \"sessionTree.showConversationInTooltip\", otherwise the git branch). Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
         },
         "sessionTree.animateWorkingTitle": {
           "type": "boolean",

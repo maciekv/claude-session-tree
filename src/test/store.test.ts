@@ -23,11 +23,13 @@ class EventEmitter<T> {
     this.listeners = [];
   }
 }
+/** sessionTree.* settings of the current test (reset by setup); missing = the default. */
+let settings: Record<string, unknown> = {};
 const vscodeStub = {
   EventEmitter,
   workspace: {
     workspaceFolders: [] as { uri: { scheme: string; fsPath: string } }[],
-    getConfiguration: () => ({ get: <T>(_key: string, fallback: T) => fallback }),
+    getConfiguration: () => ({ get: <T>(key: string, fallback: T) => (key in settings ? (settings[key] as T) : fallback) }),
   },
 };
 const load = (Module as any)._load;
@@ -46,6 +48,7 @@ function setup() {
   const folder = path.join(root, 'ws');
   fs.mkdirSync(folder, { recursive: true });
   process.env.CLAUDE_CONFIG_DIR = home;
+  settings = {};
   vscodeStub.workspace.workspaceFolders = [{ uri: { scheme: 'file', fsPath: folder } }];
   const proj = path.join(home, 'projects', encodeProjectPath(folder));
   const state = path.join(home, 'session-tree', 'state');
@@ -432,4 +435,74 @@ test('store: no workspace storage (no folder open) → no copy, nothing carried'
   s.dispose();
   assert.equal(s.carriedFrom, undefined);
   assert.equal(s.storageDir(), undefined);
+});
+
+test('store: what a session does comes with its kind; the reply of a finished one counts only with the second line', () => {
+  const e = setup();
+  const now = Date.now();
+  const transcript = path.join(e.proj, `${SID}.jsonl`);
+  const ts = new Date(now - 60_000).toISOString();
+  const write = (reply: string) => {
+    fs.writeFileSync(
+      transcript,
+      [
+        { type: 'user', timestamp: ts, message: { role: 'user', content: 'Check the form' } },
+        { type: 'assistant', timestamp: ts, gitBranch: 'main', message: { role: 'assistant', content: [{ type: 'text', text: reply }] } },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join('\n') + '\n',
+    );
+    e.touch(transcript, now - 60_000);
+  };
+  write('First answer');
+  const event = path.join(e.state, `${SID}.json`);
+  const hook = (payload: Record<string, unknown>, at: number) => {
+    fs.writeFileSync(event, JSON.stringify({ session_id: SID, transcript_path: transcript, ...payload }));
+    e.touch(event, at);
+  };
+  hook({ hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: { file_path: '/x/.env' } }, now - 30_000);
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.get(SID)?.action, 'Allow? Write .env');
+  assert.equal(s.get(SID)?.actionKind, 'permission');
+  // the notification that follows names only the tool: the request's line and kind stay
+  hook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Write' }, now - 20_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.action, s.get(SID)?.actionKind], ['Allow? Write .env', 'permission']);
+  hook({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'npm test', description: 'Run the tests' } }, now - 10_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.action, s.get(SID)?.actionKind], ['running', 'Run the tests', 'shell']);
+  // the turn ends: no action, no kind
+  hook({ hook_event_name: 'Stop' }, now - 5_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.action, s.get(SID)?.actionKind], ['done', undefined, undefined]);
+  let fired = 0;
+  s.onDidChange(() => fired++);
+  write('Second answer');
+  s.refresh();
+  assert.equal(fired, 0, 'without the second line nothing shows the reply');
+  settings.showSecondLine = true;
+  s.refresh(); // the setting itself changes what counts (the extension refreshes on it)
+  fired = 0;
+  write('Third answer');
+  s.refresh();
+  assert.equal(s.get(SID)?.resume?.lastReply, 'Third answer');
+  assert.equal(fired, 1, 'with it, the new reply of a finished session is a change');
+  s.refresh();
+  assert.equal(fired, 1, 'and only once');
+  s.dispose();
+});
+
+test('store: no action and no kind with showSessionActivity off', () => {
+  const e = setup();
+  const now = Date.now();
+  e.session(now - 60_000);
+  fs.writeFileSync(path.join(e.state, `${SID}.json`), JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/x/a.ts' } }));
+  e.touch(path.join(e.state, `${SID}.json`), now - 10_000);
+  settings.showSessionActivity = false;
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'running');
+  assert.deepEqual([s.get(SID)?.action, s.get(SID)?.actionKind], [undefined, undefined]);
+  s.dispose();
 });

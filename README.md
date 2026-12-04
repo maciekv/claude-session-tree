@@ -6,6 +6,7 @@ Keep many Claude Code sessions under control in VS Code: folders, labels, and th
 
 - **Folders** — nested, drag & drop, in colour. A collapsed folder shows the most urgent state inside it.
 - **Live status** — working, waiting for you, finished, no signal. Next to the title: what a working session is doing now, what a waiting one asks.
+- **Second line** (optional) — the same in a row of its own under the title, where a narrow view does not cut it; for a finished session, the beginning of Claude's last reply.
 - **Sub-agents** under their session — what each one is doing now, and for how long.
 - **Labels** — board columns (To do … Done) or your own, shown as the colour of the name.
 - **Next session waiting for you** — <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) or a click on the status bar counter.
@@ -46,6 +47,12 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - dashed amber outline — no signal for a while (Claude Code may have stopped)
 
   Next to the title of a working session: what it is doing now, the same short line as a sub-agent's, a shell command by its description alone ("Run the tests", "Edit tree.ts"). Next to a waiting one: what it asks — "Allow? Write .env", "Question: Auth method" (the question's short header), "Plan to approve". It comes before the label: a narrow view cuts the end of the line, and the label still shows as the colour of the name. Turn off with `sessionTree.showSessionActivity`.
+- **Second line** — off by default: **… → Show Second Line** in the view (or `sessionTree.showSecondLine`). Each session then gets a row of its own right under its title, before its sub-agents, with the whole width of the view; the title keeps only the label. It says:
+  - working: what it is doing now ("Edit tree.ts", "Run the tests"), or "Thinking…" right after your prompt;
+  - waiting, in orange: what it asks ("Allow? Write .env", "Question: Auth method", "Plan to approve"), or "A sub-agent is waiting for you";
+  - finished or idle: the beginning of Claude's last reply, or "You: …" with your last prompt when there is no reply yet.
+
+  An icon tells what kind of thing it is: a shell command, an edit, a file read, a search, a web page, a sub-agent, an MCP tool; a permission, a question, a plan. A click opens the session. Sessions under **Older** have no second line. A session you collapse stays collapsed, also after a reload. The line follows the same privacy settings: what a session does only with `sessionTree.showSessionActivity`, the reply and the prompt only with `sessionTree.showConversationInTooltip` (otherwise the git branch). It puts conversation text in the tree, not just in a tooltip: turn it off on a shared screen.
 - **Sub-agents** — when Claude starts agents (the Agent tool, workflows), the session opens up and shows them: what each one is for, its kind or workflow phase, what it is doing now ("Bash: Run the tests", "Edit tree.ts") and for how long. They have their own icon — one bubble with "typing" dots instead of the two bubbles of a session; one that needs your permission shows "?", finished ones get a grey check and fold away after a few minutes. Workflow and background agents stay listed until they really end, also after the session's turn is over. The session waits for you when one of its agents does, and works while one of them works. Turn off with `sessionTree.showSubagents`.
 - **Labels** — shown next to the session and as the colour of its name. Only the stages where something is happening are coloured: To do keeps the normal text colour, Done is dimmed, and orange / green are left to the live status. Every label can be renamed, recoloured or deleted (*Manage Labels…*); a new label asks for its colour.
 - **Next session waiting for you** — questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
@@ -58,9 +65,9 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - a backup of `settings.json` is saved next to it (`settings.json.session-tree-<time>-<id>.bak`),
   - your existing hooks are kept,
   - each hook is one shell command that writes the latest event of a session to `~/.claude/session-tree/state/<session id>.json` (first 8 KB, overwritten every time), prints nothing and always exits 0 — and is set to let Claude go on if it ever cannot run. Events of a sub-agent go to `<session id>.agents/<agent id>.json` instead, and never change the session's file; when a sub-agent ends, the hook removes such files older than a day, also when VS Code is not running (an agent asking for permission also leaves an empty `<agent id>.ask` file, so Claude Code's notification about it, which comes without the agent's id, does not replace the session's own event). All of them are readable only by you, like Claude Code's own transcripts.
-- Sub-agents: their description and kind come from Claude Code's `subagents/*.meta.json` next to the transcript. For what an agent is doing, the tree shows only the name of the file it works on and, for a shell command, the one-line description that comes with it (up to 48 characters), or just its program when there is none. It never shows the command line. The Grep and WebSearch tools show only their name, WebFetch only the host name of the page, Glob only the last part of its pattern, and MCP tools their server and tool name. A shell command's description and an agent's own description are free text that Claude writes: they can name what is searched for, a file or a folder, and recent Claude Code versions search with shell commands (`grep`, `rg`, `find`) rather than the Grep tool. The line next to a working or waiting session follows the same rules; of a question it shows only its short header, never the question. On a shared screen, set `sessionTree.showSubagents` and `sessionTree.showSessionActivity` to `false`: no agent rows, no agent descriptions and nothing about what sessions and agents are doing; sessions keep their title and status. Also set `sessionTree.showConversationInTooltip` to `false` to hide your last prompt and Claude's reply.
+- Sub-agents: their description and kind come from Claude Code's `subagents/*.meta.json` next to the transcript. For what an agent is doing, the tree shows only the name of the file it works on and, for a shell command, the one-line description that comes with it (up to 48 characters), or just its program when there is none. It never shows the command line. The Grep and WebSearch tools show only their name, WebFetch only the host name of the page, Glob only the last part of its pattern, and MCP tools their server and tool name. A shell command's description and an agent's own description are free text that Claude writes: they can name what is searched for, a file or a folder, and recent Claude Code versions search with shell commands (`grep`, `rg`, `find`) rather than the Grep tool. The line next to a working or waiting session (and the second line) follows the same rules; of a question it shows only its short header, never the question. On a shared screen, set `sessionTree.showSubagents` and `sessionTree.showSessionActivity` to `false`: no agent rows, no agent descriptions and nothing about what sessions and agents are doing; sessions keep their title and status. Also set `sessionTree.showConversationInTooltip` to `false` to hide your last prompt and Claude's reply — or simply hide the second line, which shows them in the tree.
 - On Windows, Claude Code runs hooks in Git Bash (from [Git for Windows](https://git-scm.com/downloads/win)): the extension finds it the way Claude Code does — `CLAUDE_CODE_GIT_BASH_PATH`, then `C:\Program Files\Git`, then the `git` on `PATH` — and installs the hooks only when it is there. Without it, Claude Code runs hooks in PowerShell, where they cannot run.
-- Folders (with their colour and collapsed state), labels and "seen" state are stored in VS Code's workspace storage.
+- Folders (with their colour and collapsed state), labels and "seen" state are stored in VS Code's workspace storage; which session rows you collapsed, separately.
 - Nothing leaves your computer. No telemetry.
 
 Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
@@ -69,7 +76,7 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 | Where | Action |
 |---|---|
-| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Settings, Check Setup, Install / Remove hooks |
+| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Show / Hide Second Line, Settings, Check Setup, Install / Remove hooks |
 | Keyboard | <kbd>⌥⌘J</kbd> / <kbd>Ctrl+Alt+J</kbd> — Go to Next Session Waiting for You |
 | Status bar counter | Click → next session waiting for you; tooltip lists them |
 | Folder (right click) | New Claude Session here, New Folder, Rename, Move to Folder…, Delete Folder |
@@ -83,12 +90,14 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 - `sessionTree.recentDays` (7) — sessions without a folder, inactive longer than this, go under **Older**.
 - `sessionTree.staleMinutes` (15) — a working session with no signal for this long is shown as "no signal".
 - `sessionTree.idleIcon` (conversation) — icon of idle sessions: `conversation` (bright when open in a tab, dimmed when only history), `dot` or `none`.
-- `sessionTree.showConversationInTooltip` (true) — last prompt and reply in the tooltip; turn off if you share your screen.
+- `sessionTree.showConversationInTooltip` (true) — last prompt and reply in the tooltip (and on the second line); turn off if you share your screen.
+- `sessionTree.showSessionActivity` (true) — what a working session is doing and what a waiting one asks, next to its title (or on the second line).
 - `sessionTree.showSubagents` (true) — sub-agents under their session.
+- `sessionTree.showSecondLine` (false) — a second line under each session (see above); it shows conversation text, so turn it off if you share your screen.
 - `sessionTree.animateWorkingTitle` (false) — the title of a working session blinks in changing colours.
 - `sessionTree.showStatusBar` (true)
 
-Nothing blinks when VS Code's `workbench.reduceMotion` is on.
+Nothing blinks or spins when VS Code's `workbench.reduceMotion` is on.
 
 ## Troubleshooting
 

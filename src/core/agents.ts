@@ -294,6 +294,53 @@ export function sessionActivity(text: string, ev: HookEvent): string | undefined
   }
 }
 
+/**
+ * What kind of thing a session does or asks — only for the icon of its second line, so the line
+ * itself can stay the short text of sessionActivity. Working: by the tool; waiting: by the question.
+ */
+export type ActivityKind = 'shell' | 'edit' | 'read' | 'search' | 'web' | 'agent' | 'mcp' | 'tool' | 'permission' | 'question' | 'plan' | 'input';
+
+const SHELL_TOOLS = new Set(['Bash', 'BashOutput', 'KillBash', 'KillShell', 'PowerShell']);
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+const SEARCH_TOOLS = new Set(['Grep', 'Glob', 'WebSearch']);
+
+/** The kind of a tool by its name alone (nothing from its input). */
+export function toolKind(toolName: string | undefined): ActivityKind {
+  if (!toolName) return 'tool';
+  if (SHELL_TOOLS.has(toolName)) return 'shell';
+  if (EDIT_TOOLS.has(toolName)) return 'edit';
+  if (toolName === 'Read' || toolName === 'NotebookRead') return 'read';
+  if (SEARCH_TOOLS.has(toolName)) return 'search';
+  if (toolName === 'WebFetch') return 'web';
+  if (toolName === 'Agent' || toolName === 'Task') return 'agent';
+  if (/^mcp__.+?__./.test(toolName)) return 'mcp';
+  return 'tool';
+}
+
+/**
+ * The kind of the line sessionActivity gives for the same event (keep the two in step); undefined
+ * where it gives none.
+ */
+export function activityKind(ev: HookEvent): ActivityKind | undefined {
+  switch (ev.event) {
+    case 'PreToolUse':
+      if (ev.toolName === 'AskUserQuestion') return 'question';
+      if (ev.toolName === 'ExitPlanMode') return 'plan';
+      return toolKind(ev.toolName);
+    case 'PostToolUse':
+    case 'PostToolUseFailure':
+      if (ev.toolName === 'AskUserQuestion' || ev.toolName === 'ExitPlanMode') return undefined;
+      return toolKind(ev.toolName);
+    case 'PermissionRequest':
+      return 'permission';
+    case 'Notification':
+      if (ev.notificationType === 'elicitation_dialog') return 'input';
+      return ev.notificationType === 'permission_prompt' ? 'permission' : undefined;
+    default:
+      return undefined;
+  }
+}
+
 interface Meta {
   agentType?: string;
   description?: string;

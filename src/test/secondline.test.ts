@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { activityKind, sessionActivity, toolKind } from '../core/agents';
+import { KIND_ICONS, lineKey, secondLine, SecondLineInput, SecondLineOptions } from '../core/secondline';
+import { parseHookPayload } from '../core/status';
+import { normalizeViewState, sessionRowKey, VIEW_STATE_KEY, ViewStateStore } from '../core/viewstate';
+
+const SID = '11111111-2222-4333-8444-555555555555';
+const ALL: SecondLineOptions = { showActivity: true, showConversation: true, reduceMotion: false };
+
+/** The line and kind a hook event gives, as the store takes them (core/agents.ts). */
+function activity(event: string, extra: Record<string, unknown> = {}) {
+  const text = JSON.stringify({ session_id: SID, hook_event_name: event, ...extra });
+  const ev = parseHookPayload(text, 1)!;
+  return { action: sessionActivity(text, ev), actionKind: activityKind(ev) };
+}
+
+test('second line: the kind of a tool by its name only', () => {
+  assert.equal(toolKind('Bash'), 'shell');
+  assert.equal(toolKind('BashOutput'), 'shell');
+  for (const t of ['Edit', 'Write', 'MultiEdit', 'NotebookEdit']) assert.equal(toolKind(t), 'edit', t);
+  assert.equal(toolKind('Read'), 'read');
+  for (const t of ['Grep', 'Glob', 'WebSearch']) assert.equal(toolKind(t), 'search', t);
+  assert.equal(toolKind('WebFetch'), 'web');
+  assert.equal(toolKind('Agent'), 'agent');
+  assert.equal(toolKind('Task'), 'agent');
+  assert.equal(toolKind('mcp__issues__get_issue'), 'mcp');
+  assert.equal(toolKind('mcp__'), 'tool', 'not an MCP tool name');
+  assert.equal(toolKind('TodoWrite'), 'tool');
+  assert.equal(toolKind(undefined), 'tool');
+});
+
+test('second line: every event that gives a line gives a kind, and the other way round', () => {
+  const cases: [string, Record<string, unknown>, string | undefined][] = [
+    ['PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test', description: 'Run the tests' } }, 'shell'],
+    ['PostToolUse', { tool_name: 'Edit', tool_input: { file_path: '/x/tree.ts' } }, 'edit'],
+    ['PostToolUseFailure', { tool_name: 'Read', tool_input: { file_path: '/x/a.md' } }, 'read'],
+    ['PreToolUse', { tool_name: 'Grep', tool_input: { pattern: 'secret' } }, 'search'],
+    ['PreToolUse', { tool_name: 'WebFetch', tool_input: { url: 'https://example.com/x' } }, 'web'],
+    ['PreToolUse', { tool_name: 'Agent', tool_input: { description: 'Find callers' } }, 'agent'],
+    ['PreToolUse', { tool_name: 'mcp__issues__get_issue', tool_input: { id: 'X-1' } }, 'mcp'],
+    ['PreToolUse', { tool_name: 'TodoWrite', tool_input: {} }, 'tool'],
+    ['PreToolUse', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which?', header: 'Auth method' }] } }, 'question'],
+    ['PreToolUse', { tool_name: 'ExitPlanMode', tool_input: { plan: 'x' } }, 'plan'],
+    ['PostToolUse', { tool_name: 'AskUserQuestion', tool_input: {} }, undefined],
+    ['PostToolUse', { tool_name: 'ExitPlanMode', tool_input: {} }, undefined],
+    ['PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/.env' } }, 'permission'],
+    ['Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }, 'permission'],
+    ['Notification', { notification_type: 'elicitation_dialog', message: 'x' }, 'input'],
+    ['Notification', { notification_type: 'idle_prompt', message: 'Claude is waiting for your input' }, undefined],
+    ['UserPromptSubmit', {}, undefined],
+    ['Stop', {}, undefined],
+    ['SessionStart', {}, undefined],
+  ];
+  for (const [event, extra, kind] of cases) {
+    const a = activity(event, extra);
+    assert.equal(a.actionKind, kind, `${event} ${String(extra.tool_name ?? extra.notification_type ?? '')}`);
+    assert.equal(a.action !== undefined, kind !== undefined, `line and kind go together: ${event} ${String(extra.tool_name ?? '')}`);
+  }
+});
+
+test('second line: a working session shows what it does, by kind', () => {
+  const run = (event: string, extra: Record<string, unknown>) => secondLine({ status: 'running', ...activity(event, extra) }, ALL);
+  assert.deepEqual(run('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test -- --grep secret', description: 'Run the tests' } }), {
+    text: 'Run the tests',
+    icon: 'terminal',
+  });
+  assert.deepEqual(run('PreToolUse', { tool_name: 'Edit', tool_input: { file_path: '/Users/x/app/src/tree.ts' } }), { text: 'Edit tree.ts', icon: 'edit' });
+  assert.deepEqual(run('PreToolUse', { tool_name: 'Read', tool_input: { file_path: '/Users/x/app/README.md' } }), { text: 'Read README.md', icon: 'file' });
+  assert.deepEqual(run('PreToolUse', { tool_name: 'Grep', tool_input: { pattern: 'sk-secret' } }), { text: 'Grep', icon: 'search' }, 'no search terms');
+  assert.deepEqual(run('PreToolUse', { tool_name: 'WebFetch', tool_input: { url: 'https://docs.example.com/a?b' } }), { text: 'WebFetch docs.example.com', icon: 'globe' });
+  assert.deepEqual(run('PreToolUse', { tool_name: 'Task', tool_input: { description: 'Review it' } }), { text: 'Task Review it', icon: 'type-hierarchy-sub' });
+  assert.deepEqual(run('PreToolUse', { tool_name: 'mcp__issues__get_issue', tool_input: {} }), { text: 'issues: get_issue', icon: 'plug' });
+  assert.deepEqual(run('PreToolUse', { tool_name: 'TodoWrite', tool_input: {} }), { text: 'TodoWrite', icon: 'tools' });
+  // no signal for a while: still what it was doing, the session's icon says the rest
+  assert.deepEqual(secondLine({ status: 'stale', action: 'Run the tests', actionKind: 'shell' }, ALL), { text: 'Run the tests', icon: 'terminal' });
+  // an action without a known kind (e.g. state from before this version) still gets an icon
+  assert.deepEqual(secondLine({ status: 'running', action: 'Something' }, ALL), { text: 'Something', icon: 'tools' });
+});
+
+test('second line: thinking right after the prompt — spinning, or still when motion is reduced', () => {
+  assert.deepEqual(secondLine({ status: 'running' }, ALL), { text: 'Thinking…', icon: 'loading~spin' });
+  assert.deepEqual(secondLine({ status: 'running' }, { ...ALL, reduceMotion: true }), { text: 'Thinking…', icon: 'ellipsis' });
+  // the session's own turn is over while one of its agents works
+  assert.deepEqual(secondLine({ status: 'running', viaAgents: true }, ALL), { text: 'A sub-agent is working', icon: 'type-hierarchy-sub' });
+  // waiting for its foreground agent: the call itself says it
+  assert.deepEqual(secondLine({ status: 'running', viaAgents: true, action: 'Agent Find callers', actionKind: 'agent' }, ALL), {
+    text: 'Agent Find callers',
+    icon: 'type-hierarchy-sub',
+  });
+});
+
+test('second line: a waiting session shows what it asks, in orange', () => {
+  const wait = (event: string, extra: Record<string, unknown>) => secondLine({ status: 'waiting', ...activity(event, extra) }, ALL);
+  assert.deepEqual(wait('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/Users/x/app/.env' } }), {
+    text: 'Allow? Write .env',
+    icon: 'key',
+    color: 'charts.orange',
+  });
+  const question = { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which login does the admin use?', header: 'Auth method' }] } };
+  assert.deepEqual(wait('PreToolUse', question), { text: 'Question: Auth method', icon: 'question', color: 'charts.orange' }, 'the short header, never the question');
+  assert.deepEqual(wait('PreToolUse', { tool_name: 'ExitPlanMode', tool_input: { plan: 'secret plan' } }), { text: 'Plan to approve', icon: 'checklist', color: 'charts.orange' });
+  assert.deepEqual(wait('Notification', { notification_type: 'elicitation_dialog', message: 'x' }), { text: 'Asks for input', icon: 'comment', color: 'charts.orange' });
+  assert.deepEqual(wait('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }), {
+    text: 'Allow? Bash',
+    icon: 'key',
+    color: 'charts.orange',
+  });
+  // a sub-agent asks: that is what waits — also when the session's own line is about the work it waits on
+  const viaAgent = { text: 'A sub-agent is waiting for you', icon: 'type-hierarchy-sub', color: 'charts.orange' };
+  assert.deepEqual(secondLine({ status: 'waiting', viaAgents: true }, ALL), viaAgent);
+  assert.deepEqual(secondLine({ status: 'waiting', viaAgents: true, action: 'Agent Find callers', actionKind: 'agent' }, ALL), viaAgent);
+  // waiting with nothing known about the question (e.g. Claude Code's "waiting for your input")
+  assert.deepEqual(secondLine({ status: 'waiting' }, ALL), { text: 'Waiting for you', icon: 'bell', color: 'charts.orange' });
+});
+
+test('second line: finished or idle — the beginning of the reply, else your prompt, in one line and dimmed', () => {
+  const resume = { lastPrompt: 'Fix the\nlogin  form', lastReply: 'Done:\n\n  the form   now checks the e-mail.', gitBranch: 'feature/login' };
+  for (const status of ['done', 'idle'] as const) {
+    assert.deepEqual(secondLine({ status, resume }, ALL), { text: 'Done: the form now checks the e-mail.', icon: 'comment', color: 'disabledForeground' }, status);
+  }
+  assert.deepEqual(secondLine({ status: 'idle', resume: { lastPrompt: 'Fix the\nlogin  form' } }, ALL), {
+    text: 'You: Fix the login form',
+    icon: 'comment',
+    color: 'disabledForeground',
+  });
+  assert.deepEqual(secondLine({ status: 'idle', resume: { lastReply: '   ', lastPrompt: 'Go' } }, ALL), { text: 'You: Go', icon: 'comment', color: 'disabledForeground' }, 'a blank reply is none');
+  assert.deepEqual(secondLine({ status: 'idle' }, ALL), { text: 'No messages yet', icon: 'blank' });
+  assert.deepEqual(secondLine({ status: 'idle', resume: { gitBranch: 'main' } }, ALL), { text: 'No messages yet', icon: 'blank' });
+  // no signal and nothing known about what it did: where it stopped
+  assert.deepEqual(secondLine({ status: 'stale', resume }, ALL).text, 'Done: the form now checks the e-mail.');
+  // a finished session keeps no action (the store clears it), but the line would not show one anyway
+  assert.equal(secondLine({ status: 'done', action: 'Edit tree.ts', actionKind: 'edit', resume }, ALL).text, 'Done: the form now checks the e-mail.');
+});
+
+test('second line: privacy — no action without showSessionActivity, no conversation without showConversationInTooltip', () => {
+  const resume = { lastPrompt: 'Ask about the contract', lastReply: 'The contract says…', gitBranch: 'fix/billing' };
+  const noActivity = { ...ALL, showActivity: false };
+  assert.deepEqual(secondLine({ status: 'running', action: 'Edit .env', actionKind: 'edit', resume }, noActivity), { text: 'Thinking…', icon: 'loading~spin' });
+  assert.deepEqual(secondLine({ status: 'waiting', action: 'Allow? Write .env', actionKind: 'permission', resume }, noActivity), {
+    text: 'Waiting for you',
+    icon: 'bell',
+    color: 'charts.orange',
+  });
+  assert.equal(secondLine({ status: 'stale', action: 'Run the tests', actionKind: 'shell', resume }, noActivity).text, 'The contract says…', 'no signal: where it stopped');
+  const noConversation = { ...ALL, showConversation: false };
+  assert.deepEqual(secondLine({ status: 'done', resume }, noConversation), { text: 'on fix/billing', icon: 'git-branch', color: 'disabledForeground' });
+  assert.deepEqual(secondLine({ status: 'idle', resume: { lastPrompt: 'x' } }, noConversation), { text: '—', icon: 'blank' });
+  assert.deepEqual(secondLine({ status: 'idle' }, noConversation), { text: '—', icon: 'blank' });
+  assert.deepEqual(secondLine({ status: 'idle', resume: { gitBranch: 'a\nb' } }, noConversation).text, 'on a b');
+  // what it does is not conversation: shown with only the conversation off
+  assert.equal(secondLine({ status: 'running', action: 'Edit tree.ts', actionKind: 'edit', resume }, noConversation).text, 'Edit tree.ts');
+  // both off: nothing of the session's content at all
+  const none = { ...ALL, showActivity: false, showConversation: false };
+  for (const status of ['running', 'waiting', 'done', 'idle', 'stale'] as const) {
+    const l = secondLine({ status, action: 'Allow? Write .env', actionKind: 'permission', resume }, none);
+    assert.ok(!/env|contract/i.test(l.text), `${status}: ${l.text}`);
+  }
+});
+
+test('second line: icons are codicons; the key changes with text, icon and colour', () => {
+  for (const icon of Object.values(KIND_ICONS)) assert.match(icon, /^[a-z-]+$/);
+  const inputs: SecondLineInput[] = [
+    { status: 'running' },
+    { status: 'running', action: 'Edit a.ts', actionKind: 'edit' },
+    { status: 'running', action: 'Edit b.ts', actionKind: 'edit' },
+    { status: 'waiting', action: 'Edit b.ts', actionKind: 'edit' },
+    { status: 'done', resume: { lastReply: 'Edit b.ts' } },
+  ];
+  const keys = new Set(inputs.map((v) => lineKey(secondLine(v, ALL))));
+  assert.equal(keys.size, inputs.length);
+  assert.equal(lineKey(secondLine({ status: 'running' }, ALL)), lineKey(secondLine({ status: 'running' }, ALL)));
+});
+
+function memento(initial?: unknown) {
+  const data = new Map<string, unknown>(initial === undefined ? [] : [[VIEW_STATE_KEY, initial]]);
+  let writes = 0;
+  return {
+    get: (k: string) => data.get(k),
+    update: (k: string, v: unknown) => {
+      writes++;
+      data.set(k, JSON.parse(JSON.stringify(v)));
+      return Promise.resolve();
+    },
+    get writes() {
+      return writes;
+    },
+    stored: () => data.get(VIEW_STATE_KEY) as { collapsed: Record<string, boolean> } | undefined,
+  };
+}
+
+test('view state: collapsed rows are kept under their own key, only when not the default', () => {
+  const m = memento();
+  const vs = new ViewStateStore(m);
+  const a = sessionRowKey('a');
+  assert.equal(vs.isCollapsed(a, false), false);
+  assert.equal(vs.setCollapsed(a, false, false), false, 'the default: nothing to keep');
+  assert.equal(m.writes, 0);
+  assert.equal(vs.setCollapsed(a, true, false), true);
+  assert.equal(vs.setCollapsed(a, true, false), false, 'no change, no write');
+  assert.equal(m.writes, 1);
+  assert.deepEqual(m.stored()?.collapsed, { 's:a': true });
+  // another kind of row that starts collapsed: an expanded one is what is kept
+  assert.equal(vs.setCollapsed('p:shop', false, true), true);
+  assert.equal(vs.isCollapsed('p:shop', true), false);
+  // a new store (a reload) reads it back
+  const again = new ViewStateStore(m);
+  assert.equal(again.isCollapsed(a, false), true);
+  assert.equal(again.isCollapsed('p:shop', true), false);
+  assert.equal(again.setCollapsed(a, false, false), true, 'back to the default: forgotten');
+  assert.deepEqual(m.stored()?.collapsed, { 'p:shop': false });
+});
+
+test('view state: rows of sessions that are gone are pruned, other kinds are left alone', () => {
+  const m = memento({ v: 1, collapsed: { 's:a': true, 's:b': true, 'p:x': false } });
+  const vs = new ViewStateStore(m);
+  assert.equal(vs.prune('s:', new Set(['s:a'])), 1);
+  assert.deepEqual(m.stored()?.collapsed, { 's:a': true, 'p:x': false });
+  const writes = m.writes;
+  assert.equal(vs.prune('s:', new Set(['s:a'])), 0);
+  assert.equal(m.writes, writes, 'nothing pruned, nothing written');
+  assert.deepEqual(vs.keys('s:'), ['s:a']);
+});
+
+test('view state: garbage is ignored; the list stays bounded, newest kept', () => {
+  for (const raw of [undefined, null, 1, 'x', [], { collapsed: [] }, { collapsed: 'x' }]) assert.deepEqual(normalizeViewState(raw), { v: 1, collapsed: {} });
+  assert.deepEqual(normalizeViewState({ collapsed: { 's:a': true, 's:b': 'yes', '': true, 's:c': false } }).collapsed, { 's:a': true, 's:c': false });
+  const vs = new ViewStateStore(memento());
+  for (let i = 0; i < 5100; i++) vs.setCollapsed(sessionRowKey(`x${i}`), true, false);
+  const keys = vs.keys('s:');
+  assert.equal(keys.length, 5000);
+  assert.ok(keys.includes('s:x5099') && !keys.includes('s:x0'), 'the oldest go first');
+  // works without storage (the provider's default)
+  const loose = new ViewStateStore();
+  loose.setCollapsed('s:z', true, false);
+  assert.equal(loose.isCollapsed('s:z', false), true);
+});
+
+test('second line: the setting is off by default; the "…" menu shows Show or Hide by it (no check marks in VS Code 1.90)', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const pkg = require('../../package.json');
+  const c = pkg.contributes;
+  assert.equal(c.configuration.properties['sessionTree.showSecondLine'].default, false);
+  const titles = Object.fromEntries(c.commands.map((x: { command: string; title: string }) => [x.command, x.title]));
+  assert.equal(titles['sessionTree.showSecondLine'], 'Show Second Line');
+  assert.equal(titles['sessionTree.hideSecondLine'], 'Hide Second Line');
+  const menu = (list: { command: string; when?: string; group?: string }[], command: string) => list.find((m) => m.command === command);
+  const show = menu(c.menus['view/title'], 'sessionTree.showSecondLine')!;
+  const hide = menu(c.menus['view/title'], 'sessionTree.hideSecondLine')!;
+  for (const m of [show, hide]) {
+    assert.ok(m.group && !m.group.startsWith('navigation'), 'in the "…" menu, not on the title bar');
+    assert.match(m.when!, /^view == sessionTree\.view && /);
+  }
+  assert.equal(show.group, hide.group, 'in the same place');
+  assert.match(show.when!, /&& !config\.sessionTree\.showSecondLine$/);
+  assert.match(hide.when!, /&& config\.sessionTree\.showSecondLine$/);
+  assert.equal(menu(c.menus.commandPalette, 'sessionTree.showSecondLine')?.when, '!config.sessionTree.showSecondLine');
+  assert.equal(menu(c.menus.commandPalette, 'sessionTree.hideSecondLine')?.when, 'config.sessionTree.showSecondLine');
+  // a line row has no menu of its own
+  for (const m of c.menus['view/item/context']) assert.ok(!/viewItem == line/.test(m.when), m.command);
+});

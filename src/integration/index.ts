@@ -10,6 +10,8 @@ import * as vscode from 'vscode';
 import { findGitBash, hookEnv } from '../core/gitbash';
 import { HOOK_COMMAND } from '../core/hooks';
 import * as model from '../core/model';
+import { secondLine } from '../core/secondline';
+import { sessionRowKey } from '../core/viewstate';
 import type { Api } from '../extension';
 import { agentUri, BLINK_COLORS, folderUri, sessionUri, type Node, type SessionTreeProvider } from '../tree';
 
@@ -67,7 +69,18 @@ export async function run(): Promise<void> {
     step('activated');
 
     const cmds = await vscode.commands.getCommands(true);
-    for (const c of ['sessionTree.open', 'sessionTree.newFolder', 'sessionTree.setLabel', 'sessionTree.manageLabels', 'sessionTree.moveTo', 'sessionTree.installHooks', 'sessionTree.refresh', 'sessionTree.nextAttention']) {
+    for (const c of [
+      'sessionTree.open',
+      'sessionTree.newFolder',
+      'sessionTree.setLabel',
+      'sessionTree.manageLabels',
+      'sessionTree.moveTo',
+      'sessionTree.installHooks',
+      'sessionTree.refresh',
+      'sessionTree.nextAttention',
+      'sessionTree.showSecondLine',
+      'sessionTree.hideSecondLine',
+    ]) {
       assert.ok(cmds.includes(c), `command ${c}`);
     }
     // used to uninstall a copy under an earlier id (extension.ts, offerToUninstallEarlierCopies)
@@ -708,6 +721,211 @@ export async function run(): Promise<void> {
     assert.equal(vscode.window.activeTextEditor?.document.uri.scheme, 'session-tree', 'report opened in a tab');
     assert.equal(vscode.window.activeTextEditor?.document.getText(), r);
     step('check setup report');
+
+    // the second line under each session (sessionTree.showSecondLine): off by default; on, every
+    // session outside "Older" has it as its first child, and a change of it redraws only that row
+    {
+      const cfg = () => vscode.workspace.getConfiguration('sessionTree');
+      const Expanded = vscode.TreeItemCollapsibleState.Expanded;
+      const lineOpts = () => ({
+        showActivity: cfg().get<boolean>('showSessionActivity', true),
+        showConversation: cfg().get<boolean>('showConversationInTooltip', true),
+        reduceMotion: vscode.workspace.getConfiguration('workbench').get<string>('reduceMotion') === 'on',
+      });
+      const lineItem = (id: string) => provider.getTreeItem(provider.lineNode(id));
+      const iconColor = (item: vscode.TreeItem) => ((item.iconPath as vscode.ThemeIcon | undefined)?.color as { id?: string } | undefined)?.id;
+      const sessionRows = () => walk(provider).filter((t) => t.node.kind === 'session') as { node: { kind: 'session'; id: string }; item: vscode.TreeItem }[];
+      const olderIds = () => new Set(provider.getChildren({ kind: 'older' }).flatMap((n) => (n.kind === 'session' ? [n.id] : [])));
+      const s = byTitle('Session S')!;
+      const brandNew = byTitle('Brand new')!;
+      const projDir = path.dirname(byTitle('Session A')!.event!.transcriptPath!);
+      const treeEvents: (Node | Node[] | undefined | void)[] = [];
+      const listener = provider.onDidChangeTreeData((e) => treeEvents.push(e));
+      const firedFor = (n: Node) => treeEvents.some((e) => Array.isArray(e) && e.includes(n));
+
+      assert.equal(cfg().get('showSecondLine'), false, 'off by default');
+      assert.equal(provider.secondLineOn, false);
+      assert.ok(!walk(provider).some((t) => t.node.kind === 'line'), 'no line rows while off');
+      assert.equal(provider.getTreeItem(provider.sessionNode(b.id)).description, 'Allow? Bash · Testing');
+
+      await vscode.commands.executeCommand('sessionTree.showSecondLine');
+      assert.equal(cfg().inspect('showSecondLine')?.globalValue, true, 'turned on in the user settings');
+      await until(() => provider.secondLineOn, 'the tree has the line');
+      assert.ok(treeEvents.some((e) => e === undefined), 'turning it on: one full refresh');
+      await sleep(800); // let VS Code finish the whole redraw
+      const older = olderIds();
+      assert.ok(older.has(d.id), 'Session D is under "Older"');
+      let withLine = 0;
+      for (const t of sessionRows()) {
+        const v = store.get(t.node.id)!;
+        const kids = provider.getChildren(t.node);
+        if (older.has(v.id)) {
+          assert.ok(!kids.some((k) => k.kind === 'line'), `${v.title}: no line under "Older"`);
+          assert.ok(t.item.id === `s:${v.id}` || t.item.id === `s:${v.id}:agents`, `${v.title}: the row as before`);
+          continue;
+        }
+        assert.equal(kids[0], provider.lineNode(v.id), `${v.title}: the line is the first child, before sub-agents`);
+        assert.equal(kids.filter((k) => k.kind === 'line').length, 1);
+        assert.equal(kids.length, 1 + v.agents.length);
+        assert.equal(t.item.collapsibleState, Expanded, `${v.title}: open by default`);
+        assert.equal(t.item.id, `s:${v.id}:line`);
+        assert.equal(t.item.description, v.label?.name ?? '', `${v.title}: only the label next to the title`);
+        const li = lineItem(v.id);
+        assert.equal(li.label, secondLine(v, lineOpts()).text, v.title);
+        assert.ok(li.iconPath instanceof vscode.ThemeIcon, `${v.title}: every line has an icon (rows at one level indent alike)`);
+        assert.equal(li.description, undefined);
+        assert.equal(li.collapsibleState, vscode.TreeItemCollapsibleState.None);
+        assert.equal(provider.getParent(kids[0]), t.node);
+        withLine++;
+      }
+      assert.ok(withLine >= 6, `sessions with a line: ${withLine}`);
+      const bLine = lineItem(b.id);
+      assert.deepEqual([bLine.label, iconId(bLine), iconColor(bLine)], ['Allow? Bash', 'key', 'charts.orange'], 'waiting: what it asks, in orange');
+      assert.equal(provider.getTreeItem(provider.sessionNode(b.id)).description, 'Testing', 'the action moved to the line');
+      assert.deepEqual([lineItem(s.id).label, iconId(lineItem(s.id)), iconColor(lineItem(s.id))], ['Bash', 'terminal', undefined], 'no signal: what it was doing');
+      const cLine = lineItem(c.id);
+      assert.deepEqual([cLine.label, iconId(cLine), iconColor(cLine)], ['You: hello', 'comment', 'disabledForeground'], 'no reply yet: your prompt, dimmed');
+      assert.deepEqual([lineItem(brandNew.id).label, iconId(lineItem(brandNew.id))], ['No messages yet', 'blank']);
+      assert.equal(cLine.id, `l:${c.id}`);
+      assert.equal(cLine.contextValue, 'line');
+      assert.equal(cLine.command?.command, 'sessionTree.open');
+      const tip = provider.resolveTreeItem(lineItem(b.id), provider.lineNode(b.id)).tooltip as vscode.MarkdownString;
+      assert.equal(tip.value, 'Allow? Bash\n\nClick to open the session.');
+      step('second line: on with the command, the first child of every session outside "Older", what it does / asks / answered');
+
+      // a click on the line opens its session; a drop onto it is a drop onto its session; it is not dragged
+      const opened: string[] = [];
+      api.setOpener(async (id) => {
+        opened.push(id);
+      });
+      await vscode.commands.executeCommand(cLine.command!.command, ...(cLine.command!.arguments ?? []));
+      assert.deepEqual(opened, [c.id], 'the line opens its session');
+      const dt = new vscode.DataTransfer();
+      provider.handleDrag([provider.sessionNode(c.id), provider.lineNode(b.id)], dt);
+      assert.deepEqual(dt.get('application/vnd.code.tree.sessiontree.view')?.value, [provider.sessionNode(c.id)], 'a line is not dragged along');
+      provider.handleDrop(provider.lineNode(b.id), dt);
+      assert.equal(store.get(c.id)?.folderId, sub, "dropped onto B's line: into B's folder, as onto B");
+      model.placeSession(store.state, c.id, null);
+      store.commit();
+      await sleep(800);
+      step('second line: a click opens the session, a drop onto it goes to its session');
+
+      // a working session: "Thinking…" right after the prompt (still when motion is reduced), then
+      // its tool; a new tool redraws the line row only — not the session row, not the whole tree
+      const sFile = path.join(stateDir, `${s.id}.json`);
+      const sEvent = (extra: Record<string, unknown>) =>
+        writeAtomic(sFile, JSON.stringify({ session_id: s.id, transcript_path: path.join(projDir, `${s.id}.jsonl`), cwd: '/x', hook_event_name: 'PreToolUse', ...extra }));
+      sEvent({ hook_event_name: 'UserPromptSubmit' });
+      await until(() => store.get(s.id)?.status === 'running' && lineItem(s.id).label === 'Thinking…', 'thinking', 5000);
+      assert.equal(iconId(lineItem(s.id)), 'loading~spin');
+      await vscode.workspace.getConfiguration('workbench').update('reduceMotion', 'on', vscode.ConfigurationTarget.Global);
+      await until(() => iconId(lineItem(s.id)) === 'ellipsis', 'reduced motion: a still icon', 5000);
+      await vscode.workspace.getConfiguration('workbench').update('reduceMotion', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => iconId(lineItem(s.id)) === 'loading~spin', 'spinning again', 5000);
+      for (let attempt = 0; ; attempt++) {
+        sEvent({ tool_name: 'Edit', tool_input: { file_path: '/x/src/one.ts' } });
+        await until(() => lineItem(s.id).label === 'Edit one.ts', 'the tool on the line', 5000);
+        assert.equal(iconId(lineItem(s.id)), 'edit');
+        await sleep(500);
+        const sortWindow = Math.floor(store.get(s.id)!.lastActivity / 600_000);
+        treeEvents.length = 0;
+        sEvent({ tool_name: 'Edit', tool_input: { file_path: '/x/src/two.ts' } });
+        await until(() => lineItem(s.id).label === 'Edit two.ts', 'the next tool on the line', 5000);
+        await sleep(300);
+        // the order of sessions is kept within 10-minute windows: crossing one may re-sort the tree
+        if (Math.floor(store.get(s.id)!.lastActivity / 600_000) !== sortWindow && attempt < 2) continue;
+        assert.ok(treeEvents.length > 0, 'tree notified');
+        assert.ok(treeEvents.every((e) => Array.isArray(e)), 'no full refresh');
+        assert.ok(firedFor(provider.lineNode(s.id)), 'the line row redrawn');
+        assert.ok(!firedFor(provider.sessionNode(s.id)), 'the session row not redrawn');
+        break;
+      }
+      assert.equal(provider.getTreeItem(provider.sessionNode(s.id)).description, '', 'the session row stays as it was');
+      step('second line: thinking, then the tool; a change of it redraws that line row only');
+
+      // privacy settings apply to the line at once
+      treeEvents.length = 0;
+      await cfg().update('showConversationInTooltip', false, vscode.ConfigurationTarget.Global);
+      await until(() => firedFor(provider.lineNode(c.id)), 'the line redrawn when the conversation is hidden', 5000);
+      assert.deepEqual([lineItem(c.id).label, iconId(lineItem(c.id))], ['—', 'blank'], 'no prompt, no reply (no branch known)');
+      assert.ok(!treeEvents.some((e) => e === undefined), 'only lines redrawn');
+      await cfg().update('showConversationInTooltip', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => lineItem(c.id).label === 'You: hello', 'the prompt again', 5000);
+      treeEvents.length = 0;
+      await cfg().update('showSessionActivity', false, vscode.ConfigurationTarget.Global);
+      await until(() => firedFor(provider.lineNode(b.id)), "the line redrawn when what sessions do is hidden", 5000);
+      assert.equal(lineItem(b.id).label, 'Waiting for you');
+      assert.equal(lineItem(s.id).label, 'Thinking…');
+      await cfg().update('showSessionActivity', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => lineItem(b.id).label === 'Allow? Bash', 'what it asks again', 5000);
+      step('second line: showConversationInTooltip and showSessionActivity off hide its text at once');
+
+      // collapsing a session row is remembered (apart from the tree state), also over a whole redraw
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await vscode.commands.executeCommand('workbench.actions.treeView.sessionTree.view.collapseAll');
+      await until(() => provider.isSessionCollapsed(s.id) && provider.isSessionCollapsed(c.id), 'collapsed session rows remembered');
+      assert.equal(provider.getTreeItem(provider.sessionNode(s.id)).collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+      assert.ok(api.viewState.keys('s:').includes(sessionRowKey(s.id)));
+      await api.view.reveal(provider.lineNode(c.id), { select: false, focus: false }); // opens Session C
+      await until(() => !provider.isSessionCollapsed(c.id), 'Session C open again: forgotten (the default)');
+      assert.equal(provider.getTreeItem(provider.sessionNode(c.id)).collapsibleState, Expanded);
+      const storage = store.storageDir()!;
+      store.writeCopy();
+      const copy = fs.readFileSync(path.join(storage, 'tree.json'), 'utf8');
+      assert.ok(!copy.includes(sessionRowKey(s.id)) && !(s.id in (JSON.parse(copy).collapsed ?? {})), 'not in the tree copy');
+      assert.equal(store.state.collapsed[s.id], undefined, 'not in the tree state');
+      api.viewState.setCollapsed(sessionRowKey('ffffffff-0000-4000-8000-000000000000'), true, false);
+      provider.refreshChanged();
+      assert.ok(!api.viewState.keys('s:').includes(sessionRowKey('ffffffff-0000-4000-8000-000000000000')), 'a session that is gone is forgotten');
+      // the line off and on again: every row is drawn anew, VS Code takes its state from the tree
+      await vscode.commands.executeCommand('sessionTree.hideSecondLine');
+      await until(() => !provider.secondLineOn, 'off');
+      await sleep(800);
+      assert.ok(provider.isSessionCollapsed(s.id), 'still remembered while the line is off');
+      await vscode.commands.executeCommand('sessionTree.showSecondLine');
+      await until(() => provider.secondLineOn, 'on again');
+      await sleep(800);
+      const expanded: string[] = [];
+      const onExpand = api.view.onDidExpandElement((e) => {
+        if (e.element.kind === 'session') expanded.push(e.element.id);
+      });
+      await api.view.reveal(provider.lineNode(c.id), { select: false, focus: false });
+      await sleep(600);
+      assert.ok(!expanded.includes(c.id), 'Session C came up open');
+      await api.view.reveal(provider.lineNode(s.id), { select: false, focus: false });
+      await until(() => expanded.includes(s.id), 'Session S came up collapsed (revealing its line opened it)', 3000);
+      onExpand.dispose();
+      assert.ok(!provider.isSessionCollapsed(s.id), 'opened: remembered');
+      // the folders collapsed above open again (the state round-trip below expects Work open)
+      await api.view.reveal(provider.lineNode(b.id), { select: false, focus: false });
+      await until(() => store.state.collapsed[work] === false, 'Work open again');
+      step('second line: a collapsed session row is remembered (view state, not the tree), also after a whole redraw');
+
+      // off again: the tree as before; set in the workspace, the command changes it there
+      await vscode.commands.executeCommand('sessionTree.hideSecondLine');
+      assert.equal(cfg().inspect('showSecondLine')?.globalValue, undefined, 'back to the default: no entry left in the user settings');
+      await until(() => !provider.secondLineOn, 'off');
+      await sleep(800);
+      assert.ok(!walk(provider).some((t) => t.node.kind === 'line'), 'no line rows');
+      for (const t of sessionRows()) {
+        const v = store.get(t.node.id)!;
+        assert.equal(t.item.description, [v.action, v.label?.name].filter(Boolean).join(' · '), v.title);
+        assert.ok(t.item.id === `s:${v.id}` || t.item.id === `s:${v.id}:agents`, `${v.title}: ${t.item.id}`);
+        assert.equal(t.item.collapsibleState, v.agents.length ? Expanded : vscode.TreeItemCollapsibleState.None, v.title);
+      }
+      assert.equal(provider.getTreeItem(provider.sessionNode(b.id)).description, 'Allow? Bash · Testing');
+      assert.equal(provider.getTreeItem(provider.sessionNode(s.id)).description, 'Edit two.ts');
+      await cfg().update('showSecondLine', true, vscode.ConfigurationTarget.Workspace);
+      await until(() => provider.secondLineOn, 'on from the workspace settings');
+      await vscode.commands.executeCommand('sessionTree.hideSecondLine');
+      assert.equal(cfg().inspect('showSecondLine')?.workspaceValue, false, 'turned off where it is set (the workspace wins over the user)');
+      await until(() => !provider.secondLineOn, 'off');
+      await cfg().update('showSecondLine', undefined, vscode.ConfigurationTarget.Workspace);
+      listener.dispose();
+      writeAtomic(sFile, JSON.stringify({ session_id: s.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(s.id)?.status === 'done', 'Session S done', 5000);
+      step('second line: off — the rows as before; the command changes the setting where it is set');
+    }
 
     // persisted state survives a reload of the model
     const persisted = model.normalize(JSON.parse(JSON.stringify(store.state)));

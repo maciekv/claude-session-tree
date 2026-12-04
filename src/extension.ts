@@ -7,9 +7,10 @@ import * as hooks from './core/hooks';
 import * as model from './core/model';
 import { settingsFile } from './core/paths';
 import { Reselect } from './core/reselect';
+import { ViewStateStore } from './core/viewstate';
 import { checkSetup, SetupReport } from './diagnostics';
 import { SessionStore } from './store';
-import { escapeMd, Node, SessionDecorations, SessionTreeProvider } from './tree';
+import { escapeMd, Node, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
 import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
@@ -24,6 +25,8 @@ export interface Api {
   provider: SessionTreeProvider;
   decorations: SessionDecorations;
   view: vscode.TreeView<Node>;
+  /** What the view remembers about its rows (collapsed session rows), apart from the tree state. */
+  viewState: ViewStateStore;
   /** For tests only. */
   setOpener(fn: (id: string) => Promise<void>): void;
 }
@@ -32,7 +35,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   const log = vscode.window.createOutputChannel('Session Tree for Claude Code', { log: true });
   ctx.subscriptions.push(log);
   const store = new SessionStore(ctx, log);
-  const provider = new SessionTreeProvider(store, ctx.extensionUri);
+  const viewState = new ViewStateStore(ctx.workspaceState);
+  const provider = new SessionTreeProvider(store, ctx.extensionUri, viewState);
   const view = vscode.window.createTreeView<Node>('sessionTree.view', {
     treeDataProvider: provider,
     dragAndDropController: provider,
@@ -51,7 +55,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     status,
     decorations,
     vscode.window.registerFileDecorationProvider(decorations),
-    // remembered per folder: a collapsed folder shows what is going on inside
+    // remembered per folder (a collapsed folder shows what is going on inside) and per session row
     view.onDidCollapseElement((e) => provider.setCollapsed(e.element, true)),
     view.onDidExpandElement((e) => provider.setCollapsed(e.element, false)),
     // A session row drawn again under its other id (its first sub-agent came) loses the selection.
@@ -135,7 +139,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       store.refresh();
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('sessionTree')) store.refresh();
+      // first: the store's refresh below then compares against the tree with or without the line
+      if (e.affectsConfiguration('sessionTree.showSecondLine')) provider.setSecondLine(secondLineSetting());
+      if (e.affectsConfiguration('sessionTree')) {
+        store.refresh();
+        provider.refreshChanged(); // e.g. showConversationInTooltip changes second lines, not the sessions
+      }
       if (e.affectsConfiguration('sessionTree.idleIcon') || e.affectsConfiguration('workbench.reduceMotion')) provider.refreshAll();
     }),
   );
@@ -454,6 +463,11 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     return report;
   });
 
+  // The "…" menu shows one of the two, by the setting (VS Code 1.90 has no check marks for
+  // extension commands).
+  reg('sessionTree.showSecondLine', () => setFlag('showSecondLine', true));
+  reg('sessionTree.hideSecondLine', () => setFlag('showSecondLine', false));
+
   reg('sessionTree.openSettings', () =>
     vscode.commands.executeCommand('workbench.action.openSettings', `@ext:${ctx.extension.id}`),
   );
@@ -574,6 +588,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     provider,
     decorations,
     view,
+    viewState,
     setOpener: (fn) => {
       openSession = fn;
     },
@@ -640,6 +655,18 @@ function statusTooltip(store: SessionStore, c: { running: number; waiting: numbe
   if (order.length > 8) md.appendMarkdown(`… and ${order.length - 8} more  \n`);
   if (order.length) md.appendMarkdown('\nClick to open the next one.');
   return md;
+}
+
+/**
+ * Turns an on/off setting of the view (sessionTree.<key>) on or off where it takes effect: in the
+ * workspace's settings when it is set there (they win over yours), otherwise in your user settings
+ * — there as no entry at all when it goes back to its default.
+ */
+export async function setFlag(key: string, on: boolean): Promise<void> {
+  const cfg = vscode.workspace.getConfiguration('sessionTree');
+  const i = cfg.inspect<boolean>(key);
+  if (i?.workspaceValue !== undefined) await cfg.update(key, on, vscode.ConfigurationTarget.Workspace);
+  else await cfg.update(key, on === i?.defaultValue ? undefined : on, vscode.ConfigurationTarget.Global);
 }
 
 function checkHooks(): boolean {
