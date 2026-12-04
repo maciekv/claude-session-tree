@@ -48,7 +48,7 @@ jobs:
           path: '*.vsix'
           if-no-files-found: error
 
-  # Windows: the tree works; live status does not yet (the hooks need a POSIX shell, see README).
+  # Windows: the tree, and the hook in Git Bash as Claude Code starts it (src/test/gitbash.test.ts).
   windows:
     name: Test (Windows, VS Code stable)
     runs-on: windows-latest
