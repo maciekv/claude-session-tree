@@ -1,7 +1,8 @@
 name: Claude Code compatibility
 
 # Command ids, the tab type, transcript lines and hook payloads this extension relies on are not
-# a public API. Every week: are they all still in the latest Claude Code for VS Code?
+# a public API. Every week: are they all still in the latest Claude Code for VS Code, and do the
+# hooks still run in the latest Claude Code (Linux, Windows with and without Git Bash)?
 # A failed run = an e-mail from GitHub before users notice.
 on:
   schedule:
@@ -26,3 +27,31 @@ jobs:
       - run: npm run compile
       - name: Check the latest version from the Marketplace
         run: node scripts/compat-check.js --download
+
+  # The hooks in the latest Claude Code, against a fake API (no key; see scripts/e2e-claude.js).
+  hooks:
+    name: Hooks in the latest Claude Code (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run compile
+      - name: Claude Code (the latest, from npm)
+        run: npm install --prefix "${{ runner.temp }}/claude-code" --no-audit --no-fund @anthropic-ai/claude-code
+      - name: Hooks in Claude Code
+        run: node scripts/e2e-claude.js "${{ runner.temp }}/claude-code/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+      - name: 'Windows without Git Bash: the hooks stop nothing'
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Rename-Item 'C:\Program Files\Git' 'Git-hidden'
+          node scripts/e2e-claude.js "${{ runner.temp }}\claude-code\node_modules\@anthropic-ai\claude-code\bin\claude.exe" --no-git-bash

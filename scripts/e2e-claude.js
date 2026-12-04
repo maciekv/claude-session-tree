@@ -190,7 +190,7 @@ const resultText = (r) => {
   if (!noGitBash) {
     const r = await run('hooks as installed by the extension', undefined);
     check(r.out.code === 0 && r.json?.is_error === false, 'the turn ends normally', `exit ${r.out.code}, result: ${JSON.stringify(r.json?.result)}`);
-    check(resultText(r.seen.result).includes(FILE_TEXT) && !r.seen.result?.is_error, 'the Read tool ran', resultText(r.seen.result).slice(0, 120));
+    check(resultText(r.seen.result).includes(FILE_TEXT) && !r.seen.result?.is_error, 'the Read tool ran', r.seen.result ? (resultText(r.seen.result).includes(FILE_TEXT) ? 'the file came back' : resultText(r.seen.result).slice(0, 300)) : 'no tool result');
     check(r.seen.atPrompt?.event === 'UserPromptSubmit', 'when the prompt reaches the model, the last event is UserPromptSubmit', r.seen.atPrompt?.event ?? 'no state file');
     check(r.seen.atResult?.event === 'PostToolUse', 'when the tool result reaches the model, the last event is PostToolUse', r.seen.atResult?.event ?? 'no state file');
     check(['Stop', 'SessionEnd'].includes(r.final?.event), 'after the turn: Stop or SessionEnd', r.final?.event ?? 'no state file');
@@ -201,11 +201,11 @@ const resultText = (r) => {
     check(!bash.path, 'Git Bash is out of reach (as Claude Code looks for it)', bash.path);
     const r = await run('no Git Bash: hooks as installed by the extension (onFailure "continue")', undefined);
     check(r.out.code === 0 && r.json?.is_error === false, 'the turn ends normally', `exit ${r.out.code}, result: ${JSON.stringify(r.json?.result)}`);
-    check(resultText(r.seen.result).includes(FILE_TEXT) && !r.seen.result?.is_error, 'the Read tool ran — the hooks stopped nothing', resultText(r.seen.result).slice(0, 200));
+    check(resultText(r.seen.result).includes(FILE_TEXT) && !r.seen.result?.is_error, 'the Read tool ran — the hooks stopped nothing', r.seen.result ? (resultText(r.seen.result).includes(FILE_TEXT) ? 'the file came back' : resultText(r.seen.result).slice(0, 300)) : 'no tool result');
     // what entries without onFailure do (hooks from 0.8 and earlier on such a machine): reported only
     const old = await run('no Git Bash: entries without onFailure (0.8 and earlier)', { type: 'command', command: hooks.HOOK_COMMAND, timeout: 5 });
     const text = resultText(old.seen.result);
-    console.log(`entries without onFailure: the Read tool ${old.seen.result && !old.seen.result.is_error && text.includes(FILE_TEXT) ? 'ran' : `was stopped — ${text.slice(0, 300) || 'no tool result'}`}`);
+    console.log(`entries without onFailure: the Read tool ${old.seen.result && !old.seen.result.is_error && text.includes(FILE_TEXT) ? 'ran' : `was stopped — ${text.split('\n')[0].slice(0, 120) || 'no tool result'}`}`);
   }
   console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed');
   process.exit(failed ? 1 : 0);

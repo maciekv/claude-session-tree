@@ -68,7 +68,8 @@ export function hookSmokeTest(command = hooks.HOOK_COMMAND, shell = 'sh'): { ok:
     env.CLAUDE_CONFIG_DIR = tmp;
     const r = spawnSync(shell, ['-c', command], { input: payload, env, encoding: 'utf8', timeout: 5000, windowsHide: true });
     const ms = Date.now() - t0;
-    if (r.error) return { ok: false, ms, error: r.error.message };
+    // EPIPE: the command ended before reading its input (Claude Code goes on then too) — its exit code tells
+    if (r.error && ((r.error as NodeJS.ErrnoException).code !== 'EPIPE' || r.status === null)) return { ok: false, ms, error: r.error.message };
     if (r.status !== 0) return { ok: false, ms, error: `exit code ${r.status}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}` };
     if (r.stdout) return { ok: false, ms, error: 'the hook printed output (Claude Code would show it to the model)' };
     const file = path.join(tmp, 'session-tree', 'state', `${sid}.json`);

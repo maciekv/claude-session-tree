@@ -5,6 +5,7 @@
 - **Live status on Windows.** Claude Code runs hooks there in Git Bash, from Git for Windows. The extension finds it the same way — `CLAUDE_CODE_GIT_BASH_PATH`, then `C:\Program Files\Git`, then the `git` on `PATH` — offers the hooks when it is there and says how to get it when it is not. Check Setup runs the hook in that Git Bash and names it.
 - Hooks, version 3: an event of a session starts two small programs instead of about nine. On Windows, where each one costs tens of milliseconds and the hook runs before and after every tool call, an event now takes about 100 ms instead of 200–300 ms (GitHub's Windows runner, Git Bash). In Git Bash, `~/.claude` is taken from `USERPROFILE`, as Claude Code does, also when `HOME` points elsewhere. An input without a session id writes nothing.
 - Hooks now carry `onFailure: "continue"`. On Windows without Git Bash, Claude Code runs a hook in PowerShell and takes a failed one before a tool call as a block: a `settings.json` copied from a Mac would have stopped every tool call. Older hooks get it with the update on start — now also on Windows.
+- CI runs the hooks in the real Claude Code (the latest, against a fake API — no key) on Linux and on Windows, with and without Git Bash, on every change and every Monday.
 - A shorter overview in the README; building and releasing moved to CONTRIBUTING.md.
 
 ## 0.8.0
