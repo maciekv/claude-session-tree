@@ -706,6 +706,31 @@ test('sub-agents: what a tool call shows (no paths, no command lines, no search 
   assert.equal(agents.describeAction('{}', undefined), undefined);
 });
 
+test('session row: what the session itself does or asks (the same short line as a sub-agent)', () => {
+  const line = (event: string, extra: Record<string, unknown> = {}) => {
+    const text = JSON.stringify({ session_id: SID, hook_event_name: event, ...extra });
+    return agents.sessionActivity(text, parseHookPayload(text, 1)!);
+  };
+  assert.equal(line('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test -- --grep x', description: 'Run the tests' } }), 'Run the tests', 'a shell command by its description');
+  assert.equal(line('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'API_KEY=x npm test' } }), 'Bash: npm', 'no description: the program, never the command line');
+  assert.equal(line('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: '/Users/x/app/src/tree.ts' } }), 'Edit tree.ts', 'the tool that just ran, until the next one');
+  assert.equal(line('PreToolUse', { tool_name: 'Grep', tool_input: { pattern: 'sk-ant-api03-secret' } }), 'Grep', 'no search terms');
+  assert.equal(line('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'rm -rf /Users/jan/x', description: 'Remove the build' } }), 'Allow? Remove the build');
+  assert.equal(line('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/Users/jan/x/.env' } }), 'Allow? Write .env');
+  const ask = { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which login does Jan Kowalski use?', header: 'Auth method', options: [{ label: '"header":"fake"' }] }] } };
+  assert.equal(line('PreToolUse', ask), 'Question: Auth method', 'only the short header, never the question');
+  assert.equal(line('PreToolUse', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'x' }] } }), 'Question');
+  assert.equal(line('PostToolUse', ask), undefined, 'answered: Claude goes on');
+  assert.equal(line('PreToolUse', { tool_name: 'ExitPlanMode', tool_input: { plan: 'secret plan' } }), 'Plan to approve');
+  assert.equal(line('Notification', { notification_type: 'elicitation_dialog', message: 'x' }), 'Asks for input');
+  // the notification alone (its request unseen: a reload, or both read at once) names the tool
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }), 'Allow? Bash');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use mcp__youtrack__get_issue' }), 'Allow? youtrack: get_issue');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Something else' }), 'Allow?');
+  assert.equal(line('Notification', { notification_type: 'idle_prompt', message: 'Claude is waiting for your input' }), undefined);
+  for (const e of ['UserPromptSubmit', 'Stop', 'SessionStart', 'SessionEnd']) assert.equal(line(e), undefined, e);
+});
+
 test('sub-agents: status from events, meta, the transcript end and the turn of the session', () => {
   const now = 10_000_000;
   const base = { now, staleAfterMs: 15 * 60_000, metaAt: now - 60_000, writtenAt: now - 5_000, waited: true };

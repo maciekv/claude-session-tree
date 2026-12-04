@@ -60,16 +60,16 @@ export async function payWithApplePay(client: PaymentClient, order: Order) {
 
 // ---- sessions (status: hook event and how long ago; age: transcript last written)
 const sessions = [
-  { n: 1, title: 'Add Apple Pay to checkout', event: 'PreToolUse', tool: 'Edit', evAgo: 4, age: 6, branch: 'feature/apple-pay',
+  { n: 1, title: 'Add Apple Pay to checkout', event: 'PreToolUse', tool: 'Edit', input: { file_path: 'src/checkout/applePay.ts' }, evAgo: 4, age: 6, branch: 'feature/apple-pay',
     prompt: 'Add Apple Pay as a payment method in checkout. Use the existing payment client.',
     reply: "I'll add Apple Pay through the existing payment client. First I'm looking for every place that creates a payment session, then I'll write the tests." },
-  { n: 2, title: 'Fix rounding in order totals', event: 'PermissionRequest', tool: 'Bash', evAgo: 50, age: 55, branch: 'fix/order-rounding',
+  { n: 2, title: 'Fix rounding in order totals', event: 'PermissionRequest', tool: 'Bash', input: { command: 'npm test -- orders', description: 'Run the order tests' }, evAgo: 50, age: 55, branch: 'fix/order-rounding',
     prompt: 'Totals are off by a cent for some discounts. Find out why and fix it.',
     reply: 'The discount is rounded per line and again on the total. I want to run the order tests to confirm.' },
   { n: 3, title: 'Speed up product search', event: 'Stop', evAgo: 140, age: 140, branch: 'perf/search-index',
     prompt: 'Product search takes 2 s on large catalogues. Make it faster.',
     reply: 'Search now uses the name index and loads prices in one query: 2.1 s → 180 ms on the large test catalogue.' },
-  { n: 4, title: 'Reindex job retries', event: 'PreToolUse', tool: 'Bash', evAgo: 25 * 60, age: 25 * 60, branch: 'fix/reindex-retry',
+  { n: 4, title: 'Reindex job retries', event: 'PreToolUse', tool: 'Bash', input: { command: 'npm run reindex', description: 'Run the reindex job' }, evAgo: 25 * 60, age: 25 * 60, branch: 'fix/reindex-retry',
     prompt: 'The nightly reindex gives up after one failure. Add retries with backoff.', reply: 'Adding retries with exponential backoff to the reindex job.' },
   { n: 5, title: 'Upgrade to Node 22', age: 2 * 3600, branch: 'chore/node-22', prompt: 'Plan the upgrade to Node 22.', reply: 'Here is the plan in four steps.' },
   { n: 6, title: 'Update the API docs', event: 'Stop', evAgo: 5 * 3600, age: 5 * 3600, seen: true, branch: 'docs/api', prompt: 'Update the API docs for the new endpoints.', reply: 'The docs now cover the three new endpoints.' },
@@ -90,7 +90,7 @@ for (const s of sessions) {
   touch(f, s.age);
   if (s.event) {
     const sf = path.join(state, `${sid}.json`);
-    fs.writeFileSync(sf, JSON.stringify({ session_id: sid, transcript_path: f, cwd: ws, hook_event_name: s.event, ...(s.tool ? { tool_name: s.tool } : {}) }));
+    fs.writeFileSync(sf, JSON.stringify({ session_id: sid, transcript_path: f, cwd: ws, hook_event_name: s.event, ...(s.tool ? { tool_name: s.tool } : {}), ...(s.input ? { tool_input: s.input } : {}) }));
     touch(sf, s.evAgo);
   }
 }

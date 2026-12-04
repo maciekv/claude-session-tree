@@ -248,6 +248,52 @@ export function describeAction(text: string, toolName?: string): string | undefi
   return detail ? `${name} ${detail}` : name;
 }
 
+/**
+ * What the session itself is doing, or what it asks you, from its latest hook event — the same
+ * short line as a sub-agent row (describeAction; a shell command by its description alone, without
+ * "Bash:"), so nothing more shows: a question only by its
+ * short header, a permission by the tool and its file name or description. undefined: nothing to
+ * show (a new prompt, the end of a turn). The permission-prompt notification that follows a
+ * permission request a few seconds later names only the tool, in Claude Code's own words ("Claude
+ * needs your permission to use Write"): the caller keeps the request's line when it saw it.
+ */
+export function sessionActivity(text: string, ev: HookEvent): string | undefined {
+  const at = text.indexOf('"tool_input"');
+  const input = at >= 0 ? text.slice(at) : '';
+  // a shell command by its description alone ("Run the tests"): next to a title there is little room
+  const tool = (): string | undefined => {
+    const d = ev.toolName === 'Bash' && input ? field(input, 'description') : undefined;
+    return d ? clip(d, 48) : describeAction(text, ev.toolName);
+  };
+  switch (ev.event) {
+    case 'PreToolUse':
+      if (ev.toolName === 'AskUserQuestion') {
+        const header = input ? field(input, 'header') : undefined;
+        return header ? `Question: ${clip(header, 30)}` : 'Question';
+      }
+      if (ev.toolName === 'ExitPlanMode') return 'Plan to approve';
+      return tool();
+    case 'PostToolUse':
+    case 'PostToolUseFailure':
+      // answered: Claude goes on with the answer, not with the question
+      if (ev.toolName === 'AskUserQuestion' || ev.toolName === 'ExitPlanMode') return undefined;
+      return tool();
+    case 'PermissionRequest': {
+      const a = tool();
+      return a ? `Allow? ${a}` : undefined;
+    }
+    case 'Notification': {
+      if (ev.notificationType === 'elicitation_dialog') return 'Asks for input';
+      if (ev.notificationType !== 'permission_prompt') return undefined;
+      const tool = /permission to use (\S+)$/.exec(field(text, 'message') ?? '')?.[1];
+      const mcp = tool ? /^mcp__(.+?)__(.+)$/.exec(tool) : null;
+      return tool ? `Allow? ${clip(mcp ? `${mcp[1]}: ${mcp[2]}` : tool, 40)}` : 'Allow?';
+    }
+    default:
+      return undefined;
+  }
+}
+
 interface Meta {
   agentType?: string;
   description?: string;

@@ -210,7 +210,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
    */
   private onStoreChange(): void {
     const layout = this.layoutKey();
-    const rows = new Map(this.store.all().map((v) => [v.id, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}`]));
+    const rows = new Map(this.store.all().map((v) => [v.id, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}\u0001${v.action ?? ''}`]));
     const folders = new Map(Object.keys(this.store.state.folders).map((id) => [id, `${this.folderDescription(id)}\u0001${this.folderInside(id) ?? ''}`]));
     const agentSets = new Map<string, string>();
     const agentRows = new Map<string, string>();
@@ -430,7 +430,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     item.iconPath = v.status === 'idle' ? this.idleIcon(v) : v.status === 'running' ? this.workingIcon(v.id) : this.statusIcon(v.status);
     item.resourceUri = sessionUri(v.id);
     // The time is a decoration badge (see SessionDecorations) so it stays visible in a narrow view.
-    item.description = v.label?.name ?? '';
+    // What it does or asks first: a narrow view cuts the end, and the label still shows as the colour of the name.
+    item.description = [v.action, v.label?.name].filter(Boolean).join(' · ');
     item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [node] };
     return item;
   }
@@ -489,6 +490,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.viaAgents ? ' — in a sub-agent' : ''}`);
     if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${agoText(v.event.at)} (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
     md.appendMarkdown('\n\n');
+    if (v.action) md.appendMarkdown(`Now: ${escapeMd(v.action)}\n\n`);
     const facts: string[] = [];
     if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);
     if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);

@@ -83,6 +83,16 @@ export async function run(): Promise<void> {
     assert.equal(byTitle('Session S')?.status, 'stale');
     assert.equal(byTitle('Brand new')?.status, 'idle', 'event-only session');
     assert.equal(byTitle('Session D')?.status, 'idle');
+    assert.equal(byTitle('Session A')?.action, 'Bash', 'a working session shows its tool');
+    assert.equal(byTitle('Session S')?.action, 'Bash', 'also when its signal is old');
+    for (const t of ['Session C', 'Session I', 'Session D', 'Brand new']) assert.equal(byTitle(t)?.action, undefined, `${t}: nothing going on`);
+    {
+      const cfg = vscode.workspace.getConfiguration('sessionTree');
+      await cfg.update('showSessionActivity', false, vscode.ConfigurationTarget.Global);
+      await until(() => byTitle('Session A')?.action === undefined, 'showSessionActivity off hides the line', 5000);
+      await cfg.update('showSessionActivity', undefined, vscode.ConfigurationTarget.Global);
+      await until(() => byTitle('Session A')?.action === 'Bash', 'and it comes back', 5000);
+    }
     step(`statuses (${store.all().length} sessions)`);
 
     // sub-agents hang under their session: the working one types (one bubble), the finished one is dimmed
@@ -235,7 +245,7 @@ export async function run(): Promise<void> {
     model.setLabel(store.state, b.id, 'testing');
     store.commit();
     assert.equal(store.get(b.id)?.label?.name, 'Testing');
-    assert.equal(provider.getTreeItem({ kind: 'session', id: b.id }).description, 'Testing');
+    assert.equal(provider.getTreeItem({ kind: 'session', id: b.id }).description, 'Allow? Bash · Testing', 'what the session asks, then the label');
     assert.equal(decorations.provideFileDecoration(sessionUri(b.id))?.tooltip, 'Testing');
     assert.equal((decorations.provideFileDecoration(sessionUri(b.id))?.color as { id?: string } | undefined)?.id, 'sessionTree.color.yellow', 'title in the label colour');
     model.setLabel(store.state, b.id, 'todo');
@@ -631,13 +641,18 @@ export async function run(): Promise<void> {
       const minuteAgo = (Date.now() - 70_000) / 1000;
       fs.utimesSync(ask, minuteAgo, minuteAgo);
       hook('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/a' } });
+      await until(() => store.get(c.id)?.action === 'Allow? Write a', 'the row says what the request asks', 5000);
       hook('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Write' });
       assert.equal(own(), 'Notification', "the session's own question");
       await until(() => store.get(c.id)?.status === 'waiting' && !store.get(c.id)?.viaAgents, 'the session itself waits', 5000);
+      // the notification carries no tool: the row keeps what the request asked
+      assert.equal(store.get(c.id)?.action, 'Allow? Write a', 'the line of the permission request outlives its notification');
+      assert.match(String(provider.getTreeItem(provider.sessionNode(c.id)).description), /^Allow\? Write a/);
       await rmTree(path.join(stateDir, `${c.id}.agents`));
       await rmTree(path.join(projDir, c.id));
       writeAtomic(sessionFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }), Date.now() + 1000);
       await until(() => store.get(c.id)?.status !== 'waiting', 'session C finished again', 5000);
+      assert.equal(store.get(c.id)?.action, undefined, 'a finished session shows no tool');
       step("a sub-agent's permission notification is kept out of the session's file by the hook");
     }
 

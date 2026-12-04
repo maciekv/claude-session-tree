@@ -5,7 +5,7 @@ import * as carry from './core/carry';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { findProjectDir, pathKey, stateDir } from './core/paths';
-import { AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, ParentSignals, visibleAgents } from './core/agents';
+import { AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, ParentSignals, sessionActivity, visibleAgents } from './core/agents';
 import { makePrivate } from './core/hooks';
 import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status } from './core/status';
 import { listTranscripts, Resume, TranscriptCache } from './core/transcripts';
@@ -61,6 +61,8 @@ export interface SessionView {
   agents: AgentView[];
   /** The status comes from a sub-agent (waiting for you / working), not from the session itself. */
   viaAgents?: boolean;
+  /** What the session itself is doing or asks you ("Bash: Run the tests", "Allow? Edit tree.ts") — while it works or waits. */
+  action?: string;
 }
 
 export class SessionStore implements vscode.Disposable {
@@ -74,6 +76,8 @@ export class SessionStore implements vscode.Disposable {
   state: model.TreeState;
   private sessions = new Map<string, SessionView>();
   private events = new Map<string, HookEvent>();
+  /** session id → a short line about its latest tool call or question (core/agents.ts sessionActivity) */
+  private actions = new Map<string, { line: string; event: string }>();
   /** Latest SessionEnd per session, kept when the session resumes and writes newer events. */
   private sessionEnds = new Map<string, number>();
   private eventStamps = new Map<string, number>();
@@ -273,9 +277,20 @@ export class SessionStore implements vscode.Disposable {
       }
       if (this.eventStamps.get(file) === st.mtimeMs) continue;
       try {
-        const ev = parseHookPayload(fs.readFileSync(file, 'utf8'), st.mtimeMs);
+        const text = fs.readFileSync(file, 'utf8');
+        const ev = parseHookPayload(text, st.mtimeMs);
         if (!ev && this.retryLater(file, st.mtimeMs)) continue;
-        if (ev && isSessionEvent(ev)) this.events.set(ev.sessionId, ev);
+        if (ev && isSessionEvent(ev)) {
+          this.events.set(ev.sessionId, ev);
+          // the permission-prompt notification comes a few seconds after the request and names only
+          // the tool: the request's line (with the file name) stays when it was seen
+          const keep = ev.event === 'Notification' && ev.notificationType === 'permission_prompt' && this.actions.get(ev.sessionId)?.event === 'PermissionRequest';
+          if (!keep) {
+            const line = sessionActivity(text, ev);
+            if (line) this.actions.set(ev.sessionId, { line, event: ev.event });
+            else this.actions.delete(ev.sessionId);
+          }
+        }
         if (ev?.event === 'SessionEnd' && !ev.agentId) this.sessionEnds.set(ev.sessionId, Math.max(this.sessionEnds.get(ev.sessionId) ?? 0, ev.at));
         this.eventStamps.set(file, st.mtimeMs);
       } catch {
@@ -475,9 +490,11 @@ export class SessionStore implements vscode.Disposable {
     const dirSet = new Set(this.projectDirs.map((d) => pathKey(d)));
 
     const showAgents = cfg.get<boolean>('showSubagents', true);
+    const showActivity = cfg.get<boolean>('showSessionActivity', true);
     // bounded memory over a long day of workflows
     if (this.agentEnds.size > 20_000) this.agentEnds.clear();
     if (this.sessionEnds.size > 20_000) this.sessionEnds.clear();
+    if (this.actions.size > 20_000) this.actions.clear();
     const wantedDirs = new Set<string>();
     const noEvents = new Map<string, HookEvent>();
     /**
@@ -532,6 +549,8 @@ export class SessionStore implements vscode.Disposable {
         resume,
         agents: showAgents ? agents : [],
         viaAgents: status !== own || undefined,
+        // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
+        action: showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id)?.line : undefined,
       };
     };
 
@@ -591,6 +610,7 @@ export class SessionStore implements vscode.Disposable {
           v.id,
           v.title,
           v.status,
+          v.action ?? '',
           v.folderId ?? '',
           v.label?.id ?? '',
           Math.floor(v.lastActivity / SORT_WINDOW_MS),
