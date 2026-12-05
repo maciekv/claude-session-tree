@@ -50,6 +50,11 @@ let openWindow: (uri: vscode.Uri) => Promise<void> = async (uri) => {
 const UNCLAIMED_OPEN_MS = 5000;
 /** The same for a window that has to be opened first (it takes requests once its extensions have started). */
 const UNCLAIMED_NEW_MS = 20_000;
+/** A row the extension selects (⌥⌘J): how many reveals at most, how long between them, and the
+ * second look at an empty selection (VS Code empties it for a moment while it draws a refresh). */
+const SELECT_TRIES = 5;
+const SELECT_RETRY_MS = 300;
+const SELECT_RECHECK_MS = 150;
 
 export interface Api {
   store: SessionStore;
@@ -93,7 +98,19 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   const decorations = new SessionDecorations(store);
   const reselect = new Reselect();
   let lastSelection: readonly Node[] = view.selection;
+  // folders, projects and Older collapsed, counted. Not a session row: VS Code also reports a
+  // collapse when a folded session row gains or loses its sub-agent rows — not the user's doing.
+  let folds = 0;
+  // selectSession: the latest call wins, an earlier one stops trying; the row it is bringing in
+  let selectGen = 0;
+  let selectingId: string | undefined;
+  const isSessionRow = (n: Node, id: string): boolean => (n.kind === 'session' || n.kind === 'xsession') && n.id === id;
+  const stopSelecting = (): void => {
+    selectGen++;
+    selectingId = undefined;
+  };
   ctx.subscriptions.push(
+    { dispose: stopSelecting }, // no reveal left trying after the extension stops
     store,
     hub,
     view,
@@ -101,26 +118,79 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     decorations,
     vscode.window.registerFileDecorationProvider(decorations),
     // remembered per folder (a collapsed folder shows what is going on inside) and per session row
-    view.onDidCollapseElement((e) => provider.setCollapsed(e.element, true)),
+    view.onDidCollapseElement((e) => {
+      if (e.element.kind !== 'session' && e.element.kind !== 'xsession') folds++;
+      provider.setCollapsed(e.element, true);
+    }),
     view.onDidExpandElement((e) => provider.setCollapsed(e.element, false)),
     // A session row drawn again under its other id (its first sub-agent came) loses the selection.
     // It is selected again once the selection really went empty — at once when the view is
     // visible; a hidden view redraws when it is shown again and reports the empty selection then
     // (VS Code 1.90 and current) — never over a row picked in the meantime.
-    // The selection as last reported: VS Code's view.selection loses rows it dropped on a refresh
-    // of a hidden view, which fires no selection event (a cleared selection is reported, and kept).
-    provider.onDidRedrawSessions((ids) => reselect.redrawn(ids, lastSelection, view.visible, Date.now())),
+    // The selection: view.selection, or — when it is empty — the selection as last reported:
+    // VS Code's view.selection loses rows it dropped on a refresh of a hidden view, which fires no
+    // selection event (a cleared selection is reported, and kept). And VS Code 1.90 fires no event
+    // for a row selected by view.reveal (⌥⌘J, a restored selection) — view.selection has it.
+    provider.onDidRedrawSessions((ids) => reselect.redrawn(ids, view.selection.length ? view.selection : lastSelection, view.visible, Date.now())),
     view.onDidChangeVisibility((e) => {
       if (e.visible) reselect.shown(Date.now());
     }),
     view.onDidChangeSelection((e) => {
       lastSelection = e.selection;
-      const id = reselect.selectionChanged(e.selection.length, view.visible, Date.now());
+      // another row picked while selectSession tries: the user's (its own reveal reports the row,
+      // or — VS Code 1.90 — nothing or an empty selection)
+      const target = selectingId;
+      if (target && e.selection.length && !e.selection.some((n) => isSessionRow(n, target))) stopSelecting();
+      const id = reselect.selectionChanged(e.selection, view.visible, Date.now());
       const node = id ? provider.nodeForSession(id) : undefined;
-      if (!node) return;
-      if (provider.isUnfolded(node)) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
+      if (id && node && provider.isUnfolded(node)) selectSession(id);
     }),
   );
+
+  /**
+   * Selects a session row the extension picked (⌥⌘J, a selection brought back). VS Code 1.90 loses
+   * a reveal that meets a refresh it is still drawing (a redraw fired just before, e.g. the second
+   * line switched): the reveal resolves and nothing is selected. So it looks, and reveals again a
+   * few times — never over a row picked meanwhile, behind a folder or project folded meanwhile, nor
+   * in a hidden view.
+   */
+  function selectSession(id: string): void {
+    const gen = ++selectGen;
+    selectingId = id;
+    const before = view.selection;
+    const unchanged = (sel: readonly Node[]): boolean => sel.length === before.length && sel.every((n, i) => n === before[i]);
+    const foldsBefore = folds;
+    let tries = 0;
+    const end = (): void => {
+      if (gen === selectGen) selectingId = undefined;
+    };
+    const reveal = (node: Node): void => {
+      tries++;
+      const next = (): void => {
+        setTimeout(() => check(false), SELECT_RETRY_MS);
+      };
+      view.reveal(node, { select: true, focus: false }).then(next, next);
+    };
+    // after a reveal: done, given up, or once more
+    const check = (again: boolean): void => {
+      if (gen !== selectGen) return;
+      const node = provider.nodeForSession(id);
+      const sel = view.selection;
+      if (!view.visible || !node || sel.some((n) => isSessionRow(n, id))) return end();
+      if (sel.length && !unchanged(sel)) return end(); // another row picked meanwhile
+      // VS Code empties view.selection while it draws a refresh: a look a moment later, first
+      if (!sel.length && !again) {
+        setTimeout(() => check(true), SELECT_RECHECK_MS);
+        return;
+      }
+      if (folds !== foldsBefore && !provider.isUnfolded(node)) return end(); // folded away meanwhile
+      if (tries >= SELECT_TRIES) return end();
+      reveal(node);
+    };
+    const node = provider.nodeForSession(id);
+    if (view.visible && node) reveal(node);
+    else end();
+  }
 
   let hooksOn = checkHooks();
 
@@ -338,12 +408,18 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     lastJump = id;
     const node = provider.nodeForSession(id);
     if (node?.kind === 'xsession') {
-      if (view.visible) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
+      if (view.visible) {
+        reselect.selected(id, Date.now());
+        selectSession(id);
+      }
       await openInItsWindow(node.project, id);
       return;
     }
     store.markSeen([id]);
-    if (view.visible && node) view.reveal(node, { select: true, focus: false }).then(undefined, () => undefined);
+    if (view.visible && node) {
+      reselect.selected(id, Date.now());
+      selectSession(id);
+    }
     await openSession(id);
   });
 
@@ -368,6 +444,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const id = model.addFolder(store.state, name, parent);
     store.commit();
     try {
+      reselect.cancel();
+      stopSelecting();
       await view.reveal(provider.folderNode(id), { select: true, expand: true });
     } catch {
       /* not visible yet — fine */

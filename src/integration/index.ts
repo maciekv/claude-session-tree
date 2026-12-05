@@ -29,6 +29,21 @@ async function until<T>(fn: () => T | undefined | false, what: string, ms = 8000
   }
 }
 
+/**
+ * view.reveal right after a collapse: the collapse redraws rows, and VS Code 1.90 draws that 200 ms
+ * later and fails a reveal that meets it ("Data tree node not found"). Tries again, as a person would.
+ */
+async function revealAfterRedraw(view: vscode.TreeView<Node>, node: Node, options: { select: boolean; focus: boolean }): Promise<void> {
+  for (let i = 0; ; i++) {
+    try {
+      return await view.reveal(node, options);
+    } catch (e) {
+      if (i >= 3 || !/not found/i.test(String(e))) throw e;
+      await sleep(300);
+    }
+  }
+}
+
 function walk(p: SessionTreeProvider, node?: Node, out: { node: Node; item: vscode.TreeItem }[] = []) {
   for (const n of p.getChildren(node)) {
     out.push({ node: n, item: p.getTreeItem(n) });
@@ -704,7 +719,7 @@ export async function run(): Promise<void> {
     assert.equal(workRow().collapsibleState, vscode.TreeItemCollapsibleState.Collapsed, 'collapsed state remembered');
     assert.match(String((provider.resolveTreeItem(workRow(), provider.folderNode(work)).tooltip as vscode.MarkdownString).value), /Waiting for you: 1/);
     assert.ok(api.view.visible, 'view visible');
-    await api.view.reveal(provider.sessionNode(b.id), { select: true, focus: false }); // like "go to next": expands Work and Sub
+    await revealAfterRedraw(api.view, provider.sessionNode(b.id), { select: true, focus: false }); // like "go to next": expands Work and Sub
     await until(() => store.state.collapsed[work] === false, 'expand event for the folder');
     assert.equal(iconFile(workRow()), 'opened-dark.svg', 'expanded again: a plain open folder');
     model.setFolderColor(store.state, work, 'purple');
@@ -1275,7 +1290,7 @@ export async function run(): Promise<void> {
       assert.ok(api.viewState.keys('p:').includes(`p:${store.ownProject!.hash}`));
       assert.ok(!api.viewState.keys('p:').includes(`p:${hashKey(billingKey)}`), 'closed is the default of other projects: nothing kept');
       assert.equal(iconFile(provider.getTreeItem(own)), 'waiting-dark.svg', "closed: what is going on inside (Session B waits)");
-      await api.view.reveal(provider.sessionNode(b.id), { select: false, focus: false }); // opens the project, Work and Sub
+      await revealAfterRedraw(api.view, provider.sessionNode(b.id), { select: false, focus: false }); // opens the project, Work and Sub
       await until(() => !provider.isProjectCollapsed(own) && store.state.collapsed[work] === false, 'open again');
       assert.ok(!api.viewState.keys('p:').includes(`p:${store.ownProject!.hash}`), 'back to the default: forgotten');
       step('all projects: a collapsed project is remembered (view state); reveal opens it');
