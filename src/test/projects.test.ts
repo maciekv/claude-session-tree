@@ -255,7 +255,7 @@ test('requests: only the window of the project takes it; written whole; a garbag
   const r = claimRequests(dir, 'f:/w/billing', now + 1000);
   assert.deepEqual(r.claimed.map((x) => [x.id, x.session, x.project]), [[id, 'sess-1', 'f:/w/billing']]);
   assert.equal(requestPending(dir, id), false);
-  assert.deepEqual(fs.readdirSync(dir), [], 'claimed and removed');
+  assert.deepEqual(fs.readdirSync(dir), [`${id}.json.taken`], 'claimed and removed; its mark stays until the cleanup');
   assert.deepEqual(claimRequests(dir, 'f:/w/billing', now).claimed, [], 'once');
   // a file that is not a request
   fs.writeFileSync(path.join(dir, 'junk.json'), 'not json');
@@ -274,24 +274,29 @@ test('requests: a file that cannot be removed does not stop the claim (a virus s
   fs.mkdirSync(path.join(dir, '0-old.json'));
   fs.utimesSync(path.join(dir, '0-old.json'), (now - REQUEST_TTL_MS - 5000) / 1000, (now - REQUEST_TTL_MS - 5000) / 1000);
   const id = writeRequest(dir, 'f:/w/billing', 'sess-1', now);
-  // the claimed file is held: renamed (ours), not removed
+  // the request itself is held: taken (its mark is made), not removed
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const nodeFs = require('fs') as typeof fs;
   const rm = nodeFs.rmSync;
   nodeFs.rmSync = ((p: fs.PathLike, o?: fs.RmOptions) => {
-    if (String(p).includes('.claimed-')) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    if (String(p) === requestFile(dir, id)) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
     return rm(p, o);
   }) as typeof fs.rmSync;
   let r: ReturnType<typeof claimRequests>;
+  let again: ReturnType<typeof claimRequests>;
   try {
     r = claimRequests(dir, 'f:/w/billing', now);
+    again = claimRequests(dir, 'f:/w/billing', now + 1000);
   } finally {
     nodeFs.rmSync = rm;
   }
   assert.deepEqual(r.claimed.map((x) => x.id), [id], 'taken all the same: it is opened');
+  assert.deepEqual(again.claimed, [], 'the request left behind is not taken a second time: its mark is there');
   assert.equal(requestPending(dir, id), false);
-  assert.ok(fs.readdirSync(dir).some((n) => n.includes('.claimed-')), 'the claimed file is left');
-  assert.equal(cleanupRequests(dir, now + REQUEST_TTL_MS + 60_000), 1, '…and goes with the leftovers');
+  assert.ok(fs.existsSync(requestFile(dir, id)), 'the request file is left');
+  claimRequests(dir, 'f:/w/billing', now + REQUEST_TTL_MS + 5000);
+  assert.ok(!fs.existsSync(requestFile(dir, id)), '…and dropped once it expired');
+  assert.equal(cleanupRequests(dir, now + 2 * REQUEST_TTL_MS + 60_000), 1, 'its mark goes after the request');
 });
 
 test('requests: one older than two minutes is dropped by any window, also one from the future', () => {
@@ -314,11 +319,13 @@ test('requests: leftovers of killed writers and claimers go once they are old', 
     fs.utimesSync(path.join(dir, name), at / 1000, at / 1000);
   };
   touch('a.json.1.ab.tmp', now - REQUEST_TTL_MS - 1000);
-  touch('b.json.claimed-1-ab', now - REQUEST_TTL_MS - 1000);
+  touch('b.json.claimed-1-ab', now - REQUEST_TTL_MS - 1000); // an earlier version's claim
   touch('c.json.1.cd.tmp', now);
   touch('d.json', now - REQUEST_TTL_MS - 1000);
-  assert.equal(cleanupRequests(dir, now), 2);
-  assert.deepEqual(fs.readdirSync(dir).sort(), ['c.json.1.cd.tmp', 'd.json'], 'requests are left to the claim');
+  touch('e.json.taken', now - 2 * REQUEST_TTL_MS - 1000);
+  touch('f.json.taken', now - REQUEST_TTL_MS - 1000);
+  assert.equal(cleanupRequests(dir, now), 3);
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['c.json.1.cd.tmp', 'd.json', 'f.json.taken'], 'requests are left to the claim; a mark outlives its request');
 });
 
 test('requests: windows racing for the same requests — each request is taken exactly once', async () => {
@@ -339,6 +346,8 @@ test('requests: windows racing for the same requests — each request is taken e
   const taken = results.flat();
   assert.equal(taken.length, ids.length, 'none twice, none lost');
   assert.deepEqual([...taken].sort(), [...ids].sort());
+  assert.deepEqual(fs.readdirSync(dir).sort(), ids.map((id) => `${id}.json.taken`).sort(), 'only the marks are left');
+  assert.equal(cleanupRequests(dir, Date.now() + 2 * REQUEST_TTL_MS + 1000), ids.length);
   assert.deepEqual(fs.readdirSync(dir), []);
   assert.equal(requestFile(dir, 'x'), path.join(dir, 'x.json'));
 });

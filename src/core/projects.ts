@@ -5,8 +5,8 @@
  * this VS Code (ExtensionContext.globalStorageUri — the same for every window and profile of one
  * installation), reads the others' and lists their sessions read-only. A session of another project
  * is never opened in this window (Claude would work in the wrong folder): an open request file goes
- * to the shared folder, the window of that project claims it (one atomic rename wins) and opens the
- * session there.
+ * to the shared folder, the window of that project claims it (the one that creates its mark
+ * exclusively wins) and opens the session there.
  *
  * No VS Code imports, unit-tested. File access is plain Node, like core/carry.ts.
  */
@@ -383,8 +383,21 @@ export function writeRequest(dir: string, project: string, session: string, now:
   return id;
 }
 
+/**
+ * The mark a window creates to take a request. Created exclusively (O_EXCL — on Windows CreateFile
+ * with CREATE_NEW): exactly one window can create it. A rename of the request is not enough on
+ * Windows: Node renames through a handle opened first, so a window that opened the request before
+ * another renamed it renames the same file again, and both think they took it (seen in CI).
+ */
+export const takenMark = (file: string): string => `${file}.taken`;
+/** Marks outlive the requests (they expire after REQUEST_TTL_MS), so a late window still finds one. */
+const MARK_TTL_MS = 2 * REQUEST_TTL_MS;
+
 /** Is the request still there? (nobody claimed it, it did not expire) */
-export const requestPending = (dir: string, id: string): boolean => fs.existsSync(requestFile(dir, id));
+export const requestPending = (dir: string, id: string): boolean => {
+  const file = requestFile(dir, id);
+  return fs.existsSync(file) && !fs.existsSync(takenMark(file));
+};
 
 const expired = (at: number, now: number): boolean => now - at > REQUEST_TTL_MS || at - now > REQUEST_TTL_MS;
 
@@ -395,11 +408,12 @@ export interface ClaimResult {
 }
 
 /**
- * Takes the requests for this window's project. A rename of the request to a name of our own
- * (rename overwrites its target, so the name must be ours alone): exactly one window wins, the
- * others get ENOENT. Requests that expired are dropped by whoever sees them.
+ * Takes the requests for this window's project: the window that creates the request's mark
+ * (takenMark) has it, the others get EEXIST. The mark stays until cleanupRequests removes it, after
+ * the request itself expired, so a window that read the request earlier cannot take it later.
+ * Requests that expired are dropped by whoever sees them.
  */
-export function claimRequests(dir: string, ownKey: string, now: number, owner = `${process.pid}-${crypto.randomBytes(4).toString('hex')}`): ClaimResult {
+export function claimRequests(dir: string, ownKey: string, now: number): ClaimResult {
   const out: ClaimResult = { claimed: [], retry: false };
   let names: string[] = [];
   try {
@@ -430,26 +444,29 @@ export function claimRequests(dir: string, ownKey: string, now: number, owner = 
       continue;
     }
     if (req.project !== ownKey) continue;
-    const claimed = `${file}.claimed-${owner}`;
     try {
-      fs.renameSync(file, claimed);
+      fs.closeSync(fs.openSync(takenMark(file), 'wx', 0o600));
     } catch (e) {
-      // ENOENT: another window took it; anything else (EPERM, EBUSY: a virus scanner holds it): later
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') out.retry = true;
+      // EEXIST: another window took it; anything else (EPERM, EBUSY: a virus scanner holds it): later
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') out.retry = true;
       continue;
     }
-    // ours now, whether or not the claimed file can be removed (cleanupRequests takes a leftover)
+    // Ours now. Still there? Gone means it was taken under a mark that has since been cleaned up.
+    if (!fs.existsSync(file)) continue;
     try {
-      fs.rmSync(claimed, { force: true });
+      fs.rmSync(file, { force: true });
     } catch {
-      /* removed later */
+      /* held by another program: the mark keeps it taken, and it expires */
     }
     out.claimed.push(req);
   }
   return out;
 }
 
-/** Leftovers of writers and claimers that were killed: temp and claimed files older than a request lives. */
+/**
+ * Leftovers: temp files of writers that were killed and files of an earlier version's claims, once
+ * older than a request lives; the marks of taken requests once older than MARK_TTL_MS.
+ */
 export function cleanupRequests(dir: string, now: number): number {
   let n = 0;
   let names: string[] = [];
@@ -459,10 +476,11 @@ export function cleanupRequests(dir: string, now: number): number {
     return 0;
   }
   for (const name of names) {
-    if (!name.endsWith('.tmp') && !name.includes('.claimed-')) continue;
+    const mark = name.endsWith('.taken');
+    if (!mark && !name.endsWith('.tmp') && !name.includes('.claimed-')) continue;
     const file = path.join(dir, name);
     try {
-      if (now - fs.statSync(file).mtimeMs > REQUEST_TTL_MS) {
+      if (now - fs.statSync(file).mtimeMs > (mark ? MARK_TTL_MS : REQUEST_TTL_MS)) {
         fs.rmSync(file, { force: true });
         n++;
       }
