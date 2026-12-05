@@ -535,6 +535,38 @@ test('store: a notification keeps only its own request\'s line; a question asked
   s.dispose();
 });
 
+test('store: a notification that names an MCP tool as Claude Code shows it keeps the request\'s line', () => {
+  const e = setup();
+  const now = Date.now();
+  e.session(now - 60_000);
+  const event = path.join(e.state, `${SID}.json`);
+  const hook = (payload: Record<string, unknown>, at: number) => {
+    fs.writeFileSync(event, JSON.stringify({ session_id: SID, ...payload }));
+    e.touch(event, at);
+  };
+  const row = (s: InstanceType<typeof SessionStore>) => [s.get(SID)?.status, s.get(SID)?.action, s.get(SID)?.actionKind];
+  const notify = (tool: string, at: number) => hook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: `Claude needs your permission to use ${tool}` }, at);
+  const s = e.store();
+  hook({ hook_event_name: 'PermissionRequest', tool_name: 'mcp__chrome-devtools__click', tool_input: { uid: '1_2' } }, now - 40_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? chrome-devtools: click', 'permission']);
+  // what Claude Code 2.1.336 sends 6 s later: the part after the last "__", capitalised
+  notify('Click', now - 34_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? chrome-devtools: click', 'permission'], 'the server stays in the line');
+  // a name of more than one word
+  hook({ hook_event_name: 'PermissionRequest', tool_name: 'mcp__issues__get_issue', tool_input: { id: 'X-1' } }, now - 30_000);
+  s.refresh();
+  notify('Get Issue', now - 24_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? issues: get_issue', 'permission']);
+  // a later request of another tool, not read in time: the notification's own line
+  notify('Bash', now - 20_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? Bash', 'permission']);
+  s.dispose();
+});
+
 test('store: no action and no kind with showSessionActivity off', () => {
   const e = setup();
   const now = Date.now();

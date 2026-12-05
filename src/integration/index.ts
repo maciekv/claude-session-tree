@@ -665,6 +665,13 @@ export async function run(): Promise<void> {
       // the notification carries no tool: the row keeps what the request asked
       assert.equal(store.get(c.id)?.action, 'Allow? Write a', 'the line of the permission request outlives its notification');
       assert.match(String(provider.getTreeItem(provider.sessionNode(c.id)).description), /^Allow\? Write a/);
+      // an MCP tool: Claude Code's notification names it as it shows it ("Click"), the row keeps its server
+      hook('PermissionRequest', { tool_name: 'mcp__chrome-devtools__click', tool_input: { uid: '1_2' } });
+      await until(() => store.get(c.id)?.event?.event === 'PermissionRequest' && store.get(c.id)?.action === 'Allow? chrome-devtools: click', 'the MCP request is read', 5000);
+      hook('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Click' });
+      await until(() => store.get(c.id)?.event?.event === 'Notification', 'its notification is read', 5000);
+      assert.equal(store.get(c.id)?.action, 'Allow? chrome-devtools: click', 'not "Allow? Click"');
+      assert.match(String(provider.getTreeItem(provider.sessionNode(c.id)).description), /^Allow\? chrome-devtools: click/);
       await rmTree(path.join(stateDir, `${c.id}.agents`));
       await rmTree(path.join(projDir, c.id));
       writeAtomic(sessionFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }), Date.now() + 1000);

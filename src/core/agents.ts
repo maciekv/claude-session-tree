@@ -255,8 +255,8 @@ export function describeAction(text: string, toolName?: string): string | undefi
  * short header, a permission by the tool and its file name or description. undefined: nothing to
  * show (a new prompt, the end of a turn). The permission-prompt notification that follows a
  * permission request a few seconds later names only the tool, in Claude Code's own words ("Claude
- * needs your permission to use Write"): the caller keeps the request's line when it saw it
- * (keepsRequestLine).
+ * needs your permission to use Write", "…to use Click" for mcp__chrome-devtools__click): the caller
+ * keeps the request's line when it saw it (keepsRequestLine).
  */
 export function sessionActivity(text: string, ev: HookEvent): string | undefined {
   const at = text.indexOf('"tool_input"');
@@ -296,6 +296,7 @@ export function sessionActivity(text: string, ev: HookEvent): string | undefined
       // the notification has no input: a question without its header
       const q = asks(tool);
       if (q) return q;
+      // an MCP tool by its server only from older versions: current ones send "Click", "Get Issue"
       const mcp = tool ? /^mcp__(.+?)__(.+)$/.exec(tool) : null;
       return tool ? `Allow? ${clip(mcp ? `${mcp[1]}: ${mcp[2]}` : tool, 40)}` : 'Allow?';
     }
@@ -304,9 +305,35 @@ export function sessionActivity(text: string, ev: HookEvent): string | undefined
   }
 }
 
-/** The tool a permission-prompt notification is about, in Claude Code's words ("Claude needs your permission to use Write"). */
+/**
+ * The tool a permission-prompt notification is about, in Claude Code's words ("Claude needs your
+ * permission to use Write"). Current versions name it as they show it to people (promptToolNames),
+ * so an MCP tool can come as more than one word ("…to use Get Issue"). Only what a tool's name can
+ * hold (letters, digits, "_", "-", spaces): a path or quoted text after "use" gives none.
+ */
 export function permissionPromptTool(text: string): string | undefined {
-  return /permission to use (\S+)$/.exec(field(text, 'message') ?? '')?.[1];
+  return /permission to use ([\w -]+)$/.exec(field(text, 'message') ?? '')?.[1].trim() || undefined;
+}
+
+/**
+ * Tools Claude Code names in words of its own in that notification (Claude Code 2.1.336; REPL only
+ * in some of its modes). A wording that changes only means the request's line is not kept.
+ */
+const PROMPT_WORDINGS: Record<string, string[]> = {
+  REPL: ['Code'],
+  'mcp__remote-devices__device_bash': ['Run a command on your computer'],
+  'mcp__remote-devices__device_commit_files': ['Save files to your computer'],
+};
+
+/**
+ * Every name a permission-prompt notification may give this tool. Current Claude Code shows it to
+ * people as the part after the last "__", with "_" as a space and each word capitalised:
+ * "mcp__chrome-devtools__click" → "Click", "mcp__issues__get_issue" → "Get Issue" (built-in tools
+ * stay as they are). Older versions used the name itself. scripts/compat-check.js checks the rule.
+ */
+export function promptToolNames(toolName: string): string[] {
+  const shown = (toolName.split('__').pop() || toolName).replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim();
+  return [toolName, shown, ...(PROMPT_WORDINGS[toolName] ?? [])];
 }
 
 /** A permission request's line outlives the notification about it for this long at most. */
@@ -315,15 +342,16 @@ export const REQUEST_LINE_KEEP_MS = 60_000;
 /**
  * Does the permission-prompt notification keep the line of the permission request seen before it?
  * It names only the tool, while the request's line has the file name or the command's description.
- * Only when it is about that request: the same tool, asked a moment ago. A request that was not read
- * in time (no folder watcher: the 20 s refresh sees only the latest event) is not taken for the one
- * the notification is about — then the notification's own line.
+ * Only when it is about that request: the same tool (by any name Claude Code gives it there:
+ * "Click" for mcp__chrome-devtools__click), asked a moment ago. A request that was not read in time
+ * (no folder watcher: the 20 s refresh sees only the latest event) is not taken for the one the
+ * notification is about — then the notification's own line.
  */
 export function keepsRequestLine(prev: { event: string; tool?: string; at: number } | undefined, ev: HookEvent, text: string): boolean {
   if (ev.event !== 'Notification' || ev.notificationType !== 'permission_prompt' || prev?.event !== 'PermissionRequest') return false;
   if (ev.at - prev.at > REQUEST_LINE_KEEP_MS) return false;
   const tool = permissionPromptTool(text);
-  return !tool || tool === prev.tool;
+  return !tool || (prev.tool !== undefined && promptToolNames(prev.tool).includes(tool));
 }
 
 /**

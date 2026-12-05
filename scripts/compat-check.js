@@ -82,10 +82,11 @@ function topLevelArgs(text) {
 }
 
 /**
- * Sub-agents and transcript ends, checked in the code of the bundled CLI (minified JS inside the
- * binary, read as latin1) that produces what the extension reads — the bare words occur hundreds of
- * times elsewhere, so finding them proves nothing. Minified names change every release: they are
- * matched as [\w$]+, captured and followed from one regex to the next; gaps are bounded.
+ * Sub-agents, transcript ends and the permission notification, checked in the code of the bundled
+ * CLI (minified JS inside the binary, read as latin1) that produces what the extension reads — the
+ * bare words occur hundreds of times elsewhere, so finding them proves nothing. Minified names change
+ * every release: they are matched as [\w$]+, captured and followed from one regex to the next; gaps
+ * are bounded.
  * Each check returns the missing pieces ([] = ok). `trace(regex, matches)` sees every search.
  */
 function subAgentChecks(cli, { trace, window = 256 * 2 ** 20, overlap = 2 ** 20 } = {}) {
@@ -270,6 +271,30 @@ function subAgentChecks(cli, { trace, window = 256 * 2 ** 20, overlap = 2 ** 20 
       const ok = a.some((x) => b.some((y) => has(re`content:\[\{type:"text",text:[\w$]+\?(?:${x}:${y}|${y}:${x})\}\]`)));
       return missing([['[Request interrupted by user] message', ok]]);
     },
+
+    permissionPrompt() {
+      // The notification a few seconds into a permission prompt names the tool as Claude Code shows
+      // it to people; promptToolNames in src/core/agents.ts follows that rule (the part after the
+      // last "__", "_" as a space, each word capitalised: "Click", "Get Issue") to keep the line of
+      // the request it is about. A function F(e){…return(e.split("__").pop()||e).replace(…)}…
+      const shown = all(/return\(([\w$]+)\.split\("__"\)\.pop\(\)\|\|\1\)\.replace\(\/_\/g," "\)\.replace\(\/\\b\\w\/g,\(?([\w$]+)\)?=>\2\.toUpperCase\(\)\)\}/g)
+        .map((m) => {
+          const head = [...before(m, 1000).matchAll(/function ([\w$]+)\(([\w$]+)\)\{/g)].pop();
+          return head?.[2] === m[1] ? head[1] : undefined;
+        })
+        .filter(Boolean);
+      // …a function N(…) that sends `Claude needs your permission to use ${name}` (the name last)…
+      const notify = all(/message:`Claude needs your permission to use \$\{[\w$]+\}`,notificationType:"permission_prompt"/g)
+        .map((m) => [...before(m, 600).matchAll(/function ([\w$]+)\(/g)].pop()?.[1])
+        .filter(Boolean);
+      // …called as N(F(tool.name), …)
+      const called = notify.some((n) => shown.some((f) => all(re`${n}\(${f}\([\w$.]+\.name\)`).some((m) => !/[\w$.]$/.test(before(m, 1)))));
+      return missing([
+        ['permission_prompt message "…permission to use ${name}"', notify.length > 0],
+        ['tool shown as the part after the last "__", "_" as a space, words capitalised', shown.length > 0],
+        ['the message names the tool as it is shown', called],
+      ]);
+    },
   };
 }
 
@@ -294,6 +319,7 @@ function check(dir) {
     ['hook events in settings schema', 'live status', HOOK_SPECS.map((s) => s.event).filter((e) => !hookEvents.has(e))],
     ['setting `disableAllHooks`', 'Check Setup', schema.properties?.disableAllHooks ? [] : ['disableAllHooks']],
     ['Notification types', 'waiting for you', inCli('permission_prompt', 'elicitation_dialog')],
+    ['permission notification names the tool as Claude Code shows it ("Click")', 'the line of a waiting session', sub.permissionPrompt()],
     ['hook payload fields', 'live status', inCli('session_id', 'hook_event_name', 'transcript_path', 'tool_name', 'notification_type')],
     ['transcript title lines', 'titles', inCli('"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt')],
     ['transcript message fields', 'last activity, branch, sub-agents', inCli('timestamp', 'gitBranch', 'isSidechain')],

@@ -730,8 +730,14 @@ test('session row: what the session itself does or asks (the same short line as 
   assert.equal(line('Notification', { notification_type: 'elicitation_dialog', message: 'x' }), 'Asks for input');
   // the notification alone (its request unseen: a reload, or both read at once) names the tool
   assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }), 'Allow? Bash');
-  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use mcp__youtrack__get_issue' }), 'Allow? youtrack: get_issue');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use mcp__youtrack__get_issue' }), 'Allow? youtrack: get_issue', 'older versions: the name itself');
+  // current versions: the name as Claude Code shows it, also of more than one word
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Get Issue' }), 'Allow? Get Issue');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Click' }), 'Allow? Click');
   assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Something else' }), 'Allow?');
+  // only a tool's name: a message that says more (a path, a command) is not shown
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash: cat /Users/jan/.env' }), 'Allow?');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use "secret.txt"' }), 'Allow?');
   assert.equal(line('Notification', { notification_type: 'idle_prompt', message: 'Claude is waiting for your input' }), undefined);
   for (const e of ['UserPromptSubmit', 'Stop', 'SessionStart', 'SessionEnd']) assert.equal(line(e), undefined, e);
 });
@@ -752,6 +758,34 @@ test('session row: the notification keeps the line of its own permission request
   const other = JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Write' });
   assert.equal(agents.keepsRequestLine(request, parseHookPayload(other, 103_000)!, other), false, 'only a notification keeps it');
   assert.equal(agents.permissionPromptTool(notification('mcp__issues__get_issue', 1).text), 'mcp__issues__get_issue');
+  assert.equal(agents.permissionPromptTool(notification('Get Issue', 1).text), 'Get Issue', 'a name of more than one word');
+  assert.equal(agents.permissionPromptTool(notification(undefined, 1).text), undefined);
+
+  // Current Claude Code names an MCP tool there as it shows it: "Click", not mcp__chrome-devtools__click
+  const click = { event: 'PermissionRequest', tool: 'mcp__chrome-devtools__click', at: 100_000 };
+  assert.equal(keeps(click, notification('Click', 106_000)), true, 'the request\'s line keeps its server: "Allow? chrome-devtools: click"');
+  assert.equal(keeps(click, notification('mcp__chrome-devtools__click', 106_000)), true, 'older versions: the name itself');
+  assert.equal(keeps(click, notification('Bash', 106_000)), false);
+  assert.equal(keeps({ ...click, tool: 'mcp__issues__get_issue' }, notification('Get Issue', 106_000)), true, 'more than one word');
+  assert.equal(keeps(request, notification('Get Issue', 106_000)), false, 'another tool of more than one word');
+  assert.equal(keeps({ ...click, tool: 'mcp__docs__resolve-library-id' }, notification('Resolve-Library-Id', 106_000)), true);
+  assert.equal(keeps({ ...click, tool: 'mcp__remote-devices__device_bash' }, notification('Run a command on your computer', 106_000)), true, 'a wording of its own');
+  const noTool = notification('Click', 106_000);
+  assert.equal(agents.keepsRequestLine({ ...click, tool: undefined }, noTool.ev, noTool.text), false, 'a request without a tool');
+  for (const [name, shown] of [
+    ['mcp__chrome-devtools__click', 'Click'],
+    ['mcp__issues__get_issue', 'Get Issue'],
+    ['mcp__fetch__fetch', 'Fetch'],
+    ['mcp__docs__resolve-library-id', 'Resolve-Library-Id'],
+    ['Bash', 'Bash'],
+    ['AskUserQuestion', 'AskUserQuestion'],
+    ['ExitPlanMode', 'ExitPlanMode'],
+    ['NotebookEdit', 'NotebookEdit'],
+    ['REPL', 'REPL'],
+  ]) {
+    assert.deepEqual(agents.promptToolNames(name).slice(0, 2), [name, shown], name);
+  }
+  assert.ok(agents.promptToolNames('REPL').includes('Code'), 'REPL is "Code" in some modes');
 });
 
 test('sub-agents: status from events, meta, the transcript end and the turn of the session', () => {

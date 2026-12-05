@@ -117,8 +117,15 @@ const BG =
   'u={type:"user",origin:{kind:"task-notification"},message:{content:`<task-notification><task-id>${i}</task-id><status>${s}</status></task-notification>`}};' +
   'Um(K(t.id),{...(x&&{stoppedByUser:!0})},y);' +
   'function Wd(){let r=Xr();return J(r,Sx(),"workflows")}function Wf(a){return J(Wd(),`${a}.json`)}';
-const ALL = FILES + METAF + ENDS + FINAL + HOOK + STOP + ESC + BG;
-const NAMES = ['hookAgentId', 'subagentStop', 'files', 'metaFields', 'endMarkers', 'finalTools', 'interrupted', 'backgroundSignals'];
+const PERM =
+  'function Sh(e){if(Dx()&&(e===Rp))return Cd;switch(e){case Ob:return"Run a command on your computer"}return(e.split("__").pop()||e).replace(/_/g," ").replace(/\\b\\w/g,(r)=>r.toUpperCase())}' +
+  'function Np(e,r,h){let k=setTimeout((o,A,y)=>{try{Sn(Vz(),{message:`Claude needs your permission to use ${o}`,notificationType:"permission_prompt"},{a:A}).catch(()=>{})}catch{}},Tq,e,r,h);return k.unref(),()=>clearTimeout(k)}' +
+  'un=Np(Sh(o.name),y.storageV5,y.credentials);';
+const ALL = FILES + METAF + ENDS + FINAL + HOOK + STOP + ESC + BG + PERM;
+const NAMES = ['hookAgentId', 'subagentStop', 'files', 'metaFields', 'endMarkers', 'finalTools', 'interrupted', 'backgroundSignals', 'permissionPrompt'];
+const MSG = 'permission_prompt message "…permission to use ${name}"';
+const SHOWN = 'tool shown as the part after the last "__", "_" as a space, words capitalised';
+const CALLED = 'the message names the tool as it is shown';
 
 test('compat: files, meta fields, end markers and final tools', () => {
   for (const n of NAMES) assert.deepEqual(checks(ALL)[n](), [], n);
@@ -126,6 +133,8 @@ test('compat: files, meta fields, end markers and final tools', () => {
   const viaConst = ALL.replace('`workflows/${r}`', '`${WF}/${r}`') + 'var WF="workflows";';
   assert.deepEqual(checks(viaConst).files(), []);
   assert.deepEqual(checks(ALL.replace('name:"SubagentHandback"', 'name:SH') + 'var SH="SubagentHandback";').finalTools(), []);
+  // an arrow without parentheses; the tool's name from a deeper object
+  assert.deepEqual(checks(ALL.replace('(r)=>r.toUpperCase()', 'r=>r.toUpperCase()').replace('Sh(o.name)', 'Sh(o.tool.name)')).permissionPrompt(), []);
 
   const cases: [string, string, string, string[], string?][] = [
     ['files', '"subagents"', '"other"', ['subagents folder', 'agent-<id>.jsonl in it', '.meta.json next to the .jsonl']],
@@ -151,6 +160,18 @@ test('compat: files, meta fields, end markers and final tools', () => {
     ['backgroundSignals', 'stoppedByUser:!0', 'stopped:!0', ['stoppedByUser:!0 in the meta']],
     ['backgroundSignals', '"workflows")}', '"runs")}', ['workflows/<run>.json run file']],
     ['backgroundSignals', 'J(Wd(),`${a}.json`)', 'J(Wd(),`${a}.txt`)', ['workflows/<run>.json run file']],
+    // the name is no longer last in the message, or the message is gone
+    ['permissionPrompt', 'to use ${o}`', 'to use ${o} now`', [MSG, CALLED]],
+    ['permissionPrompt', 'notificationType:"permission_prompt"', 'notificationType:"prompt"', [MSG, CALLED]],
+    // another rule for the shown name: the whole name, "_" kept, nothing capitalised
+    ['permissionPrompt', '.split("__").pop()', '.split("::").pop()', [SHOWN, CALLED]],
+    ['permissionPrompt', '.replace(/_/g," ")', '', [SHOWN, CALLED]],
+    ['permissionPrompt', '(r)=>r.toUpperCase()', '(r)=>r.toLowerCase()', [SHOWN, CALLED]],
+    // the rule in a function of another argument
+    ['permissionPrompt', 'function Sh(e){', 'function Sh(t){', [SHOWN, CALLED]],
+    // the message given the name itself, or by another function
+    ['permissionPrompt', 'Np(Sh(o.name)', 'Np(o.name', [CALLED]],
+    ['permissionPrompt', 'un=Np(', 'un=xNp(', [CALLED]],
   ];
   for (const [n, from, to, want, text = ALL] of cases) {
     assert.ok(text.includes(from), from);
