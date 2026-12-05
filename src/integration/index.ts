@@ -848,8 +848,10 @@ export async function run(): Promise<void> {
       assert.equal(provider.getTreeItem(provider.sessionNode(b.id)).description, 'Testing', 'the action moved to the line');
       assert.deepEqual([lineItem(s.id).label, iconId(lineItem(s.id)), iconColor(lineItem(s.id))], ['Bash', 'terminal', undefined], 'no signal: what it was doing');
       const cLine = lineItem(c.id);
-      assert.deepEqual([cLine.label, iconId(cLine), iconColor(cLine)], ['You: hello', 'comment', 'disabledForeground'], 'no reply yet: your prompt, dimmed');
-      assert.deepEqual([lineItem(brandNew.id).label, iconId(lineItem(brandNew.id))], ['No messages yet', 'blank']);
+      assert.equal(store.get(c.id)?.status, 'done', 'Session C: finished, not seen');
+      assert.deepEqual([cLine.label, iconId(cLine), iconColor(cLine)], ['You: hello', 'comment', 'disabledForeground'], 'finished, no reply yet: your prompt, dimmed');
+      assert.equal(store.get(brandNew.id)?.status, 'idle');
+      assert.deepEqual([lineItem(brandNew.id).label, iconId(lineItem(brandNew.id)), iconColor(lineItem(brandNew.id))], ['Idle', 'blank', 'disabledForeground'], 'quiet: a short word');
       assert.equal(cLine.id, `l:${c.id}`);
       assert.equal(cLine.contextValue, 'line');
       assert.equal(cLine.command?.command, 'sessionTree.open');
@@ -933,12 +935,17 @@ export async function run(): Promise<void> {
       // privacy settings apply to the line at once, and to the session rows' tooltips: VS Code keeps a
       // tooltip it has shown until its row is drawn again
       const tipOf = (id: string) => String((provider.resolveTreeItem(provider.getTreeItem(provider.sessionNode(id)), provider.sessionNode(id)).tooltip as vscode.MarkdownString).value);
+      // Session C was opened by the click above (seen, so quiet: "Idle"); finished again, its line
+      // shows where it stopped — the conversation text the setting hides
+      assert.equal(lineItem(c.id).label, 'Idle', 'seen: a short word');
+      writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(c.id)?.status === 'done' && lineItem(c.id).label === 'You: hello', 'Session C finished again, not seen: its prompt', 5000);
       assert.match(tipOf(c.id), /\*\*You:\*\* hello/);
       assert.match(tipOf(b.id), /\(PermissionRequest: Bash\)/);
       treeEvents.length = 0;
       await cfg().update('showConversationInTooltip', false, vscode.ConfigurationTarget.Global);
       await until(() => firedFor(provider.sessionNode(c.id)), 'the session row (its tooltip, its line) drawn again when the conversation is hidden', 5000);
-      assert.deepEqual([lineItem(c.id).label, iconId(lineItem(c.id))], ['—', 'blank'], 'no prompt, no reply (no branch known)');
+      assert.deepEqual([lineItem(c.id).label, iconId(lineItem(c.id))], ['Finished', 'check'], 'no prompt, no reply');
       assert.ok(!tipOf(c.id).includes('hello'), 'nor in the tooltip');
       assert.ok(firedFor(provider.sessionNode(b.id)), 'every session row (each had a tooltip with the conversation)');
       assert.ok(!treeEvents.some((e) => e === undefined), 'no full refresh');
@@ -953,6 +960,8 @@ export async function run(): Promise<void> {
       assert.ok(!treeEvents.some((e) => e === undefined), 'no full refresh');
       await cfg().update('showSessionActivity', undefined, vscode.ConfigurationTarget.Global);
       await until(() => lineItem(b.id).label === 'Allow? Bash', 'what it asks again', 5000);
+      store.markSeen([c.id]); // back to how the next steps know it: seen, quiet
+      await until(() => store.get(c.id)?.status === 'idle' && lineItem(c.id).label === 'Idle', 'Session C seen again', 5000);
       step('second line: showConversationInTooltip and showSessionActivity off hide its text at once, and the tooltips\' text');
 
       // collapsing a session row is remembered (apart from the tree state), also over a whole redraw

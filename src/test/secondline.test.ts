@@ -131,21 +131,22 @@ test('second line: a waiting session shows what it asks, in orange', () => {
   assert.deepEqual(secondLine({ status: 'waiting' }, ALL), { text: 'Waiting for you', icon: 'bell', color: 'charts.orange' });
 });
 
-test('second line: finished or idle — the beginning of the reply, else your prompt, in one line and dimmed', () => {
+test('second line: finished, not seen — the beginning of the reply, else your prompt; idle and no signal — a short word', () => {
   const resume = { lastPrompt: 'Fix the\nlogin  form', lastReply: 'Done:\n\n  the form   now checks the e-mail.', gitBranch: 'feature/login' };
-  for (const status of ['done', 'idle'] as const) {
-    assert.deepEqual(secondLine({ status, resume }, ALL), { text: 'Done: the form now checks the e-mail.', icon: 'comment', color: 'disabledForeground' }, status);
-  }
-  assert.deepEqual(secondLine({ status: 'idle', resume: { lastPrompt: 'Fix the\nlogin  form' } }, ALL), {
+  assert.deepEqual(secondLine({ status: 'done', resume }, ALL), { text: 'Done: the form now checks the e-mail.', icon: 'comment', color: 'disabledForeground' });
+  assert.deepEqual(secondLine({ status: 'done', resume: { lastPrompt: 'Fix the\nlogin  form' } }, ALL), {
     text: 'You: Fix the login form',
     icon: 'comment',
     color: 'disabledForeground',
   });
-  assert.deepEqual(secondLine({ status: 'idle', resume: { lastReply: '   ', lastPrompt: 'Go' } }, ALL), { text: 'You: Go', icon: 'comment', color: 'disabledForeground' }, 'a blank reply is none');
-  assert.deepEqual(secondLine({ status: 'idle' }, ALL), { text: 'No messages yet', icon: 'blank' });
-  assert.deepEqual(secondLine({ status: 'idle', resume: { gitBranch: 'main' } }, ALL), { text: 'No messages yet', icon: 'blank' });
-  // no signal and nothing known about what it did: where it stopped
-  assert.deepEqual(secondLine({ status: 'stale', resume }, ALL).text, 'Done: the form now checks the e-mail.');
+  assert.deepEqual(secondLine({ status: 'done', resume: { lastReply: '   ', lastPrompt: 'Go' } }, ALL), { text: 'You: Go', icon: 'comment', color: 'disabledForeground' }, 'a blank reply is none');
+  assert.deepEqual(secondLine({ status: 'done' }, ALL), { text: 'Finished', icon: 'check', color: 'disabledForeground' });
+  // quiet: no conversation text on every row
+  for (const r of [resume, undefined, { gitBranch: 'main' }]) {
+    assert.deepEqual(secondLine({ status: 'idle', resume: r }, ALL), { text: 'Idle', icon: 'blank', color: 'disabledForeground' });
+  }
+  // no signal and nothing known about what it did
+  assert.deepEqual(secondLine({ status: 'stale', resume }, ALL), { text: 'No signal', icon: 'debug-disconnect', color: 'disabledForeground' });
   // a finished session keeps no action (the store clears it), but the line would not show one anyway
   assert.equal(secondLine({ status: 'done', action: 'Edit tree.ts', actionKind: 'edit', resume }, ALL).text, 'Done: the form now checks the e-mail.');
 });
@@ -159,12 +160,10 @@ test('second line: privacy — no action without showSessionActivity, no convers
     icon: 'bell',
     color: 'charts.orange',
   });
-  assert.equal(secondLine({ status: 'stale', action: 'Run the tests', actionKind: 'shell', resume }, noActivity).text, 'The contract says…', 'no signal: where it stopped');
+  assert.equal(secondLine({ status: 'stale', action: 'Run the tests', actionKind: 'shell', resume }, noActivity).text, 'No signal');
   const noConversation = { ...ALL, showConversation: false };
-  assert.deepEqual(secondLine({ status: 'done', resume }, noConversation), { text: 'on fix/billing', icon: 'git-branch', color: 'disabledForeground' });
-  assert.deepEqual(secondLine({ status: 'idle', resume: { lastPrompt: 'x' } }, noConversation), { text: '—', icon: 'blank' });
-  assert.deepEqual(secondLine({ status: 'idle' }, noConversation), { text: '—', icon: 'blank' });
-  assert.deepEqual(secondLine({ status: 'idle', resume: { gitBranch: 'a\nb' } }, noConversation).text, 'on a b');
+  assert.deepEqual(secondLine({ status: 'done', resume }, noConversation), { text: 'Finished', icon: 'check', color: 'disabledForeground' });
+  assert.deepEqual(secondLine({ status: 'idle', resume: { lastPrompt: 'x' } }, noConversation), { text: 'Idle', icon: 'blank', color: 'disabledForeground' });
   // what it does is not conversation: shown with only the conversation off
   assert.equal(secondLine({ status: 'running', action: 'Edit tree.ts', actionKind: 'edit', resume }, noConversation).text, 'Edit tree.ts');
   // both off: nothing of the session's content at all

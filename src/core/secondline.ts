@@ -65,9 +65,12 @@ const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' '
  * - working / no signal with a known action → the action ("Edit tree.ts", "Run the tests");
  * - working without one yet → "Thinking…" (or, when only a sub-agent works, that);
  * - waiting → what it asks ("Allow? Write .env", "Question: Auth method"), or that a sub-agent asks;
- * - otherwise where it stopped: the beginning of Claude's last reply, else your last prompt.
+ * - finished, not seen yet → where it stopped: the beginning of Claude's last reply, else your
+ *   last prompt (the news of a finished session);
+ * - idle, or no signal without an action → a short word, dimmed: a long line on every quiet
+ *   session buries the ones going on.
  * The privacy settings hold here too: no action without showActivity, no conversation text
- * without showConversation (the git branch then, when known).
+ * without showConversation.
  */
 export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine {
   const action = o.showActivity ? oneLine(v.action) : '';
@@ -84,16 +87,15 @@ export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine
     if (v.viaAgents) return { text: 'A sub-agent is working', icon: 'type-hierarchy-sub' };
     return { text: 'Thinking…', icon: o.reduceMotion ? 'ellipsis' : 'loading~spin' };
   }
-  // finished, idle, or no signal without an action: where the conversation stopped
-  if (o.showConversation) {
+  if (v.status === 'stale') return { text: 'No signal', icon: 'debug-disconnect', color: DIM };
+  if (v.status === 'done' && o.showConversation) {
     const reply = oneLine(v.resume?.lastReply);
     if (reply) return { text: reply, icon: 'comment', color: DIM };
     const prompt = oneLine(v.resume?.lastPrompt);
     if (prompt) return { text: `You: ${prompt}`, icon: 'comment', color: DIM };
-    return { text: 'No messages yet', icon: 'blank' };
   }
-  const branch = oneLine(v.resume?.gitBranch);
-  return branch ? { text: `on ${branch}`, icon: 'git-branch', color: DIM } : { text: '—', icon: 'blank' };
+  if (v.status === 'done') return { text: 'Finished', icon: 'check', color: DIM };
+  return { text: 'Idle', icon: 'blank', color: DIM };
 }
 
 /** What a sub-agent's line is made from — an AgentView fits as it is. */
