@@ -67,8 +67,9 @@ const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' '
  * - waiting → what it asks ("Allow? Write .env", "Question: Auth method"), or that a sub-agent asks;
  * - finished, not seen yet → where it stopped: the beginning of Claude's last reply, else your
  *   last prompt (the news of a finished session);
- * - idle, or no signal without an action → a short word, dimmed: a long line on every quiet
- *   session buries the ones going on.
+ * - no signal without an action → "No signal";
+ * - idle (finished and seen) → the tree shows no line at all (SessionTreeProvider.activeLine): a
+ *   line on every quiet session buries the ones going on; "Idle" only if asked.
  * The privacy settings hold here too: no action without showActivity, no conversation text
  * without showConversation.
  */

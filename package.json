@@ -591,7 +591,7 @@
         "sessionTree.showSecondLine": {
           "type": "boolean",
           "default": false,
-          "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), for a finished one not seen yet the beginning of Claude's last reply — or your last prompt — (only with \"sessionTree.showConversationInTooltip\"), and a short \"Idle\" for a quiet one. Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
+          "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), for a finished one not seen yet the beginning of Claude's last reply — or your last prompt — (only with \"sessionTree.showConversationInTooltip\"). A quiet session (finished and seen) has none. Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
         },
         "sessionTree.showSubagentSecondLine": {
           "type": "boolean",

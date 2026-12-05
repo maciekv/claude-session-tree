@@ -6,7 +6,7 @@ Keep many Claude Code sessions under control in VS Code: folders, labels, and th
 
 - **Folders** — nested, drag & drop, in colour. A collapsed folder shows the most urgent state inside it.
 - **Live status** — working, waiting for you, finished, no signal. Next to the title: what a working session is doing now, what a waiting one asks.
-- **Second line** (optional) — the same in a row of its own under the title, where a narrow view does not cut it; for a finished session not seen yet, the beginning of Claude's last reply; for a quiet one, just "Idle".
+- **Second line** (optional) — the same in a row of its own under the title, where a narrow view does not cut it; for a finished session not seen yet, the beginning of Claude's last reply; a quiet one has none.
 - **All projects** (optional) — the sessions of every project in one tree, so one waiting in another window is not missed; a session of another project opens in its own window.
 - **Sub-agents** under their session — what each one is doing now, and for how long.
 - **Labels** — board columns (To do … Done) or your own, shown as the colour of the name.
@@ -52,7 +52,10 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - working: what it is doing now ("Edit tree.ts", "Run the tests"), "Thinking…" right after your prompt, or "A sub-agent is working" when only its agents are;
   - waiting, in orange: what it asks ("Allow? Write .env", "Question: Auth method", "Plan to approve"), or "A sub-agent is waiting for you";
   - finished, not seen yet: the beginning of Claude's last reply, or "You: …" with your last prompt when there is no reply yet;
-  - quiet (seen) or no signal: just "Idle" or "No signal", dimmed — a long line on every quiet session would bury the ones going on.
+  - no signal: what it was doing, or "No signal";
+  - quiet (finished and seen): no second line at all — a line on every quiet session would bury the ones going on. It comes back as soon as the session works again.
+
+  The text of the line is always grey; its icon keeps its colour (orange when it asks).
 
   An icon tells what kind of thing it is: a shell command, an edit, a file read, a search, a web page, a sub-agent, an MCP tool; a permission, a question, a plan. A click opens the session. Sessions under **Older** have no second line.
 

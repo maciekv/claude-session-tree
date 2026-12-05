@@ -33,6 +33,8 @@ const MIME = 'application/vnd.code.tree.sessiontree.view';
 export const SESSION_SCHEME = 'claude-session';
 export const FOLDER_SCHEME = 'claude-session-folder';
 export const AGENT_SCHEME = 'claude-session-agent';
+/** Second lines (of sessions and sub-agents): their text is always grey (SessionDecorations). */
+export const LINE_SCHEME = 'claude-session-line';
 
 /** What a collapsed folder shows instead of its icon — the most urgent thing inside first. */
 const INSIDE_ORDER = ['waiting', 'done', 'running', 'stale'] as const;
@@ -329,6 +331,25 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.lineOn && this.agentLineSet;
   }
 
+  /**
+   * Does a session in this state get the second line? Not a quiet one (idle: finished and seen) —
+   * there the line would say nothing, and a row on every quiet session buries the ones going on.
+   */
+  private activeLine(v: SessionView): boolean {
+    return this.lineOn && v.status !== 'idle';
+  }
+
+  /** A session of another project, by its project and id (all projects shown). */
+  private otherSession(project: string, id: string): SessionView | undefined {
+    return this.otherOf(project)?.sessions.get(id);
+  }
+
+  /** Does a sub-agent of another project's session have its own line? (its session has one) */
+  private otherAgentHasLine(project: string, sessionId: string): boolean {
+    const v = this.otherSession(project, sessionId);
+    return !!v && this.activeLine(v) && this.agentLineSet;
+  }
+
   get allProjectsOn(): boolean {
     return this.allOn;
   }
@@ -336,10 +357,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   /** Every session row of the tree: this window's, then (all projects on) the other projects' shown ones. */
   private sessionEntries(): SessionEntry[] {
     const cutoff = this.recentCutoff();
-    const out: SessionEntry[] = this.store.all().map((v) => ({ node: this.sessionNode(v.id), v, key: v.id, line: this.lineOn && !this.isOlder(v, cutoff) }));
+    const out: SessionEntry[] = this.store.all().map((v) => ({ node: this.sessionNode(v.id), v, key: v.id, line: this.activeLine(v) && !this.isOlder(v, cutoff) }));
     if (!this.allOn) return out;
     for (const p of this.store.others()) {
-      for (const v of p.sessions.values()) out.push({ node: this.xsessionNode(p.key, v.id), v, key: `${p.key}\u0000${v.id}`, line: this.lineOn, project: p });
+      for (const v of p.sessions.values()) out.push({ node: this.xsessionNode(p.key, v.id), v, key: `${p.key}\u0000${v.id}`, line: this.activeLine(v), project: p });
     }
     return out;
   }
@@ -437,11 +458,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.agentRowIds.has(e.key) || e.v.agents.length ? `${prefix}s:${e.v.id}:agents` : `${prefix}s:${e.v.id}`;
   }
 
-  /** Does this session have the second line under it? (the line is on and the session is not in "Older") */
+  /** Does this session have the second line under it? (the line is on, the session is not quiet nor in "Older") */
   hasLine(sessionId: string): boolean {
     if (!this.lineOn) return false;
     const v = this.store.get(sessionId);
-    return !!v && !this.isOlder(v);
+    return !!v && this.activeLine(v) && !this.isOlder(v);
   }
 
   /** What the second line of a session says now (undefined: it has none). */
@@ -453,7 +474,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   /** The second line of another project's session (they are never in "Older"). */
   private otherLineOf(project: string, sessionId: string): SecondLine | undefined {
     const v = this.otherOf(project)?.sessions.get(sessionId);
-    return v && this.lineOn ? secondLine(v, this.lineOptions()) : undefined;
+    return v && this.activeLine(v) ? secondLine(v, this.lineOptions()) : undefined;
   }
 
   private lineOptions(): SecondLineOptions {
@@ -690,35 +711,46 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       } else push(e.node);
     }
     // Session rows drawn again under another id: its first agent (above), the second line turned on
-    // or off, or — with the line on — a session that went into "Older" or came out of it (its parent
-    // or the whole tree is drawn again for the move). VS Code drops the selection of such a row.
+    // or off, or — with the line on — a session that went into "Older" or came out of it, or went
+    // quiet or came back to life (its line goes or comes). VS Code takes a row of another id only
+    // from its parent: that is drawn again (the whole tree at the top). It drops the selection of
+    // such a row, which the view selects again.
+    const idChanged = new Set<Node>();
     for (const e of entries) {
       const id = this.entryRowId(e);
       rowIds.set(e.key, id);
       const before = prev.rowIds.get(e.key);
-      if (before !== undefined && before !== id) redrawn.add(e.v.id);
+      if (before === undefined || before === id) continue;
+      redrawn.add(e.v.id);
+      idChanged.add(e.node);
+      const parent = this.getParent(e.node);
+      if (!parent) whole = true;
+      else push(parent);
     }
     if (whole) {
       if (this.allOn) this.pruneOtherNodes();
       this.changed.fire();
     } else {
+      // the rows under a session drawn again under another id come with it (through its parent)
       for (const [n, k] of agentRows) {
         const session = this.sessionOfChild(n);
-        if (session && !sessionsWithNewAgents.has(session) && prev.agentRows.get(n) !== k) push(n);
+        if (session && !sessionsWithNewAgents.has(session) && !idChanged.has(session) && prev.agentRows.get(n) !== k) push(n);
       }
       // a refreshed session row draws its children again, its line among them
       for (const [n, k] of lines) {
         const session = this.sessionOfChild(n);
-        if (prev.lines.get(n) !== k && session && !listed.has(session)) push(n);
+        if (prev.lines.get(n) !== k && session && !listed.has(session) && !idChanged.has(session)) push(n);
       }
       // the same for a sub-agent's line: unless its row or its session is drawn again anyway
       for (const [n, k] of alines) {
         const session = this.sessionOfChild(n);
         const agent = this.agentOfLine(n);
-        if (prev.alines.get(n) === k || !session || !agent || listed.has(session) || listed.has(agent) || sessionsWithNewAgents.has(session)) continue;
+        if (prev.alines.get(n) === k || !session || !agent || listed.has(session) || listed.has(agent) || sessionsWithNewAgents.has(session) || idChanged.has(session)) continue;
         push(n);
       }
-      if (nodes.length) this.changed.fire(nodes);
+      // a row under another id is drawn by its parent, not by itself (VS Code would not find it)
+      const fire = nodes.filter((n) => !idChanged.has(n));
+      if (fire.length) this.changed.fire(fire);
     }
     if (redrawn.size) this.switched.fire([...redrawn]);
   }
@@ -866,14 +898,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (node.kind === 'xsession') {
       const v = this.otherOf(node.project)?.sessions.get(node.id);
       const agents = (v?.agents ?? []).map((a) => this.xagentNode(node.project, node.id, a.id));
-      return v && this.lineOn ? [this.xlineNode(node.project, node.id), ...agents] : agents;
+      return v && this.activeLine(v) ? [this.xlineNode(node.project, node.id), ...agents] : agents;
     }
     if (node.kind === 'agent') {
       const has = this.hasLine(node.sessionId) && this.agentLineSet && this.agentView(node.sessionId, node.id);
       return has ? [this.alineNode(node.sessionId, node.id)] : [];
     }
     if (node.kind === 'xagent') {
-      const has = this.agentLinesOn && this.otherOf(node.project)?.sessions.get(node.sessionId)?.agents.some((a) => a.id === node.id);
+      const has = this.otherAgentHasLine(node.project, node.sessionId) && this.otherSession(node.project, node.sessionId)?.agents.some((a) => a.id === node.id);
       return has ? [this.xalineNode(node.project, node.sessionId, node.id)] : [];
     }
     if (node.kind === 'folder') {
@@ -991,7 +1023,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     }
     if (node.kind === 'xagent') {
       const v = this.otherOf(node.project)?.sessions.get(node.sessionId);
-      return this.agentItem(node, v, `${this.prefixOf(node.project)}a:${node.sessionId}:${node.id}`, OTHER_CONTEXT.agent, this.agentLinesOn);
+      return this.agentItem(node, v, `${this.prefixOf(node.project)}a:${node.sessionId}:${node.id}`, OTHER_CONTEXT.agent, this.otherAgentHasLine(node.project, node.sessionId));
     }
     if (node.kind === 'aline' || node.kind === 'xaline') {
       const a = this.agentLineView(node);
@@ -1006,8 +1038,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (node.kind === 'xsession') {
       const p = this.otherOf(node.project);
       const v = p?.sessions.get(node.id);
-      const e: SessionEntry | undefined = p && v ? { node, v, key: `${p.key}\u0000${v.id}`, line: this.lineOn, project: p } : undefined;
-      const item = this.sessionItem(node, node.id, v, this.lineOn, this.isOtherSessionCollapsed(node.id));
+      const line = !!v && this.activeLine(v);
+      const e: SessionEntry | undefined = p && v ? { node, v, key: `${p.key}\u0000${v.id}`, line, project: p } : undefined;
+      const item = this.sessionItem(node, node.id, v, line, this.isOtherSessionCollapsed(node.id));
       if (v?.agents.length && e) this.agentRowIds.add(e.key);
       item.id = e ? this.entryRowId(e) : `${this.prefixOf(node.project)}s:${node.id}`;
       if (e) this.last?.rowIds.set(e.key, item.id); // as drawn: a later change of it is a re-select
@@ -1078,6 +1111,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     item.contextValue = 'line';
     if (!l) return item;
     item.iconPath = new vscode.ThemeIcon(l.icon, l.color ? new vscode.ThemeColor(l.color) : undefined);
+    // the text in grey, under the title (a theme colour reaches a label only as a decoration)
+    item.resourceUri = vscode.Uri.from({ scheme: LINE_SCHEME, path: `/${id}` });
     item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [session] };
     return item;
   }
@@ -1089,7 +1124,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   /** A sub-agent's line, of this window's project or another one. */
   private agentLineView(node: { kind: 'aline' | 'xaline'; sessionId: string; id: string; project?: string }): AgentView | undefined {
     if (node.kind === 'aline') return this.hasLine(node.sessionId) && this.agentLineSet ? this.agentView(node.sessionId, node.id) : undefined;
-    return this.agentLinesOn && node.project ? this.otherOf(node.project)?.sessions.get(node.sessionId)?.agents.find((a) => a.id === node.id) : undefined;
+    return node.project && this.otherAgentHasLine(node.project, node.sessionId) ? this.otherSession(node.project, node.sessionId)?.agents.find((a) => a.id === node.id) : undefined;
   }
 
   /**
@@ -1154,7 +1189,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (node.kind === 'agent') return this.agentTooltip(item, this.agentView(node.sessionId, node.id), this.hasLine(node.sessionId) && this.agentLineSet);
     if (node.kind === 'xagent') {
       const p = this.otherOf(node.project);
-      return this.agentTooltip(item, p?.sessions.get(node.sessionId)?.agents.find((a) => a.id === node.id), this.agentLinesOn, p);
+      return this.agentTooltip(item, p?.sessions.get(node.sessionId)?.agents.find((a) => a.id === node.id), this.otherAgentHasLine(node.project, node.sessionId), p);
     }
     if (node.kind === 'aline' || node.kind === 'xaline') {
       const p = node.kind === 'xaline' ? this.otherOf(node.project) : undefined;
@@ -1171,7 +1206,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (node.kind === 'xsession') {
       const p = this.otherOf(node.project);
       const v = p?.sessions.get(node.id);
-      return v ? this.sessionTooltip(item, v, this.lineOn, p) : item;
+      return v ? this.sessionTooltip(item, v, this.activeLine(v), p) : item;
     }
     if (node.kind !== 'session') return item;
     const v = this.store.get(node.id);
@@ -1429,6 +1464,7 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
   }
 
   provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    if (uri.scheme === LINE_SCHEME) return new vscode.FileDecoration(undefined, undefined, new vscode.ThemeColor(LINE_TEXT_COLOR));
     if (uri.scheme === AGENT_SCHEME) {
       const [, sid, aid] = uri.path.split('/');
       const a = this.store.lookup(sid)?.agents.find((x) => x.id === aid);
@@ -1457,6 +1493,8 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
 }
 
 export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
+/** The colour of a second line's text: the grey of descriptions. */
+export const LINE_TEXT_COLOR = 'descriptionForeground';
 /** A folder's URI; one of another project carries the project's hash (its folder ids may be the same as this window's). */
 export const folderUri = (id: string, projectHash?: string): vscode.Uri => vscode.Uri.from({ scheme: FOLDER_SCHEME, path: projectHash ? `/${projectHash}/${id}` : `/${id}` });
 export const agentUri = (sessionId: string, id: string): vscode.Uri => vscode.Uri.from({ scheme: AGENT_SCHEME, path: `/${sessionId}/${id}` });

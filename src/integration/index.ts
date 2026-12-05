@@ -823,8 +823,8 @@ export async function run(): Promise<void> {
       for (const t of sessionRows()) {
         const v = store.get(t.node.id)!;
         const kids = provider.getChildren(t.node);
-        if (older.has(v.id)) {
-          assert.ok(!kids.some((k) => k.kind === 'line'), `${v.title}: no line under "Older"`);
+        if (older.has(v.id) || v.status === 'idle') {
+          assert.ok(!kids.some((k) => k.kind === 'line'), `${v.title}: no line ${older.has(v.id) ? 'under "Older"' : 'when quiet'}`);
           assert.ok(t.item.id === `s:${v.id}` || t.item.id === `s:${v.id}:agents`, `${v.title}: the row as before`);
           continue;
         }
@@ -842,7 +842,7 @@ export async function run(): Promise<void> {
         assert.equal(provider.getParent(kids[0]), t.node);
         withLine++;
       }
-      assert.ok(withLine >= 6, `sessions with a line: ${withLine}`);
+      assert.ok(withLine >= 4, `sessions with a line: ${withLine}`);
       const bLine = lineItem(b.id);
       assert.deepEqual([bLine.label, iconId(bLine), iconColor(bLine)], ['Allow? Bash', 'key', 'charts.orange'], 'waiting: what it asks, in orange');
       assert.equal(provider.getTreeItem(provider.sessionNode(b.id)).description, 'Testing', 'the action moved to the line');
@@ -851,16 +851,23 @@ export async function run(): Promise<void> {
       assert.equal(store.get(c.id)?.status, 'done', 'Session C: finished, not seen');
       assert.deepEqual([cLine.label, iconId(cLine), iconColor(cLine)], ['You: hello', 'comment', 'disabledForeground'], 'finished, no reply yet: your prompt, dimmed');
       assert.equal(store.get(brandNew.id)?.status, 'idle');
-      assert.deepEqual([lineItem(brandNew.id).label, iconId(lineItem(brandNew.id)), iconColor(lineItem(brandNew.id))], ['Idle', 'blank', 'disabledForeground'], 'quiet: a short word');
+      assert.ok(!provider.getChildren(provider.sessionNode(brandNew.id)).some((k) => k.kind === 'line'), 'quiet: no line');
+      assert.equal(provider.getTreeItem(provider.sessionNode(brandNew.id)).id, `s:${brandNew.id}`);
       assert.equal(cLine.id, `l:${c.id}`);
       assert.equal(cLine.contextValue, 'line');
       assert.equal(cLine.command?.command, 'sessionTree.open');
       const tip = provider.resolveTreeItem(lineItem(b.id), provider.lineNode(b.id)).tooltip as vscode.MarkdownString;
       assert.equal(tip.value, 'Allow? Bash\n\nClick to open the session.');
+      // the text always grey: a decoration of its own (the icon keeps its colour)
+      for (const li of [bLine, cLine, lineItem(s.id)]) {
+        assert.equal(li.resourceUri?.scheme, 'claude-session-line');
+        assert.equal((decorations.provideFileDecoration(li.resourceUri!)?.color as { id?: string } | undefined)?.id, 'descriptionForeground');
+        assert.equal(decorations.provideFileDecoration(li.resourceUri!)?.badge, undefined, 'no badge');
+      }
       step('second line: on with the command, the first child of every session outside "Older", what it does / asks / answered');
 
-      // A session that leaves "Older" (moved into a folder, or working again) gets the line and with it
-      // another row id; one that goes back loses it. VS Code drops the selection of such a row: it comes back.
+      // A session that comes back to life gets the line and with it another row id; one that goes
+      // quiet again loses it. VS Code drops the selection of such a row: it comes back.
       {
         const dNode = provider.sessionNode(d.id);
         const dSelected = () => api.view.selection.length === 1 && api.view.selection[0] === dNode;
@@ -869,18 +876,29 @@ export async function run(): Promise<void> {
         assert.equal(provider.getTreeItem(dNode).id, `s:${d.id}`);
         model.placeSession(store.state, d.id, work);
         store.commit();
-        assert.equal(provider.getTreeItem(dNode).id, `s:${d.id}:line`, 'out of "Older": the row with the line');
-        await sleep(800); // the whole tree is drawn again (the setting is off: no projects)
+        assert.equal(provider.getTreeItem(dNode).id, `s:${d.id}`, 'out of "Older" but quiet: no line, the same row');
+        await sleep(800);
         await until(dSelected, 'Session D still selected in its folder', 5000);
+        const dFile = path.join(stateDir, `${d.id}.json`);
+        writeAtomic(dFile, JSON.stringify({ session_id: d.id, cwd: '/x', hook_event_name: 'UserPromptSubmit' }));
+        await until(() => store.get(d.id)?.status === 'running' && provider.getTreeItem(dNode).id === `s:${d.id}:line`, 'Session D works: the row with the line', 5000);
+        assert.equal(provider.getChildren(dNode)[0], provider.lineNode(d.id));
+        await sleep(800); // its folder is drawn again
+        await until(dSelected, 'Session D still selected, working', 5000);
+        writeAtomic(dFile, JSON.stringify({ session_id: d.id, cwd: '/x', hook_event_name: 'Stop' }));
+        await until(() => store.get(d.id)?.status === 'done', 'Session D finished, not seen: still the line', 5000);
+        assert.equal(provider.getTreeItem(dNode).id, `s:${d.id}:line`);
+        store.markSeen([d.id]);
+        await until(() => store.get(d.id)?.status === 'idle' && provider.getTreeItem(dNode).id === `s:${d.id}`, 'Session D seen, quiet: the row without the line', 5000);
+        await sleep(800);
+        await until(dSelected, 'Session D still selected, quiet again', 5000);
         model.placeSession(store.state, d.id, null);
         store.commit();
-        assert.ok(olderIds().has(d.id), 'back under "Older"');
         await sleep(800);
-        await until(dSelected, 'Session D still selected back under "Older"', 5000);
         await api.view.reveal(cNode, { select: true, focus: false });
         await until(() => api.view.selection.length === 1 && api.view.selection[0] === cNode, 'Session C selected again');
       }
-      step('second line: a session going into or out of "Older" keeps its selection (its row id changes)');
+      step('second line: a session that comes back to life or goes quiet keeps its selection (its row id changes)');
 
       // a click on the line opens its session; a drop onto it is a drop onto its session; it is not dragged
       const opened: string[] = [];
@@ -937,7 +955,7 @@ export async function run(): Promise<void> {
       const tipOf = (id: string) => String((provider.resolveTreeItem(provider.getTreeItem(provider.sessionNode(id)), provider.sessionNode(id)).tooltip as vscode.MarkdownString).value);
       // Session C was opened by the click above (seen, so quiet: "Idle"); finished again, its line
       // shows where it stopped — the conversation text the setting hides
-      assert.equal(lineItem(c.id).label, 'Idle', 'seen: a short word');
+      assert.ok(!provider.getChildren(cNode).some((k) => k.kind === 'line'), 'seen, quiet: no line');
       writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
       await until(() => store.get(c.id)?.status === 'done' && lineItem(c.id).label === 'You: hello', 'Session C finished again, not seen: its prompt', 5000);
       assert.match(tipOf(c.id), /\*\*You:\*\* hello/);
@@ -960,8 +978,6 @@ export async function run(): Promise<void> {
       assert.ok(!treeEvents.some((e) => e === undefined), 'no full refresh');
       await cfg().update('showSessionActivity', undefined, vscode.ConfigurationTarget.Global);
       await until(() => lineItem(b.id).label === 'Allow? Bash', 'what it asks again', 5000);
-      store.markSeen([c.id]); // back to how the next steps know it: seen, quiet
-      await until(() => store.get(c.id)?.status === 'idle' && lineItem(c.id).label === 'Idle', 'Session C seen again', 5000);
       step('second line: showConversationInTooltip and showSessionActivity off hide its text at once, and the tooltips\' text');
 
       // collapsing a session row is remembered (apart from the tree state), also over a whole redraw
@@ -1031,6 +1047,7 @@ export async function run(): Promise<void> {
         assert.deepEqual([al().label, iconId(al()), al().contextValue, al().command?.command], ['Show landing partials', 'terminal', 'line', 'sessionTree.open']);
         assert.equal(al().command?.arguments?.[0], cNode, 'a click opens its session');
         assert.equal(al().id, `al:${c.id}:ln1`);
+        assert.equal((decorations.provideFileDecoration(al().resourceUri!)?.color as { id?: string } | undefined)?.id, 'descriptionForeground', 'grey too');
         const tip = provider.resolveTreeItem(al(), provider.alineNode(c.id, 'ln1')).tooltip as vscode.MarkdownString;
         assert.equal(tip.value, 'Show landing partials\n\nClick to open the session.');
         // it asks: the line says so, in orange
@@ -1092,6 +1109,8 @@ export async function run(): Promise<void> {
       writeAtomic(sFile, JSON.stringify({ session_id: s.id, cwd: '/x', hook_event_name: 'Stop' }));
       await until(() => store.get(s.id)?.status === 'done', 'Session S done', 5000);
       step('second line: off — the rows as before; the command changes the setting where it is set');
+      store.markSeen([c.id]); // back to how the next steps know it: seen, quiet
+      await until(() => store.get(c.id)?.status === 'idle', 'Session C seen again', 5000);
     }
 
     // all projects (sessionTree.showAllProjects): off by default — the tree as before; on, one row
