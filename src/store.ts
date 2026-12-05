@@ -514,7 +514,13 @@ export class SessionStore implements vscode.Disposable {
           const text = fs.readFileSync(file, 'utf8');
           const ev = parseHookPayload(text, st.mtimeMs);
           if (!ev && this.retryLater(file, st.mtimeMs)) continue;
-          if (ev) map.set(aid, { ...ev, action: describeAction(text, ev.toolName), line: sessionActivity(text, ev), lineKind: activityKind(ev, text) });
+          if (ev) {
+            // the stop takes the place of the agent's last tool event in its file: its line keeps
+            // what it did last (when this window saw it)
+            const before = ev.event === 'SubagentStop' ? map.get(aid) : undefined;
+            const line = before ? { line: before.line, lineKind: before.lineKind } : { line: sessionActivity(text, ev), lineKind: activityKind(ev, text) };
+            map.set(aid, { ...ev, action: describeAction(text, ev.toolName), ...line });
+          }
           this.touched.add(sid);
           this.eventStamps.set(file, st.mtimeMs);
         } catch {

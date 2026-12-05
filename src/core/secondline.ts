@@ -106,8 +106,9 @@ export interface AgentLineInput {
 
 /**
  * The second line under a sub-agent (sessionTree.showSubagentSecondLine): what it does or asks,
- * with the icon of a session's line — and once it finished, what it did last, dimmed. Without
- * showActivity only its state, as for a session.
+ * with the icon of a session's line — and once it finished, what it did last, dimmed, when that
+ * is known (not a question it had asked), else "Finished". Without showActivity only its state,
+ * as for a session.
  */
 export function agentLine(a: AgentLineInput, o: Pick<SecondLineOptions, 'showActivity' | 'reduceMotion'>): SecondLine {
   const text = o.showActivity ? oneLine(a.line) : '';
@@ -117,7 +118,7 @@ export function agentLine(a: AgentLineInput, o: Pick<SecondLineOptions, 'showAct
       if (!text) return { text: 'Waiting for you', icon: 'bell', color: WAITING };
       return { text, icon: a.lineKind && ASKS.has(a.lineKind) ? icon : 'bell', color: WAITING };
     case 'done':
-      return text ? { text, icon, color: DIM } : { text: 'Finished', icon: 'check', color: DIM };
+      return text && !(a.lineKind && ASKS.has(a.lineKind)) ? { text, icon, color: DIM } : { text: 'Finished', icon: 'check', color: DIM };
     case 'stale':
       return text ? { text, icon } : { text: 'No signal for a while', icon: 'debug-disconnect' };
     default:

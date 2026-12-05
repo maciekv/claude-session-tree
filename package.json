@@ -596,7 +596,7 @@
         "sessionTree.showSubagentSecondLine": {
           "type": "boolean",
           "default": true,
-          "description": "With the second line on (\"sessionTree.showSecondLine\"), a second line under each sub-agent too: what it does or asks now, or — once it finished — what it did last. Off: that stays next to its name, as without the second line."
+          "description": "With the second line on (\"sessionTree.showSecondLine\"), a second line under each sub-agent too: what it does or asks now, or — once it finished — what it did last (when known, else \"Finished\"). Off: that stays next to its name, as without the second line."
         },
         "sessionTree.showAllProjects": {
           "type": "boolean",

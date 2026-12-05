@@ -326,6 +326,7 @@ test('agent line: what it does, asks, or did last — with the icon of a session
   const ask = agentActivity('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/.env' } });
   assert.deepEqual(agentLine({ status: 'waiting', ...ask }, ALL), { text: 'Allow? Write .env', icon: KIND_ICONS.permission, color: 'charts.orange' });
   assert.deepEqual(agentLine({ status: 'waiting', ...bash }, ALL), { text: 'Show landing partials', icon: 'bell', color: 'charts.orange' }, 'waits, the line is about its work');
+  assert.deepEqual(agentLine({ status: 'done', ...ask }, ALL), { text: 'Finished', icon: 'check', color: 'disabledForeground' }, 'finished: not a question it had asked');
 });
 
 test('agent line: without a line, or without showActivity, only its state', () => {

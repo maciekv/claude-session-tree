@@ -1041,6 +1041,16 @@ export async function run(): Promise<void> {
         assert.equal(cfg().inspect('showSubagentSecondLine')?.globalValue, undefined, 'back to the default: no entry left in the user settings');
         await until(() => provider.agentLinesOn, 'on again');
         assert.deepEqual(provider.getChildren(agent), [provider.alineNode(c.id, 'ln1')]);
+        // allowed and done: the line says what it did; the row's tooltip leaves that to the line
+        // (the row is not drawn again when it changes, and VS Code keeps a tooltip until it is)
+        event('PostToolUse', { tool_name: 'Write', tool_input: { file_path: '/x/.env' } });
+        await until(() => al().label === 'Write .env', 'the line after the permission', 5000);
+        const rowTip = provider.resolveTreeItem(provider.getTreeItem(agent), agent).tooltip as vscode.MarkdownString;
+        assert.ok(!/Now:|Last:/.test(rowTip.value), rowTip.value);
+        event('SubagentStop');
+        await until(() => store.get(c.id)?.agents.find((x) => x.id === 'ln1')?.status === 'done', 'the sub-agent finished', 5000);
+        await until(() => iconColor(al()) === 'disabledForeground', 'its line dimmed', 5000);
+        assert.deepEqual([al().label, iconId(al())], ['Write .env', 'edit'], 'finished: what it did last (the stop took the place of that event in its file)');
         await rmTree(path.join(stateDir, `${c.id}.agents`));
         fs.rmSync(path.join(sub, 'agent-ln1.meta.json'), { force: true });
         fs.rmSync(path.join(sub, 'agent-ln1.jsonl'), { force: true });

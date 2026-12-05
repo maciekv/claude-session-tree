@@ -512,7 +512,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   /** Re-render everything (e.g. after the icon setting changed). */
   refreshAll(): void {
-    if (this.last) this.last.lines = this.lineKeys(); // the full refresh draws them as they are now
+    if (this.last) {
+      // the full refresh draws them as they are now
+      this.last.lines = this.lineKeys();
+      this.last.alines = this.agentLineKeys();
+    }
     this.changed.fire();
   }
 
@@ -582,6 +586,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const options = this.lineOptions();
     const out = new Map<Node, string>();
     for (const e of entries) if (e.line) out.set(this.lineNodeOf(e), lineKey(secondLine(e.v, options)));
+    return out;
+  }
+
+  /** The second line of each sub-agent that has one, as compared between refreshes. */
+  private agentLineKeys(entries = this.sessionEntries()): Map<Node, string> {
+    const options = this.lineOptions();
+    const out = new Map<Node, string>();
+    for (const e of entries) if (this.agentHasLine(e)) for (const a of e.v.agents) out.set(this.alineNodeOf(e, a.id), lineKey(agentLine(a, options)));
     return out;
   }
 
@@ -1106,7 +1118,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return item;
   }
 
-  private agentTooltip(item: vscode.TreeItem, a: AgentView | undefined, project?: OtherProject): vscode.TreeItem {
+  /**
+   * `line`: the agent has its own second line. What it does is shown there then, not here: its row
+   * is not drawn again when that changes, and VS Code keeps a row's tooltip until it is.
+   */
+  private agentTooltip(item: vscode.TreeItem, a: AgentView | undefined, line: boolean, project?: OtherProject): vscode.TreeItem {
     if (!a) return item;
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(a.description)}**\n\n`);
@@ -1120,7 +1136,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (a.model) facts.push(escapeMd(a.model));
     facts.push(a.background ? 'in the background' : 'the session waits for it');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
-    if (a.action) md.appendMarkdown(`${a.status === 'done' ? 'Last' : 'Now'}: ${escapeMd(a.action)}\n\n`);
+    if (a.action && !line) md.appendMarkdown(`${a.status === 'done' ? 'Last' : 'Now'}: ${escapeMd(a.action)}\n\n`);
     md.appendMarkdown(project ? `Click to open the session in the window of ${escapeMd(project.name)}.` : `Click to open the session.`);
     item.tooltip = md;
     return item;
@@ -1135,10 +1151,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       return this.folderTooltip(item, p.state, node.id, this.otherFolderCounts(p, node.id), this.isOtherFolderCollapsed(node.project, node.id), p);
     }
     if (node.kind === 'project') return this.projectTooltip(item, node);
-    if (node.kind === 'agent') return this.agentTooltip(item, this.agentView(node.sessionId, node.id));
+    if (node.kind === 'agent') return this.agentTooltip(item, this.agentView(node.sessionId, node.id), this.hasLine(node.sessionId) && this.agentLineSet);
     if (node.kind === 'xagent') {
       const p = this.otherOf(node.project);
-      return this.agentTooltip(item, p?.sessions.get(node.sessionId)?.agents.find((a) => a.id === node.id), p);
+      return this.agentTooltip(item, p?.sessions.get(node.sessionId)?.agents.find((a) => a.id === node.id), this.agentLinesOn, p);
     }
     if (node.kind === 'aline' || node.kind === 'xaline') {
       const p = node.kind === 'xaline' ? this.otherOf(node.project) : undefined;
