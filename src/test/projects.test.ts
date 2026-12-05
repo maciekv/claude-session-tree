@@ -362,12 +362,12 @@ test('all projects: the setting is off by default; the "…" menu shows one of a
   assert.equal(titles['sessionTree.hideAllProjects'], 'Show Only This Project');
   type Entry = { command: string; when?: string; group?: string };
   const menu = (list: Entry[], command: string) => list.find((m) => m.command === command);
-  const show = menu(c.menus['view/title'], 'sessionTree.showAllProjects')!;
-  const hide = menu(c.menus['view/title'], 'sessionTree.hideAllProjects')!;
-  for (const m of [show, hide]) assert.ok(m.group && !m.group.startsWith('navigation'), 'in the "…" menu');
+  // in "…" → View (sessionTree.viewMenu, checked with the second line's test)
+  const show = menu(c.menus['sessionTree.viewMenu'], 'sessionTree.showAllProjects')!;
+  const hide = menu(c.menus['sessionTree.viewMenu'], 'sessionTree.hideAllProjects')!;
   assert.equal(show.group, hide.group);
-  assert.equal(show.when, 'view == sessionTree.view && !config.sessionTree.showAllProjects');
-  assert.equal(hide.when, 'view == sessionTree.view && config.sessionTree.showAllProjects');
+  assert.equal(show.when, '!config.sessionTree.showAllProjects');
+  assert.equal(hide.when, 'config.sessionTree.showAllProjects');
   assert.equal(menu(c.menus.commandPalette, 'sessionTree.showAllProjects')?.when, '!config.sessionTree.showAllProjects');
   assert.equal(menu(c.menus.commandPalette, 'sessionTree.hideAllProjects')?.when, 'config.sessionTree.showAllProjects');
   // which row menus a contextValue gets (the two forms package.json uses: == and =~ /…/)
@@ -382,4 +382,7 @@ test('all projects: the setting is off by default; the "…" menu shows one of a
   for (const ro of ['otherProject', 'otherFolder', 'otherAgent', 'line']) assert.deepEqual(commandsFor(ro), [], `${ro}: no menu`);
   assert.deepEqual(commandsFor('project'), ['sessionTree.newFolder', 'sessionTree.newSession'], "this window's project row: new session / folder at its top");
   assert.ok(commandsFor('session').includes('sessionTree.setLabel') && commandsFor('folder').includes('sessionTree.deleteFolder'), 'own rows as before');
+  const submenusFor = (viewItem: string) => (c.menus['view/item/context'] as (Entry & { submenu?: string })[]).filter((m) => m.submenu && matches(m.when, viewItem)).map((m) => m.submenu);
+  assert.deepEqual(submenusFor('session'), ['sessionTree.labelMenu'], 'Label ▸ on own sessions');
+  for (const ro of ['otherProject', 'otherFolder', 'otherSession', 'otherAgent', 'line']) assert.deepEqual(submenusFor(ro), [], `${ro}: no submenu`);
 });

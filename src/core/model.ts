@@ -65,6 +65,17 @@ export const DEFAULT_LABELS: LabelDef[] = [
   { id: 'done', name: 'Done', color: 'gray' },
 ];
 
+/**
+ * The row menu's "Label" submenu (package.json, fixed when the extension is built): which default
+ * labels it lists — those that still exist under their default name — and whether any other label
+ * is there for "Other Label…".
+ */
+export function labelMenu(defs: readonly LabelDef[]): { shown: Record<string, boolean>; other: boolean } {
+  const isDefault = (l: LabelDef) => DEFAULT_LABELS.some((d) => d.id === l.id && d.name === l.name);
+  const shown = Object.fromEntries(DEFAULT_LABELS.map((d) => [d.id, defs.some((l) => l.id === d.id && l.name === d.name)]));
+  return { shown, other: defs.some((l) => !isDefault(l)) };
+}
+
 /** New labels get the first free colour in this order — status hues (orange, green) last. */
 const SUGGEST_ORDER: ColorName[] = ['red', 'purple', 'blue', 'pink', 'yellow', 'gray', 'orange', 'green'];
 

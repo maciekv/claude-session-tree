@@ -37,6 +37,9 @@ export interface AgentView {
   doneAt?: number;
   /** What it is doing (or did last): "Bash: Run tests", "Edit tree.ts", … */
   action?: string;
+  /** The same for its second line (sessionTree.showSubagentSecondLine): as a session's line says it ("Run tests", "Allow? Edit tree.ts"), and its kind (the icon). */
+  line?: string;
+  lineKind?: ActivityKind;
 }
 
 /** Finished agents stay under the session this long, then the list folds away. */
@@ -868,6 +871,8 @@ export function collectAgents(c: CollectInput): AgentView[] {
       lastAt: s.lastAt,
       doneAt: s.doneAt,
       action: event?.action,
+      line: event?.line,
+      lineKind: event?.lineKind,
     });
   }
   c.index.live = new Set(

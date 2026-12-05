@@ -96,6 +96,35 @@ export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine
   return branch ? { text: `on ${branch}`, icon: 'git-branch', color: DIM } : { text: '—', icon: 'blank' };
 }
 
+/** What a sub-agent's line is made from — an AgentView fits as it is. */
+export interface AgentLineInput {
+  status: 'running' | 'waiting' | 'stale' | 'done';
+  /** What it does or asks now, or did last (core/agents.ts sessionActivity of its latest event). */
+  line?: string;
+  lineKind?: ActivityKind;
+}
+
+/**
+ * The second line under a sub-agent (sessionTree.showSubagentSecondLine): what it does or asks,
+ * with the icon of a session's line — and once it finished, what it did last, dimmed. Without
+ * showActivity only its state, as for a session.
+ */
+export function agentLine(a: AgentLineInput, o: Pick<SecondLineOptions, 'showActivity' | 'reduceMotion'>): SecondLine {
+  const text = o.showActivity ? oneLine(a.line) : '';
+  const icon = KIND_ICONS[a.lineKind ?? 'tool'];
+  switch (a.status) {
+    case 'waiting':
+      if (!text) return { text: 'Waiting for you', icon: 'bell', color: WAITING };
+      return { text, icon: a.lineKind && ASKS.has(a.lineKind) ? icon : 'bell', color: WAITING };
+    case 'done':
+      return text ? { text, icon, color: DIM } : { text: 'Finished', icon: 'check', color: DIM };
+    case 'stale':
+      return text ? { text, icon } : { text: 'No signal for a while', icon: 'debug-disconnect' };
+    default:
+      return text ? { text, icon } : { text: 'Thinking…', icon: o.reduceMotion ? 'ellipsis' : 'loading~spin' };
+  }
+}
+
 /** Compares two lines (the tree re-renders a line row only when this changes). */
 export function lineKey(l: SecondLine): string {
   return `${l.icon}\u0001${l.color ?? ''}\u0001${l.text}`;

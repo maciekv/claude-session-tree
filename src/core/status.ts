@@ -2,6 +2,8 @@
  * Live status of a session, derived from the latest Claude Code hook event.
  * Pure module: no VS Code imports, unit-tested.
  */
+import type { ActivityKind } from './agents';
+
 export type Status = 'running' | 'waiting' | 'done' | 'idle' | 'stale';
 
 export interface HookEvent {
@@ -17,6 +19,9 @@ export interface HookEvent {
   agentId?: string;
   /** Sub-agent events: a short line about the tool call (core/agents.ts describeAction). */
   action?: string;
+  /** Sub-agent events: what it does or asks, as a session's line says it (sessionActivity), and its kind. */
+  line?: string;
+  lineKind?: ActivityKind;
 }
 
 /**

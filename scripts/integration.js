@@ -142,7 +142,8 @@ async function main() {
     check(r2, result2);
   }
   console.log(`\nintegration OK (exit ${r.status}) — ${tmp}`);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  // ST_KEEP=1 keeps the folder: VS Code's logs (e.g. warnings about the manifest's menus) are in user-data*/logs
+  if (!process.env.ST_KEEP) fs.rmSync(tmp, { recursive: true, force: true });
 }
 
 main().catch((err) => {

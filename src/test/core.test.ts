@@ -1328,3 +1328,18 @@ test('time: agoText reads as a sentence — never "now ago"', () => {
   assert.equal(agoText(now - 5 * 60_000, now), '5m ago');
   assert.equal(agoText(now - 3 * 3600_000, now), '3h ago');
 });
+
+test('labels: the row menu lists the default labels while they keep their names; any other one is under "Other"', () => {
+  const s = model.emptyState();
+  const all = (o: boolean) => ({ shown: { todo: o, progress: o, review: o, testing: o, done: o }, other: false });
+  assert.deepEqual(model.labelMenu(s.labelDefs), all(true));
+  const blocked = model.addLabel(s, 'Blocked', 'red');
+  assert.equal(model.labelMenu(s.labelDefs).other, true, 'a new label');
+  model.deleteLabel(s, blocked.id);
+  assert.deepEqual(model.labelMenu(s.labelDefs), all(true));
+  model.renameLabel(s, 'testing', 'QA');
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: { ...all(true).shown, testing: false }, other: true }, 'renamed: not under its old name');
+  model.deleteLabel(s, 'done');
+  assert.equal(model.labelMenu(s.labelDefs).shown.done, false, 'deleted');
+  assert.deepEqual(model.labelMenu([]), all(false));
+});

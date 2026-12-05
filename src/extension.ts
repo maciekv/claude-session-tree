@@ -13,7 +13,7 @@ import { ViewStateStore } from './core/viewstate';
 import { checkSetup, SetupReport } from './diagnostics';
 import { ProjectHub } from './projects';
 import { SessionStore } from './store';
-import { allProjectsSetting, escapeMd, Node, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
+import { agentLineSetting, allProjectsSetting, escapeMd, Node, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
 import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
@@ -194,6 +194,21 @@ export function activate(ctx: vscode.ExtensionContext): Api {
 
   let hooksOn = checkHooks();
 
+  /**
+   * The "Label" menu of a session row: VS Code takes menu items from package.json only (no names
+   * made at run time, no check marks for extensions), so it lists the five default labels while
+   * they keep their names; any other label is under "Other Label…".
+   */
+  let labelMenuKey = '';
+  const updateLabelMenu = (): void => {
+    const m = model.labelMenu(store.state.labelDefs);
+    const key = JSON.stringify(m);
+    if (key === labelMenuKey) return;
+    labelMenuKey = key;
+    for (const [id, on] of Object.entries(m.shown)) void vscode.commands.executeCommand('setContext', `sessionTree.label.${id}`, on);
+    void vscode.commands.executeCommand('setContext', 'sessionTree.label.other', m.other);
+  };
+
   const updateChrome = (): void => {
     const c = store.counts();
     const attention = c.waiting + c.done;
@@ -204,6 +219,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     if (c.waiting) parts.push(`$(bell-dot) ${c.waiting}`);
     if (c.done) parts.push(`$(pass-filled) ${c.done}`);
     void vscode.commands.executeCommand('setContext', 'sessionTree.attention', attention > 0);
+    updateLabelMenu();
     const show = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showStatusBar', true);
     if (show && parts.length) {
       status.text = parts.join('  ');
@@ -276,6 +292,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     vscode.workspace.onDidChangeConfiguration((e) => {
       // first: the store's refresh below then compares against the tree with or without the line
       if (e.affectsConfiguration('sessionTree.showSecondLine')) provider.setSecondLine(secondLineSetting());
+      if (e.affectsConfiguration('sessionTree.showSubagentSecondLine')) provider.setSubagentSecondLine(agentLineSetting());
       if (e.affectsConfiguration('sessionTree.showAllProjects')) setAllProjects(allProjectsSetting());
       if (e.affectsConfiguration('sessionTree')) {
         store.refresh();
@@ -569,14 +586,25 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     return model.addLabel(s, name, color);
   };
 
-  reg('sessionTree.setLabel', async (node?: Node, nodes?: Node[]) => {
-    const ids = sessionIds(node, nodes);
+  /** Sets a label (null: none) on the sessions among the rows; a label that is gone sets nothing. */
+  const applyLabel = (ids: string[], labelId: string | null): void => {
+    const s = store.state;
+    if (!ids.length || (labelId !== null && !s.labelDefs.some((l) => l.id === labelId))) return;
+    for (const id of ids) model.setLabel(s, id, labelId);
+    store.commit();
+  };
+
+  /** The label list (the tag icon on a row, and "Other Label…" of its menu with only the labels the menu does not list). */
+  const pickLabel = async (ids: string[], onlyOthers: boolean): Promise<void> => {
     if (!ids.length) return;
     const s = store.state;
     const current = ids.length === 1 ? s.labels[ids[0]] : undefined;
+    const inMenu = (l: model.LabelDef) => model.labelMenu([l]).shown[l.id] === true;
     type Item = vscode.QuickPickItem & { action: 'set' | 'clear' | 'new' | 'manage'; id?: string };
     const items: Item[] = [
-      ...s.labelDefs.map((l): Item => ({ label: l.name, description: l.id === current ? 'current' : undefined, iconPath: labelIcon(l), action: 'set', id: l.id })),
+      ...s.labelDefs
+        .filter((l) => !onlyOthers || !inMenu(l))
+        .map((l): Item => ({ label: l.name, description: l.id === current ? 'current' : undefined, iconPath: labelIcon(l), action: 'set', id: l.id })),
       { label: '', kind: vscode.QuickPickItemKind.Separator, action: 'set' },
       { label: 'No label', iconPath: new vscode.ThemeIcon('close'), action: 'clear' },
       { label: 'New label…', iconPath: new vscode.ThemeIcon('add'), action: 'new' },
@@ -584,17 +612,23 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     ];
     const pick = await vscode.window.showQuickPick(items, { placeHolder: ids.length > 1 ? `Label for ${ids.length} sessions` : 'Label' });
     if (!pick) return;
-    if (pick.action === 'manage') return vscode.commands.executeCommand('sessionTree.manageLabels');
-    let labelId: string | null = null;
-    if (pick.action === 'set') labelId = pick.id ?? null;
-    if (pick.action === 'new') {
-      const def = await createLabel();
-      if (!def) return;
-      labelId = def.id;
-    }
-    for (const id of ids) model.setLabel(s, id, labelId);
-    store.commit();
-  });
+    if (pick.action === 'manage') return void vscode.commands.executeCommand('sessionTree.manageLabels');
+    if (pick.action === 'new') return newLabelFor(ids);
+    applyLabel(ids, pick.action === 'set' ? pick.id ?? null : null);
+  };
+
+  const newLabelFor = async (ids: string[]): Promise<void> => {
+    if (!ids.length) return;
+    const def = await createLabel();
+    if (def) applyLabel(ids, def.id);
+  };
+
+  reg('sessionTree.setLabel', (node?: Node, nodes?: Node[]) => pickLabel(sessionIds(node, nodes), false));
+  // the row menu's "Label" submenu (package.json): the default labels, then the rest
+  for (const d of model.DEFAULT_LABELS) reg(`sessionTree.label.${d.id}`, (node?: Node, nodes?: Node[]) => applyLabel(sessionIds(node, nodes), d.id));
+  reg('sessionTree.label.other', (node?: Node, nodes?: Node[]) => pickLabel(sessionIds(node, nodes), true));
+  reg('sessionTree.label.clear', (node?: Node, nodes?: Node[]) => applyLabel(sessionIds(node, nodes), null));
+  reg('sessionTree.label.new', (node?: Node, nodes?: Node[]) => newLabelFor(sessionIds(node, nodes)));
 
   /** Rename, recolour or delete labels; the list comes back after each change until Esc. */
   reg('sessionTree.manageLabels', async () => {
@@ -698,6 +732,10 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   // extension commands).
   reg('sessionTree.showSecondLine', () => setFlag('showSecondLine', true));
   reg('sessionTree.hideSecondLine', () => setFlag('showSecondLine', false));
+  reg('sessionTree.showSubagentSecondLine', () => setFlag('showSubagentSecondLine', true));
+  reg('sessionTree.hideSubagentSecondLine', () => setFlag('showSubagentSecondLine', false));
+  reg('sessionTree.showSubagents', () => setFlag('showSubagents', true));
+  reg('sessionTree.hideSubagents', () => setFlag('showSubagents', false));
   reg('sessionTree.showAllProjects', () => setFlag('showAllProjects', true));
   reg('sessionTree.hideAllProjects', () => setFlag('showAllProjects', false));
 

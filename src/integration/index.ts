@@ -97,6 +97,10 @@ export async function run(): Promise<void> {
       'sessionTree.nextAttention',
       'sessionTree.showSecondLine',
       'sessionTree.hideSecondLine',
+      'sessionTree.showSubagentSecondLine',
+      'sessionTree.hideSubagentSecondLine',
+      'sessionTree.showSubagents',
+      'sessionTree.hideSubagents',
       'sessionTree.showAllProjects',
       'sessionTree.hideAllProjects',
     ]) {
@@ -286,6 +290,35 @@ export async function run(): Promise<void> {
     model.setLabel(store.state, b.id, 'testing');
     store.commit();
     step('labels');
+
+    // the row menu's "Label" submenu: a default label in one click, "No Label"; every selected session
+    {
+      const bNode = provider.sessionNode(b.id);
+      const aId = byTitle('Session A')!.id;
+      const aNode = provider.sessionNode(aId);
+      const labelsBefore = { ...store.state.labels };
+      const defsBefore = store.state.labelDefs.map((l) => ({ ...l }));
+      for (const cmd of ['sessionTree.label.todo', 'sessionTree.label.progress', 'sessionTree.label.review', 'sessionTree.label.testing', 'sessionTree.label.done', 'sessionTree.label.other', 'sessionTree.label.clear', 'sessionTree.label.new']) {
+        assert.ok(cmds.includes(cmd), `command ${cmd}`);
+      }
+      await vscode.commands.executeCommand('sessionTree.label.review', bNode);
+      assert.equal(store.state.labels[b.id], 'review');
+      await vscode.commands.executeCommand('sessionTree.label.done', bNode, [bNode, aNode]);
+      assert.deepEqual([store.state.labels[b.id], store.state.labels[aId]], ['done', 'done'], 'every selected session');
+      await vscode.commands.executeCommand('sessionTree.label.clear', bNode, [bNode, aNode]);
+      assert.deepEqual([store.state.labels[b.id], store.state.labels[aId]], [undefined, undefined]);
+      // a default label that is gone sets nothing (the menu no longer lists it either)
+      model.deleteLabel(store.state, 'progress');
+      store.commit();
+      await vscode.commands.executeCommand('sessionTree.label.progress', bNode);
+      assert.equal(store.state.labels[b.id], undefined);
+      assert.equal(model.labelMenu(store.state.labelDefs).shown.progress, false);
+      store.state.labelDefs = defsBefore;
+      store.state.labels = labelsBefore;
+      store.commit();
+      assert.equal(store.get(b.id)?.label?.name, 'Testing');
+      step('the "Label" submenu: one click per default label, "No Label", several sessions at once');
+    }
 
     // go to next session waiting for you: waiting first, then finished; pressing again moves on
     const opened: string[] = [];
@@ -962,6 +995,59 @@ export async function run(): Promise<void> {
       await api.view.reveal(provider.lineNode(b.id), { select: false, focus: false });
       await until(() => store.state.collapsed[work] === false, 'Work open again');
       step('second line: a collapsed session row is remembered (view state, not the tree), also after a whole redraw');
+
+      // sub-agents get a second line too (sessionTree.showSubagentSecondLine, on by default): the row
+      // keeps its name and kind, what it does or asks goes below; off — next to its name again
+      {
+        const cNode = provider.sessionNode(c.id);
+        const projDir = path.dirname(byTitle('Session A')!.event!.transcriptPath!);
+        const sub = path.join(projDir, c.id, 'subagents');
+        const agentEvent = path.join(stateDir, `${c.id}.agents`, 'ln1.json');
+        const event = (name: string, extra: Record<string, unknown> = {}) =>
+          writeAtomic(agentEvent, JSON.stringify({ session_id: c.id, agent_id: 'ln1', agent_type: 'Explore', hook_event_name: name, ...extra }));
+        fs.mkdirSync(sub, { recursive: true });
+        fs.writeFileSync(path.join(sub, 'agent-ln1.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Fact-check the landing', requestShape: 'foreground' }));
+        fs.writeFileSync(path.join(sub, 'agent-ln1.jsonl'), '{}\n');
+        event('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls partials', description: 'Show landing partials' } });
+        await until(() => store.get(c.id)?.agents.some((x) => x.id === 'ln1' && x.line === 'Show landing partials'), 'the sub-agent with its line', 5000);
+        assert.equal(cfg().get('showSubagentSecondLine'), true, 'on by default');
+        assert.ok(provider.agentLinesOn);
+        const agent = provider.agentNode(c.id, 'ln1');
+        const ai = provider.getTreeItem(agent);
+        assert.deepEqual([ai.label, ai.description, ai.collapsibleState, ai.id], ['Fact-check the landing', 'Explore', Expanded, `a:${c.id}:ln1:line`], 'its kind only; open, under its own id');
+        const kids = provider.getChildren(agent);
+        assert.deepEqual(kids, [provider.alineNode(c.id, 'ln1')]);
+        assert.equal(provider.getParent(kids[0]), agent);
+        const al = () => provider.getTreeItem(provider.alineNode(c.id, 'ln1'));
+        assert.deepEqual([al().label, iconId(al()), al().contextValue, al().command?.command], ['Show landing partials', 'terminal', 'line', 'sessionTree.open']);
+        assert.equal(al().command?.arguments?.[0], cNode, 'a click opens its session');
+        assert.equal(al().id, `al:${c.id}:ln1`);
+        const tip = provider.resolveTreeItem(al(), provider.alineNode(c.id, 'ln1')).tooltip as vscode.MarkdownString;
+        assert.equal(tip.value, 'Show landing partials\n\nClick to open the session.');
+        // it asks: the line says so, in orange
+        event('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/.env' } });
+        await until(() => al().label === 'Allow? Write .env', 'the line asks', 5000);
+        assert.deepEqual([iconId(al()), iconColor(al())], ['key', 'charts.orange']);
+        assert.equal(provider.getTreeItem(agent).description, 'Explore', 'the row stays as it was');
+        // off with the command: the action next to its name, no child
+        await vscode.commands.executeCommand('sessionTree.hideSubagentSecondLine');
+        assert.equal(cfg().inspect('showSubagentSecondLine')?.globalValue, false);
+        await until(() => !provider.agentLinesOn, 'sub-agent lines off');
+        assert.deepEqual(provider.getChildren(agent), []);
+        const off = provider.getTreeItem(agent);
+        assert.deepEqual([off.collapsibleState, off.id, off.description], [vscode.TreeItemCollapsibleState.None, `a:${c.id}:ln1`, 'Explore · Write .env']);
+        assert.equal(provider.getChildren(cNode)[0], provider.lineNode(c.id), 'the session keeps its own line');
+        await vscode.commands.executeCommand('sessionTree.showSubagentSecondLine');
+        assert.equal(cfg().inspect('showSubagentSecondLine')?.globalValue, undefined, 'back to the default: no entry left in the user settings');
+        await until(() => provider.agentLinesOn, 'on again');
+        assert.deepEqual(provider.getChildren(agent), [provider.alineNode(c.id, 'ln1')]);
+        await rmTree(path.join(stateDir, `${c.id}.agents`));
+        fs.rmSync(path.join(sub, 'agent-ln1.meta.json'), { force: true });
+        fs.rmSync(path.join(sub, 'agent-ln1.jsonl'), { force: true });
+        await until(() => !store.get(c.id)?.agents.some((x) => x.id === 'ln1'), 'the sub-agent gone', 10_000);
+        await sleep(800);
+        step('second line under sub-agents: its kind on the row, what it does or asks below; off and on with the commands');
+      }
 
       // off again: the tree as before; set in the workspace, the command changes it there
       await vscode.commands.executeCommand('sessionTree.hideSecondLine');

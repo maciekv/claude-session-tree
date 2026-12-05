@@ -108,6 +108,46 @@
         "icon": "$(tag)"
       },
       {
+        "command": "sessionTree.label.todo",
+        "title": "To do",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.progress",
+        "title": "In progress",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.review",
+        "title": "In review",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.testing",
+        "title": "Testing",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.done",
+        "title": "Done",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.other",
+        "title": "Other Label…",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.clear",
+        "title": "No Label",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.label.new",
+        "title": "New Label…",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.manageLabels",
         "title": "Manage Labels…",
         "category": "Session Tree",
@@ -150,6 +190,26 @@
         "category": "Session Tree"
       },
       {
+        "command": "sessionTree.showSubagentSecondLine",
+        "title": "Show Second Line Under Sub-agents",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.hideSubagentSecondLine",
+        "title": "Hide Second Line Under Sub-agents",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.showSubagents",
+        "title": "Show Sub-agents",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.hideSubagents",
+        "title": "Hide Sub-agents",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.showAllProjects",
         "title": "Show All Projects",
         "category": "Session Tree"
@@ -170,6 +230,16 @@
         "title": "Check Setup",
         "category": "Session Tree",
         "icon": "$(pulse)"
+      }
+    ],
+    "submenus": [
+      {
+        "id": "sessionTree.viewMenu",
+        "label": "View"
+      },
+      {
+        "id": "sessionTree.labelMenu",
+        "label": "Label"
       }
     ],
     "menus": {
@@ -195,24 +265,9 @@
           "group": "navigation@3"
         },
         {
-          "command": "sessionTree.showSecondLine",
-          "when": "view == sessionTree.view && !config.sessionTree.showSecondLine",
+          "submenu": "sessionTree.viewMenu",
+          "when": "view == sessionTree.view",
           "group": "6_view@1"
-        },
-        {
-          "command": "sessionTree.hideSecondLine",
-          "when": "view == sessionTree.view && config.sessionTree.showSecondLine",
-          "group": "6_view@1"
-        },
-        {
-          "command": "sessionTree.showAllProjects",
-          "when": "view == sessionTree.view && !config.sessionTree.showAllProjects",
-          "group": "6_view@2"
-        },
-        {
-          "command": "sessionTree.hideAllProjects",
-          "when": "view == sessionTree.view && config.sessionTree.showAllProjects",
-          "group": "6_view@2"
         },
         {
           "command": "sessionTree.installHooks",
@@ -292,7 +347,7 @@
           "group": "1_open@1"
         },
         {
-          "command": "sessionTree.setLabel",
+          "submenu": "sessionTree.labelMenu",
           "when": "view == sessionTree.view && viewItem == session",
           "group": "2_edit@1"
         },
@@ -351,6 +406,140 @@
         {
           "command": "sessionTree.hideAllProjects",
           "when": "config.sessionTree.showAllProjects"
+        },
+        {
+          "command": "sessionTree.showSubagentSecondLine",
+          "when": "!config.sessionTree.showSubagentSecondLine"
+        },
+        {
+          "command": "sessionTree.hideSubagentSecondLine",
+          "when": "config.sessionTree.showSubagentSecondLine"
+        },
+        {
+          "command": "sessionTree.showSubagents",
+          "when": "!config.sessionTree.showSubagents"
+        },
+        {
+          "command": "sessionTree.hideSubagents",
+          "when": "config.sessionTree.showSubagents"
+        },
+        {
+          "command": "sessionTree.label.todo",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.progress",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.review",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.testing",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.done",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.other",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.clear",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.label.new",
+          "when": "false"
+        }
+      ],
+      "sessionTree.viewMenu": [
+        {
+          "command": "sessionTree.showSecondLine",
+          "when": "!config.sessionTree.showSecondLine",
+          "group": "1_lines@1"
+        },
+        {
+          "command": "sessionTree.hideSecondLine",
+          "when": "config.sessionTree.showSecondLine",
+          "group": "1_lines@1"
+        },
+        {
+          "command": "sessionTree.showSubagentSecondLine",
+          "when": "config.sessionTree.showSecondLine && config.sessionTree.showSubagents && !config.sessionTree.showSubagentSecondLine",
+          "group": "1_lines@2"
+        },
+        {
+          "command": "sessionTree.hideSubagentSecondLine",
+          "when": "config.sessionTree.showSecondLine && config.sessionTree.showSubagents && config.sessionTree.showSubagentSecondLine",
+          "group": "1_lines@2"
+        },
+        {
+          "command": "sessionTree.showSubagents",
+          "when": "!config.sessionTree.showSubagents",
+          "group": "2_agents@1"
+        },
+        {
+          "command": "sessionTree.hideSubagents",
+          "when": "config.sessionTree.showSubagents",
+          "group": "2_agents@1"
+        },
+        {
+          "command": "sessionTree.showAllProjects",
+          "when": "!config.sessionTree.showAllProjects",
+          "group": "3_projects@1"
+        },
+        {
+          "command": "sessionTree.hideAllProjects",
+          "when": "config.sessionTree.showAllProjects",
+          "group": "3_projects@1"
+        }
+      ],
+      "sessionTree.labelMenu": [
+        {
+          "command": "sessionTree.label.todo",
+          "when": "sessionTree.label.todo",
+          "group": "1_labels@1"
+        },
+        {
+          "command": "sessionTree.label.progress",
+          "when": "sessionTree.label.progress",
+          "group": "1_labels@2"
+        },
+        {
+          "command": "sessionTree.label.review",
+          "when": "sessionTree.label.review",
+          "group": "1_labels@3"
+        },
+        {
+          "command": "sessionTree.label.testing",
+          "when": "sessionTree.label.testing",
+          "group": "1_labels@4"
+        },
+        {
+          "command": "sessionTree.label.done",
+          "when": "sessionTree.label.done",
+          "group": "1_labels@5"
+        },
+        {
+          "command": "sessionTree.label.other",
+          "when": "sessionTree.label.other",
+          "group": "2_other@1"
+        },
+        {
+          "command": "sessionTree.label.clear",
+          "group": "3_edit@1"
+        },
+        {
+          "command": "sessionTree.label.new",
+          "group": "3_edit@2"
+        },
+        {
+          "command": "sessionTree.manageLabels",
+          "group": "3_edit@3"
         }
       ]
     },
@@ -403,6 +592,11 @@
           "type": "boolean",
           "default": false,
           "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), or the beginning of Claude's last reply — or your last prompt — when nothing is going on (only with \"sessionTree.showConversationInTooltip\", otherwise the git branch). Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
+        },
+        "sessionTree.showSubagentSecondLine": {
+          "type": "boolean",
+          "default": true,
+          "description": "With the second line on (\"sessionTree.showSecondLine\"), a second line under each sub-agent too: what it does or asks now, or — once it finished — what it did last. Off: that stays next to its name, as without the second line."
         },
         "sessionTree.showAllProjects": {
           "type": "boolean",

@@ -514,7 +514,7 @@ export class SessionStore implements vscode.Disposable {
           const text = fs.readFileSync(file, 'utf8');
           const ev = parseHookPayload(text, st.mtimeMs);
           if (!ev && this.retryLater(file, st.mtimeMs)) continue;
-          if (ev) map.set(aid, { ...ev, action: describeAction(text, ev.toolName) });
+          if (ev) map.set(aid, { ...ev, action: describeAction(text, ev.toolName), line: sessionActivity(text, ev), lineKind: activityKind(ev, text) });
           this.touched.add(sid);
           this.eventStamps.set(file, st.mtimeMs);
         } catch {
@@ -1026,7 +1026,7 @@ export class SessionStore implements vscode.Disposable {
         v.label?.id ?? '',
         Math.floor(v.lastActivity / SORT_WINDOW_MS),
         v.lastActivity < cutoff ? 'o' : '',
-        v.agents.map((a) => `${a.id}:${a.status}:${a.action ?? ''}:${a.description}`).join(','),
+        v.agents.map((a) => `${a.id}:${a.status}:${a.action ?? ''}:${a.line ?? ''}:${a.lineKind ?? ''}:${a.description}`).join(','),
       ].join('\u0001');
     const rows = [...this.sessions.values()].map(row).sort();
     // other projects: which ones, in which order, their folders, labels and sessions

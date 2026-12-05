@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { activityKind, sessionActivity, toolKind } from '../core/agents';
-import { KIND_ICONS, lineKey, secondLine, SecondLineInput, SecondLineOptions } from '../core/secondline';
+import { agentLine, KIND_ICONS, lineKey, secondLine, SecondLineInput, SecondLineOptions } from '../core/secondline';
+import * as model from '../core/model';
 import { parseHookPayload } from '../core/status';
 import { normalizeViewState, sessionRowKey, VIEW_STATE_KEY, ViewStateStore } from '../core/viewstate';
 
@@ -252,26 +253,90 @@ test('view state: garbage is ignored; the list stays bounded, newest kept', () =
   assert.equal(loose.isCollapsed('s:z', false), true);
 });
 
-test('second line: the setting is off by default; the "…" menu shows Show or Hide by it (no check marks in VS Code 1.90)', () => {
+test('second line: the setting is off by default; "…" → View shows Show or Hide by it (no check marks for extensions)', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pkg = require('../../package.json');
   const c = pkg.contributes;
   assert.equal(c.configuration.properties['sessionTree.showSecondLine'].default, false);
+  assert.equal(c.configuration.properties['sessionTree.showSubagentSecondLine'].default, true, 'sub-agents follow the second line unless turned off');
   const titles = Object.fromEntries(c.commands.map((x: { command: string; title: string }) => [x.command, x.title]));
   assert.equal(titles['sessionTree.showSecondLine'], 'Show Second Line');
   assert.equal(titles['sessionTree.hideSecondLine'], 'Hide Second Line');
-  const menu = (list: { command: string; when?: string; group?: string }[], command: string) => list.find((m) => m.command === command);
-  const show = menu(c.menus['view/title'], 'sessionTree.showSecondLine')!;
-  const hide = menu(c.menus['view/title'], 'sessionTree.hideSecondLine')!;
-  for (const m of [show, hide]) {
-    assert.ok(m.group && !m.group.startsWith('navigation'), 'in the "…" menu, not on the title bar');
-    assert.match(m.when!, /^view == sessionTree\.view && /);
-  }
-  assert.equal(show.group, hide.group, 'in the same place');
-  assert.match(show.when!, /&& !config\.sessionTree\.showSecondLine$/);
-  assert.match(hide.when!, /&& config\.sessionTree\.showSecondLine$/);
-  assert.equal(menu(c.menus.commandPalette, 'sessionTree.showSecondLine')?.when, '!config.sessionTree.showSecondLine');
-  assert.equal(menu(c.menus.commandPalette, 'sessionTree.hideSecondLine')?.when, 'config.sessionTree.showSecondLine');
+  assert.equal(titles['sessionTree.showSubagentSecondLine'], 'Show Second Line Under Sub-agents');
+  assert.equal(titles['sessionTree.hideSubagentSecondLine'], 'Hide Second Line Under Sub-agents');
+  type Entry = { command?: string; submenu?: string; when?: string; group?: string };
+  const menu = (list: Entry[], command: string) => list.find((m) => m.command === command);
+  // the "View" submenu sits in the "…" menu of the view
+  assert.ok(c.submenus.some((x: { id: string; label: string }) => x.id === 'sessionTree.viewMenu' && x.label === 'View'));
+  const entry = (c.menus['view/title'] as Entry[]).find((m) => m.submenu === 'sessionTree.viewMenu')!;
+  assert.ok(entry.group && !entry.group.startsWith('navigation'), 'in the "…" menu, not on the title bar');
+  assert.equal(entry.when, 'view == sessionTree.view');
+  for (const cmd of ['showSecondLine', 'hideSecondLine', 'showAllProjects', 'hideAllProjects']) assert.ok(!menu(c.menus['view/title'], `sessionTree.${cmd}`), `${cmd}: only in View`);
+  const view = c.menus['sessionTree.viewMenu'] as Entry[];
+  const pair = (key: string, extra = '') => {
+    const [show, hide] = [menu(view, `sessionTree.show${key}`)!, menu(view, `sessionTree.hide${key}`)!];
+    assert.equal(show.group, hide.group, `${key}: in the same place`);
+    assert.equal(show.when, `${extra}!config.sessionTree.show${key}`);
+    assert.equal(hide.when, `${extra}config.sessionTree.show${key}`);
+    assert.equal(menu(c.menus.commandPalette, `sessionTree.show${key}`)?.when, `!config.sessionTree.show${key}`);
+    assert.equal(menu(c.menus.commandPalette, `sessionTree.hide${key}`)?.when, `config.sessionTree.show${key}`);
+  };
+  pair('SecondLine');
+  pair('SubagentSecondLine', 'config.sessionTree.showSecondLine && config.sessionTree.showSubagents && ');
+  pair('Subagents');
+  pair('AllProjects');
   // a line row has no menu of its own
-  for (const m of c.menus['view/item/context']) assert.ok(!/viewItem == line/.test(m.when), m.command);
+  for (const m of c.menus['view/item/context'] as Entry[]) assert.ok(!/viewItem == line/.test(m.when ?? ''), m.command);
+});
+
+test('labels: the row menu\'s "Label" submenu lists the default labels by their names, then the rest', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const pkg = require('../../package.json');
+  const c = pkg.contributes;
+  type Entry = { command?: string; submenu?: string; when?: string; group?: string };
+  const titles = Object.fromEntries(c.commands.map((x: { command: string; title: string }) => [x.command, x.title]));
+  assert.ok(c.submenus.some((x: { id: string; label: string }) => x.id === 'sessionTree.labelMenu' && x.label === 'Label'));
+  const row = (c.menus['view/item/context'] as Entry[]).find((m) => m.submenu === 'sessionTree.labelMenu')!;
+  assert.equal(row.when, 'view == sessionTree.view && viewItem == session', "this window's sessions only");
+  assert.ok((c.menus['view/item/context'] as Entry[]).some((m) => m.command === 'sessionTree.setLabel' && m.group?.startsWith('inline')), 'the tag icon stays');
+  const list = c.menus['sessionTree.labelMenu'] as Entry[];
+  // package.json cannot read the model: its default labels and these items must stay in step
+  assert.deepEqual(
+    list.filter((m) => m.group?.startsWith('1_')).map((m) => [titles[m.command!], m.when]),
+    model.DEFAULT_LABELS.map((d) => [d.name, `sessionTree.label.${d.id}`]),
+  );
+  assert.deepEqual(list.filter((m) => !m.group?.startsWith('1_')).map((m) => titles[m.command!]), ['Other Label…', 'No Label', 'New Label…', 'Manage Labels…']);
+  assert.equal(list.find((m) => m.command === 'sessionTree.label.other')?.when, 'sessionTree.label.other', 'only with labels the menu does not list');
+  for (const m of list) if (m.command !== 'sessionTree.manageLabels') assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === m.command)?.when, 'false', `${m.command}: needs a row`);
+});
+
+/** What a sub-agent's event gives its line, as the store takes it (agent_id comes before the event name). */
+function agentActivity(event: string, extra: Record<string, unknown> = {}) {
+  const text = JSON.stringify({ session_id: SID, agent_id: 'a1', agent_type: 'Explore', hook_event_name: event, ...extra });
+  const ev = parseHookPayload(text, 1)!;
+  return { line: sessionActivity(text, ev), lineKind: activityKind(ev, text) };
+}
+
+test('agent line: what it does, asks, or did last — with the icon of a session\'s line', () => {
+  const bash = agentActivity('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls partials', description: 'Show landing partials' } });
+  assert.deepEqual(bash, { line: 'Show landing partials', lineKind: 'shell' }, 'a shell command by its description alone, as for a session');
+  assert.deepEqual(agentLine({ status: 'running', ...bash }, ALL), { text: 'Show landing partials', icon: 'terminal' });
+  assert.deepEqual(agentLine({ status: 'stale', ...bash }, ALL), { text: 'Show landing partials', icon: 'terminal' });
+  assert.deepEqual(agentLine({ status: 'done', ...bash }, ALL), { text: 'Show landing partials', icon: 'terminal', color: 'disabledForeground' }, 'what it did last, dimmed');
+  const ask = agentActivity('PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/.env' } });
+  assert.deepEqual(agentLine({ status: 'waiting', ...ask }, ALL), { text: 'Allow? Write .env', icon: KIND_ICONS.permission, color: 'charts.orange' });
+  assert.deepEqual(agentLine({ status: 'waiting', ...bash }, ALL), { text: 'Show landing partials', icon: 'bell', color: 'charts.orange' }, 'waits, the line is about its work');
+});
+
+test('agent line: without a line, or without showActivity, only its state', () => {
+  const quiet = { ...ALL, showActivity: false };
+  const bash = { line: 'Run the tests', lineKind: 'shell' as const };
+  assert.deepEqual(agentLine({ status: 'running', ...bash }, quiet), { text: 'Thinking…', icon: 'loading~spin' });
+  assert.deepEqual(agentLine({ status: 'running' }, { ...ALL, reduceMotion: true }), { text: 'Thinking…', icon: 'ellipsis' });
+  assert.deepEqual(agentLine({ status: 'waiting', ...bash }, quiet), { text: 'Waiting for you', icon: 'bell', color: 'charts.orange' });
+  assert.deepEqual(agentLine({ status: 'stale' }, ALL), { text: 'No signal for a while', icon: 'debug-disconnect' });
+  assert.deepEqual(agentLine({ status: 'done', ...bash }, quiet), { text: 'Finished', icon: 'check', color: 'disabledForeground' });
+  assert.deepEqual(agentLine({ status: 'running', line: '  two\n lines ' }, ALL), { text: 'two lines', icon: 'tools' }, 'one line, a tool without a kind');
+  const stop = agentActivity('SubagentStop');
+  assert.deepEqual(stop, { line: undefined, lineKind: undefined });
 });

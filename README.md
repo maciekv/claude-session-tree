@@ -48,19 +48,21 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
   - dashed amber outline — no signal for a while (Claude Code may have stopped)
 
   Next to the title of a working session: what it is doing now, the same short line as a sub-agent's, a shell command by its description alone ("Run the tests", "Edit tree.ts"). Next to a waiting one: what it asks — "Allow? Write .env", "Question: Auth method" (the question's short header), "Plan to approve". It comes before the label: a narrow view cuts the end of the line, and the label still shows as the colour of the name. Turn off with `sessionTree.showSessionActivity`.
-- **Second line** — off by default: **… → Show Second Line** in the view (or `sessionTree.showSecondLine`). Each session then gets a row of its own right under its title, before its sub-agents, with the whole width of the view; the title keeps only the label. It says:
+- **Second line** — off by default: **… → View → Show Second Line** in the view (or `sessionTree.showSecondLine`). Each session then gets a row of its own right under its title, before its sub-agents, with the whole width of the view; the title keeps only the label. It says:
   - working: what it is doing now ("Edit tree.ts", "Run the tests"), "Thinking…" right after your prompt, or "A sub-agent is working" when only its agents are;
   - waiting, in orange: what it asks ("Allow? Write .env", "Question: Auth method", "Plan to approve"), or "A sub-agent is waiting for you";
   - finished or idle: the beginning of Claude's last reply, or "You: …" with your last prompt when there is no reply yet.
 
-  An icon tells what kind of thing it is: a shell command, an edit, a file read, a search, a web page, a sub-agent, an MCP tool; a permission, a question, a plan. A click opens the session. Sessions under **Older** have no second line. A session you collapse stays collapsed, also after a reload. The line follows the same privacy settings: what a session does only with `sessionTree.showSessionActivity`, the reply and the prompt only with `sessionTree.showConversationInTooltip` (otherwise the git branch). It puts conversation text in the tree, not just in a tooltip: turn it off on a shared screen.
-- **All projects** — off by default: **… → Show All Projects** in the view (or `sessionTree.showAllProjects`). The tree then has one row per project:
+  An icon tells what kind of thing it is: a shell command, an edit, a file read, a search, a web page, a sub-agent, an MCP tool; a permission, a question, a plan. A click opens the session. Sessions under **Older** have no second line.
+
+  Sub-agents get one too: their row keeps their description and kind, and the line under it says what the agent does now, what it asks (in orange), or — once it finished — what it did last, dimmed. Turn that part off with **… → View → Hide Second Line Under Sub-agents** (or `sessionTree.showSubagentSecondLine`): with many agents at once the tree gets tall. A session you collapse stays collapsed, also after a reload. The line follows the same privacy settings: what a session does only with `sessionTree.showSessionActivity`, the reply and the prompt only with `sessionTree.showConversationInTooltip` (otherwise the git branch). It puts conversation text in the tree, not just in a tooltip: turn it off on a shared screen.
+- **All projects** — off by default: **… → View → Show All Projects** in the view (or `sessionTree.showAllProjects`). The tree then has one row per project:
   - first this window's project, open, with its tree as before — folders, sessions, **Older** — all editable;
   - below it every other project with a session active within `sessionTree.recentDays` or with something going on (working, waiting for you, finished, no signal), in alphabetical order and collapsed. Quiet projects are left out.
 
   A project row looks like a folder: its counts ("1 waiting · 2 working") and, collapsed, the icon of the most urgent state inside. Under another project: its folders (names, colours, nesting) and its sessions with their labels, statuses, sub-agents and second line, as its own window shows them, but without **Older**. Other projects are read-only here: no drag and drop, no folder or label commands — only *Open Session* and *Copy Session ID*; change them in their own window. A session of another project never opens in this window (Claude would work in the wrong folder): that project's window comes to the front — VS Code opens it when it is not open — and opens the session once Claude Code has started there (a folder in Restricted Mode asks to be trusted first). <kbd>⌥⌘J</kbd>, the badge and the status bar counters then cover every project in the tree. It shows the titles of all your projects' sessions (and with the second line, conversation text): turn it off on a shared screen.
 - **Sub-agents** — when Claude starts agents (the Agent tool, workflows), the session opens up and shows them: what each one is for, its kind or workflow phase, what it is doing now ("Bash: Run the tests", "Edit tree.ts") and for how long. They have their own icon — one bubble with "typing" dots instead of the two bubbles of a session; one that needs your permission shows "?", finished ones get a grey check and fold away after a few minutes. Workflow and background agents stay listed until they really end, also after the session's turn is over. The session waits for you when one of its agents does, and works while one of them works. Turn off with `sessionTree.showSubagents`.
-- **Labels** — shown next to the session and as the colour of its name. Only the stages where something is happening are coloured: To do keeps the normal text colour, Done is dimmed, and orange / green are left to the live status. Every label can be renamed, recoloured or deleted (*Manage Labels…*); a new label asks for its colour.
+- **Labels** — shown next to the session and as the colour of its name. Only the stages where something is happening are coloured: To do keeps the normal text colour, Done is dimmed, and orange / green are left to the live status. Every label can be renamed, recoloured or deleted (*Manage Labels…*); a new label asks for its colour. Right click → **Label** sets one of the five default labels in one click, also on several selected sessions; your own labels (and a default one you renamed) are under *Other Label…* — VS Code builds menus from the extension's manifest, so it cannot list them by name there.
 - **Next session waiting for you** — questions and permission requests first, then finished sessions, longest waiting first. Press again for the next one.
 - Counters in the status bar and a badge on the activity bar icon when something needs you.
 
@@ -83,11 +85,11 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 
 | Where | Action |
 |---|---|
-| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh, … → Show / Hide Second Line, Show All Projects / Show Only This Project, Settings, Check Setup, Install / Remove hooks |
+| View title | 🔔 Next session waiting for you (only when something waits), New Claude Session, New Folder, Refresh; in **…**: **View** → Show / Hide Second Line, Show / Hide Second Line Under Sub-agents, Show / Hide Sub-agents, Show All Projects / Show Only This Project; Manage Labels…, Settings, Check Setup, Install / Remove hooks |
 | Keyboard | <kbd>⌥⌘J</kbd> / <kbd>Ctrl+Alt+J</kbd> — Go to Next Session Waiting for You |
 | Status bar counter | Click → next session waiting for you; tooltip lists them |
 | Folder (right click) | New Claude Session here, New Folder, Rename, Move to Folder…, Delete Folder |
-| Session (right click) | Open, Set Label…, Move to Folder…, Copy Session ID |
+| Session (right click) | Open, **Label** → To do / In progress / In review / Testing / Done, Other Label…, No Label, New Label…, Manage Labels…; Move to Folder…, Copy Session ID. The tag icon on the row opens the full label list |
 | This window's project row (All Projects) | New Claude Session, New Folder (at its top level) |
 | Session of another project (right click) | Open (in its window), Copy Session ID |
 | Drag & drop | Sessions and folders onto a folder or the empty area (top level) |
@@ -103,6 +105,7 @@ Remove the hooks any time: **… → Remove Claude Code Hooks** in the view.
 - `sessionTree.showSessionActivity` (true) — what a working session is doing and what a waiting one asks, next to its title (or on the second line).
 - `sessionTree.showSubagents` (true) — sub-agents under their session.
 - `sessionTree.showSecondLine` (false) — a second line under each session (see above); it shows conversation text, so turn it off if you share your screen.
+- `sessionTree.showSubagentSecondLine` (true) — with the second line on, a second line under each sub-agent too.
 - `sessionTree.showAllProjects` (false) — the sessions of every project in one tree (see above).
 - `sessionTree.animateWorkingTitle` (false) — the title of a working session blinks in changing colours.
 - `sessionTree.showStatusBar` (true)
