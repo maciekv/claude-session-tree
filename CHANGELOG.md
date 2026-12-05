@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1
+
+- **A new description** on the Marketplace and Open VSX: an animation of the tree at work and pictures of the second line, all projects, the Label menu and the tooltip, each feature in a few sentences. Everything in full detail (what is read and written, every command, Check Setup, limitations) moved to [docs/details.md](docs/details.md). No change to the extension itself.
+
 ## 0.12.0
 
 - **What a session is doing, next to its title.** A working session shows its current tool in the same short line as a sub-agent — "Edit tree.ts", "Run the tests" (a shell command by its description alone) — and a waiting one what it asks: "Allow? Write .env", "Question: Auth method" (only the question's short header), "Plan to approve". With several sessions at once you see which one to answer first without opening it. It comes before the label (a narrow view cuts the end; the label still colours the name) and goes when the turn ends. The same rules as for sub-agents: file names, not paths; a shell command's description or its program, never the command line; no search terms. Turn off with `sessionTree.showSessionActivity` (for a shared screen, together with `sessionTree.showSubagents`). The tooltip says it too ("Now: …").

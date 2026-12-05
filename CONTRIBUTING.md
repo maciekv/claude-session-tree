@@ -12,7 +12,7 @@ VSCODE_VERSION=1.90.0 npm run test:integration   # the oldest supported VS Code 
 npm run package               # → session-tree-for-claude-code-<version>.vsix
 npm run icons                 # regenerate media/ from scripts/icons.js + scripts/icon-palette.json
 npm run icon:png              # media/icon.png from scripts/marketplace-icon.svg (needs rsvg-convert: brew install librsvg)
-npm run screenshots           # docs/images/*.png: a throw-away VS Code with invented sessions (scripts/screenshots.js)
+npm run screenshots           # docs/images/*.png + demo.gif: a throw-away VS Code with invented sessions (scripts/screenshots.js; the GIF needs ffmpeg, or FFMPEG=/path/to/ffmpeg)
 code --install-extension session-tree-for-claude-code-<version>.vsix
 ```
 

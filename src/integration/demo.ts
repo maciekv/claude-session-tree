@@ -27,6 +27,8 @@ export interface DemoLayout {
   place: Record<string, string>;
   /** session title → label id */
   labels: Record<string, string>;
+  /** titles of finished sessions already looked at (quiet, not "finished — not seen yet") */
+  seen?: string[];
   sessions: number;
   /** file opened in the editor, relative to the workspace folder */
   open: string;
@@ -48,6 +50,7 @@ export async function run(): Promise<void> {
     for (const f of layout.folders) store.state.folders[f.id] = { name: f.name, parent: f.parent, ...(f.color ? { color: f.color } : {}) };
     for (const [title, folder] of Object.entries(layout.place)) store.state.placement[idOf(title)] = folder;
     for (const [title, label] of Object.entries(layout.labels)) store.state.labels[idOf(title)] = label;
+    for (const title of layout.seen ?? []) store.state.seen[idOf(title)] = Date.now();
     store.commit();
 
     const root = vscode.workspace.workspaceFolders![0].uri;
