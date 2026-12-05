@@ -255,7 +255,8 @@ export function describeAction(text: string, toolName?: string): string | undefi
  * short header, a permission by the tool and its file name or description. undefined: nothing to
  * show (a new prompt, the end of a turn). The permission-prompt notification that follows a
  * permission request a few seconds later names only the tool, in Claude Code's own words ("Claude
- * needs your permission to use Write"): the caller keeps the request's line when it saw it.
+ * needs your permission to use Write"): the caller keeps the request's line when it saw it
+ * (keepsRequestLine).
  */
 export function sessionActivity(text: string, ev: HookEvent): string | undefined {
   const at = text.indexOf('"tool_input"');
@@ -265,33 +266,64 @@ export function sessionActivity(text: string, ev: HookEvent): string | undefined
     const d = ev.toolName === 'Bash' && input ? field(input, 'description') : undefined;
     return d ? clip(d, 48) : describeAction(text, ev.toolName);
   };
+  // A question or a plan: what it asks, whichever event says so. Claude Code asks for both through
+  // its permission flow too, so a PermissionRequest for them follows the PreToolUse a moment later.
+  const asks = (name: string | undefined): string | undefined => {
+    if (name === 'AskUserQuestion') {
+      const header = input ? field(input, 'header') : undefined;
+      return header ? `Question: ${clip(header, 30)}` : 'Question';
+    }
+    return name === 'ExitPlanMode' ? 'Plan to approve' : undefined;
+  };
   switch (ev.event) {
     case 'PreToolUse':
-      if (ev.toolName === 'AskUserQuestion') {
-        const header = input ? field(input, 'header') : undefined;
-        return header ? `Question: ${clip(header, 30)}` : 'Question';
-      }
-      if (ev.toolName === 'ExitPlanMode') return 'Plan to approve';
-      return tool();
+      return asks(ev.toolName) ?? tool();
     case 'PostToolUse':
     case 'PostToolUseFailure':
       // answered: Claude goes on with the answer, not with the question
       if (ev.toolName === 'AskUserQuestion' || ev.toolName === 'ExitPlanMode') return undefined;
       return tool();
     case 'PermissionRequest': {
+      const q = ev.toolName ? asks(ev.toolName) : undefined;
+      if (q) return q;
       const a = tool();
       return a ? `Allow? ${a}` : undefined;
     }
     case 'Notification': {
       if (ev.notificationType === 'elicitation_dialog') return 'Asks for input';
       if (ev.notificationType !== 'permission_prompt') return undefined;
-      const tool = /permission to use (\S+)$/.exec(field(text, 'message') ?? '')?.[1];
+      const tool = permissionPromptTool(text);
+      // the notification has no input: a question without its header
+      const q = asks(tool);
+      if (q) return q;
       const mcp = tool ? /^mcp__(.+?)__(.+)$/.exec(tool) : null;
       return tool ? `Allow? ${clip(mcp ? `${mcp[1]}: ${mcp[2]}` : tool, 40)}` : 'Allow?';
     }
     default:
       return undefined;
   }
+}
+
+/** The tool a permission-prompt notification is about, in Claude Code's words ("Claude needs your permission to use Write"). */
+export function permissionPromptTool(text: string): string | undefined {
+  return /permission to use (\S+)$/.exec(field(text, 'message') ?? '')?.[1];
+}
+
+/** A permission request's line outlives the notification about it for this long at most. */
+export const REQUEST_LINE_KEEP_MS = 60_000;
+
+/**
+ * Does the permission-prompt notification keep the line of the permission request seen before it?
+ * It names only the tool, while the request's line has the file name or the command's description.
+ * Only when it is about that request: the same tool, asked a moment ago. A request that was not read
+ * in time (no folder watcher: the 20 s refresh sees only the latest event) is not taken for the one
+ * the notification is about — then the notification's own line.
+ */
+export function keepsRequestLine(prev: { event: string; tool?: string; at: number } | undefined, ev: HookEvent, text: string): boolean {
+  if (ev.event !== 'Notification' || ev.notificationType !== 'permission_prompt' || prev?.event !== 'PermissionRequest') return false;
+  if (ev.at - prev.at > REQUEST_LINE_KEEP_MS) return false;
+  const tool = permissionPromptTool(text);
+  return !tool || tool === prev.tool;
 }
 
 /**
@@ -319,25 +351,25 @@ export function toolKind(toolName: string | undefined): ActivityKind {
 
 /**
  * The kind of the line sessionActivity gives for the same event (keep the two in step); undefined
- * where it gives none.
+ * where it gives none. `text`: the event as written (a permission-prompt notification names its tool
+ * only in its message).
  */
-export function activityKind(ev: HookEvent): ActivityKind | undefined {
+export function activityKind(ev: HookEvent, text = ''): ActivityKind | undefined {
   // a tool event that names no tool gives no line either
   if (!ev.toolName && (ev.event === 'PreToolUse' || ev.event === 'PostToolUse' || ev.event === 'PostToolUseFailure' || ev.event === 'PermissionRequest')) return undefined;
+  const asks = (name: string | undefined): ActivityKind | undefined => (name === 'AskUserQuestion' ? 'question' : name === 'ExitPlanMode' ? 'plan' : undefined);
   switch (ev.event) {
     case 'PreToolUse':
-      if (ev.toolName === 'AskUserQuestion') return 'question';
-      if (ev.toolName === 'ExitPlanMode') return 'plan';
-      return toolKind(ev.toolName);
+      return asks(ev.toolName) ?? toolKind(ev.toolName);
     case 'PostToolUse':
     case 'PostToolUseFailure':
       if (ev.toolName === 'AskUserQuestion' || ev.toolName === 'ExitPlanMode') return undefined;
       return toolKind(ev.toolName);
     case 'PermissionRequest':
-      return 'permission';
+      return asks(ev.toolName) ?? 'permission';
     case 'Notification':
       if (ev.notificationType === 'elicitation_dialog') return 'input';
-      return ev.notificationType === 'permission_prompt' ? 'permission' : undefined;
+      return ev.notificationType === 'permission_prompt' ? asks(permissionPromptTool(text)) ?? 'permission' : undefined;
     default:
       return undefined;
   }

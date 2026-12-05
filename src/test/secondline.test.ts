@@ -12,7 +12,7 @@ const ALL: SecondLineOptions = { showActivity: true, showConversation: true, red
 function activity(event: string, extra: Record<string, unknown> = {}) {
   const text = JSON.stringify({ session_id: SID, hook_event_name: event, ...extra });
   const ev = parseHookPayload(text, 1)!;
-  return { action: sessionActivity(text, ev), actionKind: activityKind(ev) };
+  return { action: sessionActivity(text, ev), actionKind: activityKind(ev, text) };
 }
 
 test('second line: the kind of a tool by its name only', () => {
@@ -45,7 +45,12 @@ test('second line: every event that gives a line gives a kind, and the other way
     ['PostToolUse', { tool_name: 'AskUserQuestion', tool_input: {} }, undefined],
     ['PostToolUse', { tool_name: 'ExitPlanMode', tool_input: {} }, undefined],
     ['PermissionRequest', { tool_name: 'Write', tool_input: { file_path: '/x/.env' } }, 'permission'],
+    // Claude Code asks for a question and a plan through its permission flow as well
+    ['PermissionRequest', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which?', header: 'Auth method' }] } }, 'question'],
+    ['PermissionRequest', { tool_name: 'ExitPlanMode', tool_input: { plan: 'x' } }, 'plan'],
     ['Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }, 'permission'],
+    ['Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use AskUserQuestion' }, 'question'],
+    ['Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use ExitPlanMode' }, 'plan'],
     ['Notification', { notification_type: 'elicitation_dialog', message: 'x' }, 'input'],
     ['Notification', { notification_type: 'idle_prompt', message: 'Claude is waiting for your input' }, undefined],
     ['PreToolUse', {}, undefined],
@@ -103,6 +108,14 @@ test('second line: a waiting session shows what it asks, in orange', () => {
   const question = { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which login does the admin use?', header: 'Auth method' }] } };
   assert.deepEqual(wait('PreToolUse', question), { text: 'Question: Auth method', icon: 'question', color: 'charts.orange' }, 'the short header, never the question');
   assert.deepEqual(wait('PreToolUse', { tool_name: 'ExitPlanMode', tool_input: { plan: 'secret plan' } }), { text: 'Plan to approve', icon: 'checklist', color: 'charts.orange' });
+  // the permission request that follows them a moment later says the same (it stays while the session waits)
+  assert.deepEqual(wait('PermissionRequest', question), { text: 'Question: Auth method', icon: 'question', color: 'charts.orange' });
+  assert.deepEqual(wait('PermissionRequest', { tool_name: 'ExitPlanMode', tool_input: { plan: 'secret plan' } }), { text: 'Plan to approve', icon: 'checklist', color: 'charts.orange' });
+  assert.deepEqual(wait('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use AskUserQuestion' }), {
+    text: 'Question',
+    icon: 'question',
+    color: 'charts.orange',
+  });
   assert.deepEqual(wait('Notification', { notification_type: 'elicitation_dialog', message: 'x' }), { text: 'Asks for input', icon: 'comment', color: 'charts.orange' });
   assert.deepEqual(wait('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }), {
     text: 'Allow? Bash',

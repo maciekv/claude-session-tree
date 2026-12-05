@@ -25,6 +25,14 @@ export const REQUESTS_DIR = 'open';
 export const REQUEST_TTL_MS = 2 * 60_000;
 /** A published file of a project whose window is closed is removed after this long without a change. */
 export const PUBLISHED_TTL_MS = 90 * 24 * 3600_000;
+/** An open window writes its file again this often (its time), also when nothing changed. */
+export const HEARTBEAT_MS = 60_000;
+/**
+ * A window whose file is older than this is taken for closed, whatever its pid: a window that ended
+ * without closing (a crash, a forced quit, power loss) leaves its pid behind, and the system may give
+ * that number to another program.
+ */
+export const OPEN_STALE_MS = 3 * HEARTBEAT_MS;
 /** A published tree state is a few KB; anything far larger is not ours. */
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 /** Session ids, request ids: what Claude Code and this module make (UUIDs, hex). */
@@ -169,6 +177,14 @@ export function processAlive(pid: number | undefined): boolean {
   }
 }
 
+/**
+ * Is the window that published this file open (and does it take open requests)? Its process is there
+ * and its file was written lately (it writes it every HEARTBEAT_MS while open). Not this window.
+ */
+export function publishedOpen(p: { pid?: number; at: number }, now: number, ownPid: number = process.pid, alive: (pid: number) => boolean = processAlive): boolean {
+  return !!p.pid && p.pid !== ownPid && Math.abs(now - p.at) <= OPEN_STALE_MS && alive(p.pid);
+}
+
 /** The last segment of a path: the name of a project that published nothing. */
 export function nameFromPath(p: string): string {
   return p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
@@ -194,15 +210,28 @@ export interface ProjectGroup {
 }
 
 /**
+ * Which published copy is asked first for a folder: one whose window is open (it is the current
+ * state of that folder) before closed ones; among open ones the more specific (fewer folders: a
+ * folder open on its own before the same folder in a multi-root workspace — not by time, they
+ * write in turn); among closed ones the last written, then the more specific; then by key.
+ */
+export function comparePublished(a: PublishedProject & { open?: boolean }, b: PublishedProject & { open?: boolean }): number {
+  const open = Number(!!b.open) - Number(!!a.open);
+  if (open) return open;
+  if (!a.open && b.at !== a.at) return b.at - a.at;
+  return a.folders.length - b.folders.length || a.paths.length - b.paths.length || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+}
+
+/**
  * Which project each transcript folder belongs to — never two, so a session never shows twice:
- * this window's own folders first, then published projects (one with fewer folders first: a folder
- * open on its own is more specific than the same folder in a multi-root workspace; then by key),
- * then folders nobody published — joined to a published project that has their cwd open, else one
- * project per cwd. A folder whose cwd is open in this window is this window's (left out).
+ * this window's own folders first, then published projects (comparePublished: an open window's
+ * copy before a closed one's), then folders nobody published — joined to a published project that
+ * has their cwd open (again an open one first), else one project per cwd. A folder whose cwd is open
+ * in this window is this window's (left out).
  */
 export function groupDirs(
   own: { dirs: readonly string[]; paths: readonly string[] },
-  published: readonly PublishedProject[],
+  published: readonly (PublishedProject & { open?: boolean })[],
   found: readonly DirCandidate[],
   platform: string = process.platform,
 ): ProjectGroup[] {
@@ -210,7 +239,7 @@ export function groupDirs(
   const taken = new Set(own.dirs.map(dk));
   const ownPaths = new Set(own.paths.map((p) => normPath(p, platform)));
   const groups = new Map<string, ProjectGroup>();
-  const pubs = [...published].sort((a, b) => a.folders.length - b.folders.length || a.paths.length - b.paths.length || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const pubs = [...published].sort(comparePublished);
   for (const p of pubs) {
     if (groups.has(p.key)) continue;
     const g: ProjectGroup = { key: p.key, dirs: [], published: p };
@@ -393,7 +422,11 @@ export function claimRequests(dir: string, ownKey: string, now: number, owner = 
     if (!req || expired(req.at, now)) {
       // not a request, or one nobody took in time
       if (!req && !expired(mtime, now)) continue;
-      fs.rmSync(file, { force: true });
+      try {
+        fs.rmSync(file, { force: true });
+      } catch {
+        /* held by another program (a virus scanner): next time */
+      }
       continue;
     }
     if (req.project !== ownKey) continue;
@@ -405,7 +438,12 @@ export function claimRequests(dir: string, ownKey: string, now: number, owner = 
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') out.retry = true;
       continue;
     }
-    fs.rmSync(claimed, { force: true });
+    // ours now, whether or not the claimed file can be removed (cleanupRequests takes a leftover)
+    try {
+      fs.rmSync(claimed, { force: true });
+    } catch {
+      /* removed later */
+    }
     out.claimed.push(req);
   }
   return out;

@@ -121,7 +121,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   /** Rows of other projects, by kind, project and id. */
   private xNodes = new Map<string, Node>();
   private hashes = new Map<string, string>();
-  /** Folders of other projects collapsed or opened here (until a reload: their own window keeps that state). */
+  /** Folders of other projects as drawn here, then collapsed or opened here (until a reload: their own window keeps that state). */
   private xCollapsed = new Map<string, boolean>();
   /** The second line under each session (outside "Older"): its own row, so it gets the whole width. */
   private lineOn = secondLineSetting();
@@ -138,6 +138,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     agentSets: Map<Node, string>;
     agentRows: Map<Node, string>;
     lines: Map<Node, string>;
+    /** Each session row's id as drawn (entryRowId), by its entry key: a session whose id changed is selected again. */
+    rowIds: Map<string, string>;
   };
 
   constructor(
@@ -333,15 +335,12 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
    */
   setSecondLine(on: boolean): void {
     if (on === this.lineOn) return;
-    const before = new Map(this.sessionEntries().map((e) => [e.key, this.entryRowId(e)]));
     this.lineOn = on;
     // With the line off again, a row keeps the "agents" id only while it has agents: one drawn
     // anew without them must still switch ids with its first agent (see onStoreChange).
-    const after = this.sessionEntries();
-    this.agentRowIds = new Set(after.filter((e) => e.v.agents.length).map((e) => e.key));
-    const redrawn = after.filter((e) => before.has(e.key) && before.get(e.key) !== this.entryRowId(e)).map((e) => e.v.id);
-    this.onStoreChange(); // the layout key has the setting: a full refresh
-    this.switched.fire(redrawn); // a selected session row lost its selection with its id
+    this.agentRowIds = new Set(this.sessionEntries().filter((e) => e.v.agents.length).map((e) => e.key));
+    // the layout key has the setting: a full refresh; a selected session row whose id changed is selected again
+    this.onStoreChange();
   }
 
   /**
@@ -426,12 +425,25 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.viewState.isCollapsed(projectRowKey(this.hashOf(node.key)), !this.isOwnProject(node));
   }
 
-  /** A folder of another project: as its own window has it, unless it was opened or closed here. */
+  /** A folder of another project: as it was drawn here (see drawOtherFolder), else as its own window has it. */
   isOtherFolderCollapsed(project: string, id: string): boolean {
     const here = this.xCollapsed.get(`${project}\u0000${id}`);
     if (here !== undefined) return here;
     const p = this.otherOf(project);
     return p ? model.isCollapsed(p.state, id) : false;
+  }
+
+  /**
+   * The state a folder of another project is drawn with — kept from then on. VS Code applies it
+   * only to a row it has not drawn yet, then shows its own (the collapse / expand events keep it
+   * here); its window may change the folder meanwhile, and the icon, the tooltip and the re-select
+   * after a reveal must follow what this view shows.
+   */
+  private drawOtherFolder(project: string, id: string): boolean {
+    const key = `${project}\u0000${id}`;
+    let c = this.xCollapsed.get(key);
+    if (c === undefined) this.xCollapsed.set(key, (c = this.isOtherFolderCollapsed(project, id)));
+    return c;
   }
 
   /** Claude tab labels in this window; idle sessions that are open get a brighter icon. */
@@ -450,7 +462,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   /**
    * Re-renders the rows whose content changed though the sessions did not (a setting the rows
-   * depend on, e.g. showConversationInTooltip for the second line).
+   * depend on, e.g. showConversationInTooltip for the second line and the session rows' tooltips).
    */
   refreshChanged(): void {
     this.onStoreChange();
@@ -543,6 +555,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const containers = this.containerLayouts();
     const entries = this.sessionEntries();
     const options = this.lineOptions();
+    // The tooltip of a session row is made once, on the first hover, and kept until the row is drawn
+    // again: one that showed the conversation or the tool must go when the setting goes off.
+    const privacy = `${options.showConversation ? 'c' : ''}${options.showActivity ? 'a' : ''}`;
     // with the second line, what the session does is shown there, not on the session's row
     const rows = new Map<Node, string>();
     const lines = new Map<Node, string>();
@@ -550,17 +565,19 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const agentRows = new Map<Node, string>();
     for (const e of entries) {
       const v = e.v;
-      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}`);
+      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}`);
       if (e.line) lines.set(this.lineNodeOf(e), lineKey(secondLine(v, options)));
       agentSets.set(e.node, v.agents.map((a) => a.id).join(','));
       for (const a of v.agents) agentRows.set(this.agentNodeOf(e, a.id), `${a.status}\u0001${a.action ?? ''}\u0001${a.description}\u0001${a.phase ?? ''}`);
     }
     const folders = this.folderKeys();
     const prev = this.last;
-    this.last = { root, containers, rows, folders, agentSets, agentRows, lines };
+    const rowIds = new Map<string, string>();
+    this.last = { root, containers, rows, folders, agentSets, agentRows, lines, rowIds };
     this.pruneViewState(entries);
     if (!prev) {
       for (const e of entries) if (e.v.agents.length) this.agentRowIds.add(e.key);
+      for (const e of entries) rowIds.set(e.key, this.entryRowId(e));
       this.changed.fire();
       return;
     }
@@ -582,7 +599,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       else if (!this.allOn) whole = true;
     }
     const sessionsWithNewAgents = new Set<Node>();
-    const redrawn: string[] = [];
+    const redrawn = new Set<string>();
     for (const e of entries) {
       const set = agentSets.get(e.node) ?? '';
       const before = prev.agentSets.get(e.node) ?? '';
@@ -592,11 +609,20 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       if (set && !this.agentRowIds.has(e.key) && !e.line) {
         // its first agent: the row gets another id, so its parent draws it again
         this.agentRowIds.add(e.key);
-        redrawn.push(e.v.id);
+        redrawn.add(e.v.id);
         const parent = this.getParent(e.node);
         if (!parent) whole = true;
         else push(parent);
       } else push(e.node);
+    }
+    // Session rows drawn again under another id: its first agent (above), the second line turned on
+    // or off, or — with the line on — a session that went into "Older" or came out of it (its parent
+    // or the whole tree is drawn again for the move). VS Code drops the selection of such a row.
+    for (const e of entries) {
+      const id = this.entryRowId(e);
+      rowIds.set(e.key, id);
+      const before = prev.rowIds.get(e.key);
+      if (before !== undefined && before !== id) redrawn.add(e.v.id);
     }
     if (whole) {
       if (this.allOn) this.pruneOtherNodes();
@@ -613,7 +639,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       }
       if (nodes.length) this.changed.fire(nodes);
     }
-    if (redrawn.length) this.switched.fire(redrawn);
+    if (redrawn.size) this.switched.fire([...redrawn]);
   }
 
   /** Rows of projects that are no longer listed are forgotten (they come back as new rows). */
@@ -852,7 +878,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       const p = node.kind === 'xfolder' ? this.otherOf(node.project) : undefined;
       const state = node.kind === 'folder' ? this.store.state : p?.state;
       const f = state?.folders[node.id];
-      const collapsed = node.kind === 'folder' ? model.isCollapsed(this.store.state, node.id) : this.isOtherFolderCollapsed(node.project, node.id);
+      const collapsed = node.kind === 'folder' ? model.isCollapsed(this.store.state, node.id) : this.drawOtherFolder(node.project, node.id);
       const item = new vscode.TreeItem(f?.name ?? '?', collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
       const counts = node.kind === 'folder' ? this.folderCounts(node.id) : p && f ? this.otherFolderCounts(p, node.id) : countStatuses([]);
       item.id = node.kind === 'folder' ? `f:${node.id}` : `${this.prefixOf(node.project)}f:${node.id}`;
@@ -882,6 +908,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       const item = this.sessionItem(node, node.id, v, this.lineOn, this.isOtherSessionCollapsed(node.id));
       if (v?.agents.length && e) this.agentRowIds.add(e.key);
       item.id = e ? this.entryRowId(e) : `${this.prefixOf(node.project)}s:${node.id}`;
+      if (e) this.last?.rowIds.set(e.key, item.id); // as drawn: a later change of it is a re-select
       item.contextValue = OTHER_CONTEXT.session;
       return item;
     }
@@ -890,6 +917,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const item = this.sessionItem(node, node.id, v, line, this.isSessionCollapsed(node.id));
     if (v?.agents.length) this.agentRowIds.add(node.id);
     item.id = this.rowId(node.id, line);
+    if (v) this.last?.rowIds.set(node.id, item.id); // as drawn: a later change of it is a re-select
     item.contextValue = 'session';
     return item;
   }
@@ -1028,7 +1056,10 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
     md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.viaAgents ? ' — in a sub-agent' : ''}`);
-    if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${agoText(v.event.at)} (${v.event.event}${v.event.toolName ? `: ${escapeMd(v.event.toolName)}` : ''})`);
+    // the tool only with showSessionActivity (the event alone says nothing about what is done)
+    const showActivity = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showSessionActivity', true);
+    const tool = showActivity && v.event?.toolName ? `: ${escapeMd(v.event.toolName)}` : '';
+    if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${agoText(v.event.at)} (${v.event.event}${tool})`);
     md.appendMarkdown('\n\n');
     // (with the second line it stands right below; this tooltip is not drawn again when it changes)
     if (v.action && !line) md.appendMarkdown(`Now: ${escapeMd(v.action)}\n\n`);

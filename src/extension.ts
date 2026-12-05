@@ -18,10 +18,24 @@ import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
 const CLAUDE_NEW_SESSION = 'claude-vscode.editor.open';
+const CLAUDE_EXTENSION = 'anthropic.claude-code';
 const PROMPT_DISMISSED_KEY = 'sessionTree.hooksPromptDismissed';
+/** How long a window waits for Claude Code to start before it says it cannot open a session another window asked for. */
+const CLAUDE_START_MS = 30_000;
+/** The same when Claude Code is not installed or not enabled here: its command is not coming, the message comes sooner. */
+const CLAUDE_MISSING_MS = 10_000;
+/** A session asked for while the folder is not trusted opens when it is trusted within this time. */
+const TRUST_WAIT_MS = 5 * 60_000;
 
-/** Opens a session tab; tests swap it so nothing leaves the test instance. */
-let openSession: (id: string) => Promise<void> = openClaudeSession;
+/**
+ * Opens a session tab; tests swap it so nothing leaves the test instance. `requested`: another
+ * window asked this one to open it (sessionTree.showAllProjects).
+ */
+let openSession: (id: string, requested?: boolean) => Promise<void> = openClaudeSession;
+/** Opens Claude Code's public link to a session (vscode.env.openExternal); tests swap it to see that nothing is opened that way. */
+let openLink: (uri: vscode.Uri) => Thenable<boolean> = (uri) => vscode.env.openExternal(uri);
+/** A session another window asked for while this folder was not trusted (Claude Code does not run then). */
+let untrustedRequest: { id: string; at: number } | undefined;
 /**
  * Brings the window of another project to the front, or opens one (sessionTree.showAllProjects).
  * vscode.openFolder looks for a window that has this folder or workspace file open before it looks
@@ -46,10 +60,12 @@ export interface Api {
   viewState: ViewStateStore;
   /** The other windows' projects (sessionTree.showAllProjects). */
   hub: ProjectHub;
-  /** For tests only. */
-  setOpener(fn: (id: string) => Promise<void>): void;
+  /** For tests only (none: the real one again). */
+  setOpener(fn?: (id: string) => Promise<void>): void;
   /** For tests only: what shows another project's window. */
   setWindowOpener(fn: (uri: vscode.Uri) => Promise<void>): void;
+  /** For tests only: what opens Claude Code's public link (none: the real one again). */
+  setLinkOpener(fn?: (uri: vscode.Uri) => Thenable<boolean>): void;
 }
 
 export function activate(ctx: vscode.ExtensionContext): Api {
@@ -174,9 +190,18 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     hub.onDidRequestOpen((requests) => {
       for (const r of requests) {
         log.info('Opening a session another window asked for');
-        if (store.get(r.session)) store.markSeen([r.session]);
-        void openSession(r.session);
+        // seen once the store has it: a window that starts takes the request before its first listing
+        void Promise.resolve().then(() => {
+          if (store.get(r.session)) store.markSeen([r.session]);
+        });
+        void openSession(r.session, true);
       }
+    }),
+    // a session asked for in Restricted Mode: Claude Code starts once the folder is trusted
+    vscode.workspace.onDidGrantWorkspaceTrust(() => {
+      const r = untrustedRequest;
+      untrustedRequest = undefined;
+      if (r && Date.now() - r.at < TRUST_WAIT_MS) void openSession(r.id, true);
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       // first: the store's refresh below then compares against the tree with or without the line
@@ -695,10 +720,11 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     }
   }
 
+  // A window opened to show a session of its project: the request is waiting for it. Taken before
+  // the first listing, which takes a while with many projects (the window that asked is waiting).
+  hub.claimNow();
   store.start();
   updateChrome();
-  // a window opened to show a session of its project: the request is waiting for it
-  hub.claimNow();
   log.info(
     `Started ${ctx.extension.packageJSON.version}: ${store.transcriptDirs.length} folder(s), ${store.all().length} session(s), live status ${hooksOn ? 'on' : 'off (hooks not installed)'}`,
   );
@@ -726,10 +752,13 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     viewState,
     hub,
     setOpener: (fn) => {
-      openSession = fn;
+      openSession = fn ?? openClaudeSession;
     },
     setWindowOpener: (fn) => {
       openWindow = fn;
+    },
+    setLinkOpener: (fn) => {
+      openLink = fn ?? ((uri) => vscode.env.openExternal(uri));
     },
   };
 }
@@ -817,21 +846,72 @@ function checkHooks(): boolean {
   }
 }
 
-/** Opens (or focuses, when already open) a Claude Code session tab. */
-async function openClaudeSession(id: string): Promise<void> {
-  const all = await vscode.commands.getCommands(true);
-  if (all.includes(CLAUDE_OPEN_SESSION)) {
-    try {
-      await vscode.commands.executeCommand(CLAUDE_OPEN_SESSION, id);
-      return;
-    } catch {
-      /* fall back to the public link below */
-    }
+/**
+ * Opens (or focuses, when already open) a Claude Code session tab in this window. A session another
+ * window asked for (`requested`) opens only through Claude Code's command (openRequestedSession).
+ */
+async function openClaudeSession(id: string, requested = false): Promise<void> {
+  if (requested) return openRequestedSession(id);
+  try {
+    // Claude Code contributes the command: VS Code starts it for the call when it has not started yet
+    await vscode.commands.executeCommand(CLAUDE_OPEN_SESSION, id);
+    return;
+  } catch {
+    /* not installed, not enabled here, or it failed: the public link below */
   }
-  const uri = vscode.Uri.parse(`${vscode.env.uriScheme}://anthropic.claude-code/open?session=${encodeURIComponent(id)}`);
-  const ok = await vscode.env.openExternal(uri);
+  let uri = vscode.Uri.parse(`${vscode.env.uriScheme}://anthropic.claude-code/open?session=${encodeURIComponent(id)}`);
+  try {
+    // tied to this window (VS Code adds its id to the link): a plain one goes to the window in front
+    uri = await vscode.env.asExternalUri(uri);
+  } catch {
+    /* the plain link */
+  }
+  const ok = await openLink(uri);
   if (!ok) void vscode.window.showErrorMessage('Could not open the session — is Claude Code for VS Code installed?');
 }
+
+/**
+ * A session another window asked this one to open: only through Claude Code's command, waited for.
+ * This window may have just been opened for it, and Claude Code registers its command only once it
+ * has started; its public link instead would go to the window in front — maybe the one that asked
+ * (Claude would work in the wrong folder) — and VS Code asks before it opens such a link. Without
+ * Claude Code here (Restricted Mode, not installed), a message says why.
+ */
+async function openRequestedSession(id: string): Promise<void> {
+  if (!vscode.workspace.isTrusted) {
+    untrustedRequest = { id, at: Date.now() };
+    const pick = await vscode.window.showWarningMessage(
+      'Session Tree: trust this folder to open the Claude session another window asked for — Claude Code does not run in Restricted Mode.',
+      'Manage Workspace Trust',
+    );
+    if (pick) void vscode.commands.executeCommand('workbench.trust.manage');
+    return;
+  }
+  const claude = vscode.extensions.getExtension(CLAUDE_EXTENSION);
+  if (claude && !claude.isActive) await within(Promise.resolve(claude.activate()).then(undefined, () => undefined), CLAUDE_START_MS);
+  const deadline = Date.now() + (claude ? CLAUDE_START_MS : CLAUDE_MISSING_MS);
+  while (!(await vscode.commands.getCommands(true)).includes(CLAUDE_OPEN_SESSION)) {
+    if (Date.now() >= deadline) {
+      void vscode.window.showWarningMessage(
+        claude
+          ? 'Session Tree: Claude Code did not start in this window, so the session another window asked for could not open. Open it from the Claude Code panel.'
+          : 'Session Tree: Claude Code for VS Code is not installed or not enabled in this window, so the session another window asked for could not open.',
+      );
+      return;
+    }
+    await sleep(250);
+  }
+  try {
+    await vscode.commands.executeCommand(CLAUDE_OPEN_SESSION, id);
+  } catch {
+    void vscode.window.showWarningMessage('Session Tree: Claude Code could not open the session another window asked for. Open it from the Claude Code panel.');
+  }
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Waits for a promise, but not longer than `ms`. */
+const within = (p: Promise<unknown>, ms: number): Promise<unknown> => Promise.race([p, sleep(ms)]);
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

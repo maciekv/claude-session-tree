@@ -8,6 +8,7 @@ import * as model from '../core/model';
 import {
   claimRequests,
   cleanupRequests,
+  comparePublished,
   compareProjects,
   displayNames,
   folderProjectKey,
@@ -15,12 +16,14 @@ import {
   hashKey,
   normPath,
   parsePublished,
+  OPEN_STALE_MS,
   parseRequest,
   processAlive,
   projectKey,
   projectListed,
   PublishedProject,
   publishedBody,
+  publishedOpen,
   readPublished,
   REQUEST_TTL_MS,
   requestFile,
@@ -157,6 +160,39 @@ test('projects: every transcript folder belongs to one project — this window f
   assert.deepEqual(win, []);
 });
 
+test('projects: an open window\'s copy takes a folder before a closed one\'s, whatever is more specific', () => {
+  const own = { dirs: ['-w-shop-app'], paths: ['/w/shop-app'] };
+  // /w/app was once open on its own (that window is closed now); today it is part of the open workspace W
+  const closedApp = { ...pub({ key: 'f:/w/app', folders: ['file:///w/app'], paths: ['/w/app'], dirs: ['-w-app'], at: 500 }), open: false };
+  const openW = { ...pub({ key: 'w:/w/W.code-workspace', folders: ['file:///w/app', 'file:///w/lib'], paths: ['/w/app', '/w/lib'], dirs: ['-w-app', '-w-lib'], at: 100 }), open: true };
+  const found = [{ dir: '-w-app-2', cwd: '/w/app' }];
+  for (const order of [[closedApp, openW], [openW, closedApp]]) {
+    const g = new Map(groupDirs(own, order, found, 'linux').map((x) => [x.key, x.dirs]));
+    assert.deepEqual(g.get('w:/w/W.code-workspace'), ['-w-app', '-w-lib', '-w-app-2'], 'the open workspace takes the folder, and a cwd it has open');
+    assert.deepEqual(g.get('f:/w/app'), [], 'the closed copy gets nothing another window has open');
+  }
+  // two open windows: the more specific one (the folder on its own), not the one that wrote last
+  const openApp = { ...closedApp, open: true, at: 50 };
+  assert.deepEqual(new Map(groupDirs(own, [openW, openApp], [], 'linux').map((x) => [x.key, x.dirs])).get('f:/w/app'), ['-w-app']);
+  assert.ok(comparePublished(openApp, { ...openApp, at: 999 }) === 0, 'open windows are not ranked by time (they write in turn)');
+  // two closed copies: the one written last
+  const closedW = { ...openW, open: false, at: 900 };
+  assert.deepEqual(new Map(groupDirs(own, [closedApp, closedW], [], 'linux').map((x) => [x.key, x.dirs])).get('w:/w/W.code-workspace'), ['-w-app', '-w-lib']);
+  assert.deepEqual(new Map(groupDirs(own, [{ ...closedApp, at: 999 }, closedW], [], 'linux').map((x) => [x.key, x.dirs])).get('f:/w/app'), ['-w-app']);
+});
+
+test('projects: a window counts as open while its process runs and it keeps writing its file', () => {
+  const now = 10_000_000;
+  const alive = () => true;
+  assert.equal(publishedOpen({ pid: 4242, at: now - 1000 }, now, 1, alive), true);
+  assert.equal(publishedOpen({ pid: 4242, at: now - OPEN_STALE_MS - 1 }, now, 1, alive), false, 'it stopped writing: it ended without closing, the pid may be another program now');
+  assert.equal(publishedOpen({ pid: 4242, at: now + OPEN_STALE_MS + 1 }, now, 1, alive), false, 'nor a time far ahead');
+  assert.equal(publishedOpen({ pid: 4242, at: now }, now, 1, () => false), false, 'its process is gone');
+  assert.equal(publishedOpen({ at: now }, now, 1, alive), false, 'closed: no pid');
+  assert.equal(publishedOpen({ pid: 1, at: now }, now, 1, alive), false, 'this window');
+  assert.equal(publishedOpen({ pid: process.pid, at: Date.now() }, Date.now(), process.pid + 1), true, 'a real process');
+});
+
 test('projects: listed only with recent activity or something going on; shown without "Older"', () => {
   const cutoff = 1000;
   assert.equal(projectListed([{ status: 'idle', lastActivity: 999 }], cutoff), false);
@@ -229,6 +265,33 @@ test('requests: only the window of the project takes it; written whole; a garbag
   assert.ok(!fs.existsSync(path.join(dir, 'junk.json')), 'old: dropped');
   assert.equal(parseRequest({ v: 1, id: 'a', project: 'p', session: 'x y', at: 1 }), undefined, 'a session id is an id');
   assert.equal(parseRequest({ v: 1, id: 'a', project: 'p', session: 's', at: '1' }), undefined);
+});
+
+test('requests: a file that cannot be removed does not stop the claim (a virus scanner holds it)', () => {
+  const dir = tmp();
+  const now = Date.now();
+  // an old "request" that is a folder: removing it fails
+  fs.mkdirSync(path.join(dir, '0-old.json'));
+  fs.utimesSync(path.join(dir, '0-old.json'), (now - REQUEST_TTL_MS - 5000) / 1000, (now - REQUEST_TTL_MS - 5000) / 1000);
+  const id = writeRequest(dir, 'f:/w/billing', 'sess-1', now);
+  // the claimed file is held: renamed (ours), not removed
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const nodeFs = require('fs') as typeof fs;
+  const rm = nodeFs.rmSync;
+  nodeFs.rmSync = ((p: fs.PathLike, o?: fs.RmOptions) => {
+    if (String(p).includes('.claimed-')) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return rm(p, o);
+  }) as typeof fs.rmSync;
+  let r: ReturnType<typeof claimRequests>;
+  try {
+    r = claimRequests(dir, 'f:/w/billing', now);
+  } finally {
+    nodeFs.rmSync = rm;
+  }
+  assert.deepEqual(r.claimed.map((x) => x.id), [id], 'taken all the same: it is opened');
+  assert.equal(requestPending(dir, id), false);
+  assert.ok(fs.readdirSync(dir).some((n) => n.includes('.claimed-')), 'the claimed file is left');
+  assert.equal(cleanupRequests(dir, now + REQUEST_TTL_MS + 60_000), 1, '…and goes with the leftovers');
 });
 
 test('requests: one older than two minutes is dropped by any window, also one from the future', () => {

@@ -494,6 +494,47 @@ test('store: what a session does comes with its kind; the reply of a finished on
   s.dispose();
 });
 
+test('store: a notification keeps only its own request\'s line; a question asked through the permission flow stays a question', () => {
+  const e = setup();
+  const now = Date.now();
+  e.session(now - 60_000);
+  const event = path.join(e.state, `${SID}.json`);
+  const hook = (payload: Record<string, unknown>, at: number) => {
+    fs.writeFileSync(event, JSON.stringify({ session_id: SID, ...payload }));
+    e.touch(event, at);
+  };
+  const row = (s: InstanceType<typeof SessionStore>) => [s.get(SID)?.status, s.get(SID)?.action, s.get(SID)?.actionKind];
+  const s = e.store();
+  hook({ hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: { file_path: '/x/.env' } }, now - 40_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? Write .env', 'permission']);
+  // approved; a later request (Bash) was not read in time — the notification about it is the latest event
+  hook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }, now - 30_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? Bash', 'permission'], 'not the earlier request, which was answered');
+  // a request of the same tool, but long ago: not the one the notification is about
+  hook({ hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: { file_path: '/x/.env' } }, now - 200_000);
+  s.refresh();
+  hook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use Write' }, now - 20_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Allow? Write', 'permission']);
+  // a question: PreToolUse, then Claude Code's permission request for it, then its notification
+  const question = { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Which login?', header: 'Auth method' }] } };
+  hook({ hook_event_name: 'PreToolUse', ...question }, now - 12_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Question: Auth method', 'question']);
+  hook({ hook_event_name: 'PermissionRequest', ...question }, now - 11_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Question: Auth method', 'question'], 'not "Allow? AskUserQuestion"');
+  hook({ hook_event_name: 'Notification', notification_type: 'permission_prompt', message: 'Claude needs your permission to use AskUserQuestion' }, now - 8_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Question: Auth method', 'question'], 'the header stays while it waits');
+  hook({ hook_event_name: 'PermissionRequest', tool_name: 'ExitPlanMode', tool_input: { plan: 'x' } }, now - 5_000);
+  s.refresh();
+  assert.deepEqual(row(s), ['waiting', 'Plan to approve', 'plan']);
+  s.dispose();
+});
+
 test('store: no action and no kind with showSessionActivity off', () => {
   const e = setup();
   const now = Date.now();
@@ -666,5 +707,86 @@ test('store, all projects: a session opened from here counts as seen at once; a 
   s.refresh();
   assert.equal(s.lookup(OTHER(12))?.status, 'running', 'its first hook event lists it at once');
   assert.ok(s.others().some((p) => p.name === 'edge-proxy'));
+  s.dispose();
+});
+
+test('store, all projects: a transcript that cannot show is not read (a project\'s old loose sessions)', () => {
+  const e = allProjects();
+  const cwd = path.join(e.root, 'billing-service');
+  const dir = e.project(cwd, [
+    { n: 20, title: 'Now', ago: 60_000 },
+    { n: 21, title: 'Old, loose', ago: 30 * DAY },
+    { n: 22, title: 'Old, in a folder', ago: 30 * DAY },
+    { n: 23, title: 'Old, waiting', ago: 30 * DAY },
+    { n: 24, title: 'Old, finished and seen', ago: 30 * DAY },
+  ]);
+  e.hook(dir, 23, 'PermissionRequest', 20 * DAY);
+  e.hook(dir, 24, 'Stop', 20 * DAY);
+  const state = model.emptyState();
+  state.folders.fb = { name: 'Backlog', parent: null };
+  state.placement[OTHER(22)] = 'fb';
+  state.seen[OTHER(24)] = e.now;
+  e.published.push({ v: 1, key: `f:${cwd}`, name: 'billing-service', folders: [`file://${cwd}`], paths: [cwd], dirs: [path.basename(dir)], state, at: 1, open: false });
+  // a project that published nothing: named from its newest transcripts, the old ones are not read
+  const docs = path.join(e.root, 'docs-site');
+  const docsDir = e.project(docs, [{ n: 30, title: 'Guide', ago: 60_000 }, ...Array.from({ length: 8 }, (_, i) => ({ n: 31 + i, title: `Old ${i}`, ago: (40 + i) * DAY }))]);
+  const s = e.store();
+  const read: string[] = [];
+  const cache = (s as any).transcripts;
+  const realRead = cache.read.bind(cache);
+  cache.read = (file: string) => {
+    read.push(path.basename(file, '.jsonl'));
+    return realRead(file);
+  };
+  s.refresh();
+  const billing = s.others().find((p) => p.name === 'billing-service')!;
+  assert.deepEqual([...billing.sessions.keys()].sort(), [OTHER(20), OTHER(22), OTHER(23)], 'what shows: as before');
+  assert.equal(billing.sessions.get(OTHER(23))?.status, 'waiting');
+  assert.ok(!read.includes(OTHER(21)), 'an old loose session is not read');
+  assert.ok(!read.includes(OTHER(24)), 'nor one finished and seen long ago');
+  for (const n of [20, 22, 23]) assert.ok(read.includes(OTHER(n)), `read: ${n}`);
+  const docsProject = s.others().find((p) => p.name === 'docs-site')!;
+  assert.deepEqual([...docsProject.sessions.keys()], [OTHER(30)]);
+  assert.ok(read.filter((id) => fs.existsSync(path.join(docsDir, `${id}.jsonl`))).length <= 1, `only the newest transcript of docs-site: ${read.join(', ')}`);
+  // nothing changed: no change event (a refresh that is not one redraws rows)
+  let fired = 0;
+  s.onDidChange(() => fired++);
+  s.refresh();
+  (s as any).othersListedAt = 0; // the next one lists the folders again, as the 20 s tick does
+  s.refresh();
+  assert.equal(fired, 0, 'no change on a refresh, nor on a full listing');
+  // the old loose one gets a hook event (a prompt): read and shown at once
+  read.length = 0;
+  e.hook(dir, 21, 'UserPromptSubmit', 0);
+  s.refresh();
+  assert.equal(s.lookup(OTHER(21))?.status, 'running');
+  assert.ok(read.includes(OTHER(21)));
+  s.dispose();
+});
+
+test('store, all projects: a folder belongs to the window that has it open, not to an old copy of a closed one', () => {
+  const e = allProjects();
+  const cwd = path.join(e.root, 'billing-service');
+  const lib = path.join(e.root, 'billing-lib');
+  const dir = e.project(cwd, [{ n: 40, title: 'Fix invoices', ago: 60_000 }]);
+  e.hook(dir, 40, 'Stop', 30_000);
+  // billing-service was once open on its own (that window is closed); now it is in the open workspace "billing"
+  const closed = model.emptyState();
+  closed.folders.fo = { name: 'Old folder', parent: null };
+  closed.placement[OTHER(40)] = 'fo';
+  const open = model.emptyState();
+  open.folders.fn = { name: 'Current folder', parent: null };
+  open.placement[OTHER(40)] = 'fn';
+  open.seen[OTHER(40)] = e.now;
+  const ws = path.join(e.root, 'billing.code-workspace');
+  e.published.push({ v: 1, key: `f:${cwd}`, name: 'billing-service', folders: [`file://${cwd}`], paths: [cwd], dirs: [path.basename(dir)], state: closed, at: e.now - DAY, open: false });
+  e.published.push({ v: 1, key: `w:${ws}`, name: 'billing (Workspace)', workspaceFile: `file://${ws}`, folders: [`file://${cwd}`, `file://${lib}`], paths: [cwd, lib], dirs: [path.basename(dir), encodeProjectPath(lib)], state: open, at: e.now, open: true });
+  const s = e.store();
+  s.refresh();
+  const p = s.projectOf(OTHER(40))!;
+  assert.equal(p.key, `w:${ws}`, 'the open workspace');
+  assert.equal(s.lookup(OTHER(40))?.folderId, 'fn', 'its folders');
+  assert.equal(s.lookup(OTHER(40))?.status, 'idle', 'seen there');
+  assert.deepEqual(p.target, { uri: `file://${ws}` }, 'a click shows that window, not a new one on the folder');
   s.dispose();
 });

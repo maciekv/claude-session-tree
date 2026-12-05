@@ -802,6 +802,29 @@ export async function run(): Promise<void> {
       assert.equal(tip.value, 'Allow? Bash\n\nClick to open the session.');
       step('second line: on with the command, the first child of every session outside "Older", what it does / asks / answered');
 
+      // A session that leaves "Older" (moved into a folder, or working again) gets the line and with it
+      // another row id; one that goes back loses it. VS Code drops the selection of such a row: it comes back.
+      {
+        const dNode = provider.sessionNode(d.id);
+        const dSelected = () => api.view.selection.length === 1 && api.view.selection[0] === dNode;
+        await api.view.reveal(dNode, { select: true, focus: false }); // opens "Older"
+        await until(dSelected, 'Session D selected under "Older"');
+        assert.equal(provider.getTreeItem(dNode).id, `s:${d.id}`);
+        model.placeSession(store.state, d.id, work);
+        store.commit();
+        assert.equal(provider.getTreeItem(dNode).id, `s:${d.id}:line`, 'out of "Older": the row with the line');
+        await sleep(800); // the whole tree is drawn again (the setting is off: no projects)
+        await until(dSelected, 'Session D still selected in its folder', 5000);
+        model.placeSession(store.state, d.id, null);
+        store.commit();
+        assert.ok(olderIds().has(d.id), 'back under "Older"');
+        await sleep(800);
+        await until(dSelected, 'Session D still selected back under "Older"', 5000);
+        await api.view.reveal(cNode, { select: true, focus: false });
+        await until(() => api.view.selection.length === 1 && api.view.selection[0] === cNode, 'Session C selected again');
+      }
+      step('second line: a session going into or out of "Older" keeps its selection (its row id changes)');
+
       // a click on the line opens its session; a drop onto it is a drop onto its session; it is not dragged
       const opened: string[] = [];
       api.setOpener(async (id) => {
@@ -852,22 +875,30 @@ export async function run(): Promise<void> {
       assert.equal(provider.getTreeItem(provider.sessionNode(s.id)).description, '', 'the session row stays as it was');
       step('second line: thinking, then the tool; a change of it redraws that line row only');
 
-      // privacy settings apply to the line at once
+      // privacy settings apply to the line at once, and to the session rows' tooltips: VS Code keeps a
+      // tooltip it has shown until its row is drawn again
+      const tipOf = (id: string) => String((provider.resolveTreeItem(provider.getTreeItem(provider.sessionNode(id)), provider.sessionNode(id)).tooltip as vscode.MarkdownString).value);
+      assert.match(tipOf(c.id), /\*\*You:\*\* hello/);
+      assert.match(tipOf(b.id), /\(PermissionRequest: Bash\)/);
       treeEvents.length = 0;
       await cfg().update('showConversationInTooltip', false, vscode.ConfigurationTarget.Global);
-      await until(() => firedFor(provider.lineNode(c.id)), 'the line redrawn when the conversation is hidden', 5000);
+      await until(() => firedFor(provider.sessionNode(c.id)), 'the session row (its tooltip, its line) drawn again when the conversation is hidden', 5000);
       assert.deepEqual([lineItem(c.id).label, iconId(lineItem(c.id))], ['—', 'blank'], 'no prompt, no reply (no branch known)');
-      assert.ok(!treeEvents.some((e) => e === undefined), 'only lines redrawn');
+      assert.ok(!tipOf(c.id).includes('hello'), 'nor in the tooltip');
+      assert.ok(firedFor(provider.sessionNode(b.id)), 'every session row (each had a tooltip with the conversation)');
+      assert.ok(!treeEvents.some((e) => e === undefined), 'no full refresh');
       await cfg().update('showConversationInTooltip', undefined, vscode.ConfigurationTarget.Global);
       await until(() => lineItem(c.id).label === 'You: hello', 'the prompt again', 5000);
       treeEvents.length = 0;
       await cfg().update('showSessionActivity', false, vscode.ConfigurationTarget.Global);
-      await until(() => firedFor(provider.lineNode(b.id)), "the line redrawn when what sessions do is hidden", 5000);
+      await until(() => firedFor(provider.sessionNode(b.id)), 'the session row drawn again when what sessions do is hidden', 5000);
       assert.equal(lineItem(b.id).label, 'Waiting for you');
       assert.equal(lineItem(s.id).label, 'Thinking…');
+      assert.ok(!tipOf(b.id).includes('Bash') && /\(PermissionRequest\)/.test(tipOf(b.id)), 'the tooltip names the event, not the tool');
+      assert.ok(!treeEvents.some((e) => e === undefined), 'no full refresh');
       await cfg().update('showSessionActivity', undefined, vscode.ConfigurationTarget.Global);
       await until(() => lineItem(b.id).label === 'Allow? Bash', 'what it asks again', 5000);
-      step('second line: showConversationInTooltip and showSessionActivity off hide its text at once');
+      step('second line: showConversationInTooltip and showSessionActivity off hide its text at once, and the tooltips\' text');
 
       // collapsing a session row is remembered (apart from the tree state), also over a whole redraw
       await vscode.commands.executeCommand('sessionTree.view.focus');
@@ -996,6 +1027,17 @@ export async function run(): Promise<void> {
       assert.deepEqual(hub.activity, { watchers: 0, timer: false }, 'nothing watched, no timer while off');
       const countsOff = store.counts();
       const rootOff = provider.getChildren();
+      // sessions opened here and windows shown: recorded (they would open real ones)
+      const opened: string[] = [];
+      const windows: string[] = [];
+      api.setOpener(async (id) => {
+        opened.push(id);
+      });
+      api.setWindowOpener(async (uri) => {
+        windows.push(uri.toString());
+      });
+      // a request for this window's project that waits while the mode is off: taken once it is on
+      writeRequest(hub.requestsDir!, store.ownProject!.key, c.id, Date.now());
 
       // on with the command: one full refresh, this window's project first, then the others alphabetically;
       // a selected session row (it gets a new parent) is selected again
@@ -1013,6 +1055,8 @@ export async function run(): Promise<void> {
       assert.equal(treeEvents.filter((e) => e === undefined).length, 1, 'turning it on: one full refresh');
       await until(cSelected, 'Session C still selected under its project', 5000);
       assert.deepEqual(hub.activity, { watchers: 2, timer: true }, 'on: the shared folders are watched');
+      await until(() => opened.includes(c.id), 'the request that waited is taken when the mode is turned on', 5000);
+      opened.length = 0;
       const own = provider.ownProjectNode()!;
       const root = provider.getChildren();
       assert.deepEqual(root.map((n) => n.kind), ['setup', 'project', 'project', 'project', 'project'], 'the setup row stays on top');
@@ -1094,17 +1138,38 @@ export async function run(): Promise<void> {
       assert.deepEqual(published.dirs, store.transcriptDirs.map((d) => path.basename(d)));
       assert.ok(published.state.folders[work], 'its folders');
       if (process.platform !== 'win32') assert.equal(fs.statSync(ownFile).mode & 0o777, 0o600, 'readable only by the user');
-      step('all projects: this window publishes its project (folders, labels, seen, transcript folders) for the other windows');
+      // written again after each change here
+      model.placeSession(store.state, c.id, work);
+      store.commit();
+      await until(() => readPublished(ownFile)?.state.placement[c.id] === work, 'a move published for the others', 5000);
+      model.placeSession(store.state, c.id, null);
+      store.commit();
+      await until(() => readPublished(ownFile)?.state.placement[c.id] === undefined, 'and the move back', 5000);
+      step('all projects: this window publishes its project (folders, labels, seen, transcript folders) for the other windows, after each change');
+
+      // a change billing-service's window publishes shows here; its folder "Bugs" stays as it was drawn here
+      // (VS Code keeps the state of a row it has drawn): what billing-service's window did to it does not change its icon
+      {
+        const billingFile = path.join(hub.projectsDir!, `${hashKey(billingKey)}.json`);
+        const original = fs.readFileSync(billingFile, 'utf8');
+        const changed = model.normalize(JSON.parse(original).state);
+        changed.folders.fdocs = { name: 'Docs', parent: null };
+        changed.collapsed.fbugs = true;
+        model.setLabel(changed, xid(3), 'testing');
+        writePrivate(billingFile, JSON.stringify({ ...JSON.parse(original), state: changed, at: Date.now() }));
+        await until(() => provider.getChildren(billingNode).some((n) => n.kind === 'xfolder' && n.id === 'fdocs'), "its window's new folder in the tree", 5000);
+        assert.equal(store.lookup(xid(3))?.label?.name, 'Testing', 'and its new label');
+        assert.equal(store.other(billingKey)?.state.collapsed.fbugs, true);
+        const bugsNow = provider.getTreeItem(bugs);
+        assert.equal(bugsNow.collapsibleState, vscode.TreeItemCollapsibleState.Expanded, 'as drawn here');
+        assert.equal(iconFile(bugsNow), 'red-opened-dark.svg', 'an open folder, not the state inside a closed one');
+        assert.equal(provider.isOtherFolderCollapsed(billingKey, 'fbugs'), false);
+        writePrivate(billingFile, original);
+        await until(() => !provider.getChildren(billingNode).some((n) => n.kind === 'xfolder' && n.id === 'fdocs'), 'back as it was', 5000);
+      }
+      step("all projects: a change another window publishes shows here; a folder of it keeps the state it was drawn with");
 
       // opening a session of another project: never here — a request for its window, its window to the front
-      const opened: string[] = [];
-      const windows: string[] = [];
-      api.setOpener(async (id) => {
-        opened.push(id);
-      });
-      api.setWindowOpener(async (uri) => {
-        windows.push(uri.toString());
-      });
       const requests = () => fs.readdirSync(hub.requestsDir!).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(hub.requestsDir!, n), 'utf8')));
       const clearRequests = () => {
         for (const n of fs.readdirSync(hub.requestsDir!)) fs.rmSync(path.join(hub.requestsDir!, n), { force: true });
@@ -1122,6 +1187,42 @@ export async function run(): Promise<void> {
       await until(() => opened.includes(c.id), 'a request for this project is taken and opened', 25_000);
       assert.deepEqual(requests(), [], 'claimed and removed');
       assert.equal(api.provider.getTreeItem(provider.sessionNode(c.id)).command?.command, 'sessionTree.open');
+      // The real opener, as in a window that has just opened for the request: Claude Code's command is
+      // not there yet (it comes once Claude Code has started). It is waited for; the public link is
+      // never used (it would go to the window in front, maybe the one that asked). The session is marked seen.
+      {
+        writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+        await until(() => store.get(c.id)?.status === 'done', 'Session C finished, not seen', 5000);
+        const links: string[] = [];
+        api.setLinkOpener(async (u) => {
+          links.push(u.toString());
+          return true;
+        });
+        api.setOpener(undefined);
+        const viaClaude: string[] = [];
+        let stub: vscode.Disposable | undefined;
+        const later = setTimeout(() => {
+          stub = vscode.commands.registerCommand('claude-vscode.primaryEditor.open', (id: string) => {
+            viaClaude.push(id);
+          });
+        }, 1500);
+        const asked = Date.now();
+        writeRequest(hub.requestsDir!, store.ownProject!.key, c.id, asked);
+        try {
+          await until(() => requests().length === 0, 'taken at once', 5000);
+          await until(() => viaClaude.includes(c.id), "opened through Claude Code's command once it is there", 15_000);
+        } finally {
+          clearTimeout(later);
+          stub?.dispose();
+          api.setLinkOpener(undefined);
+          api.setOpener(async (id) => {
+            opened.push(id);
+          });
+        }
+        assert.deepEqual(links, [], 'never through the public link');
+        assert.ok((store.state.seen[c.id] ?? 0) >= asked, 'marked seen');
+        await until(() => store.get(c.id)?.status === 'idle', 'seen: no longer "finished"', 5000);
+      }
       // the second line and a sub-agent row of another project's session open it in its window too
       await vscode.commands.executeCommand('sessionTree.showSecondLine');
       await until(() => provider.secondLineOn, 'second line on');
@@ -1154,8 +1255,10 @@ export async function run(): Promise<void> {
       assert.ok(!opened.includes(xid(1)));
       assert.ok(requests().some((r) => r.session === xid(1) && r.project === billingKey));
       clearRequests();
-      await sleep(800); // the jump revealed the row: VS Code opened billing-service
+      // the jump reveals the row without waiting for it: done once it is selected (VS Code opened billing-service)
+      await until(() => api.view.selection.length === 1 && api.view.selection[0] === x1, 'the waiting session of billing-service selected by the jump', 5000);
       assert.equal(provider.isProjectCollapsed(billingNode), false, 'opened rows are remembered');
+      await sleep(800); // the rows it opened are drawn again (VS Code sends those redraws 200 ms late)
       step('all projects: Go to Next Session Waiting for You reaches the other projects');
 
       // remembered per project: collapse all, then this window's project comes up closed after a redraw

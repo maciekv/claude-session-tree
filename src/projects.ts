@@ -26,7 +26,7 @@ export interface OwnProject {
 
 /** A project another window published, and whether that window is open now. */
 export interface PublishedView extends core.PublishedProject {
-  /** Its window is open and takes open requests (its extension host is running). */
+  /** Its window is open and takes open requests: its extension host runs and keeps writing the file (core.publishedOpen). */
   open: boolean;
 }
 
@@ -71,8 +71,10 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
   private claimTimer?: NodeJS.Timeout;
   /** Published files read: re-read only when they change (inode, size, time — a rename gives a new inode). */
   private files = new Map<string, { stamp: string; p?: core.PublishedProject }>();
-  /** What this window wrote last (written again only when it changes). */
-  private written?: { file: string; body: string; payload: Omit<core.PublishedProject, 'at'> };
+  /** What this window wrote last, and when (written again when it changes, and every HEARTBEAT_MS while open). */
+  private written?: { file: string; body: string; payload: Omit<core.PublishedProject, 'at'>; at: number };
+  /** A publish that failed (a virus scanner held the file): tried again on the tick until it is written. */
+  private unpublished?: { state: model.TreeState; dirs: readonly string[] };
   private prunedAt = 0;
   private failed = false;
   own?: OwnProject;
@@ -153,7 +155,8 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
   private warn(what: string, err: unknown): void {
     if (this.failed) return; // once: a read-only folder fails every time
     this.failed = true;
-    this.log?.warn(`All projects: ${what}: ${redact(err instanceof Error ? err.message : String(err))}`);
+    // the whole line: `what` may name a folder under the home folder (the log is pasted into issues)
+    this.log?.warn(redact(`All projects: ${what}: ${err instanceof Error ? err.message : String(err)}`));
   }
 
   /** The two shared folders, watched (made again when they were removed; a watcher that failed is tried again on the tick). */
@@ -165,6 +168,7 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
     // events are hints only (no name on some platforms, late on network drives): the tick backs them up
     this.watchDir(projects, (name) => {
       if (name && (!name.endsWith('.json') || name === ownFile())) return; // our own writes, temp files
+      if (name && !this.changedMoreThanTime(path.join(projects, name))) return; // a heartbeat: nothing shown changed
       this.publishedChanged.fire();
     });
     this.watchDir(requests, (name) => {
@@ -201,6 +205,9 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
     this.ensureWatched();
     this.claimNow();
     const now = Date.now();
+    // a publish that failed, else the time that tells the others this window is still open
+    if (this.unpublished) this.publish(this.unpublished.state, this.unpublished.dirs);
+    else this.heartbeat(now);
     for (const dir of [this.requestsDir, this.projectsDir]) if (dir) core.cleanupRequests(dir, now);
     if (now - this.prunedAt > PRUNE_EVERY_MS) {
       this.prunedAt = now;
@@ -212,7 +219,14 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
   claimNow(): void {
     const dir = this.requestsDir;
     if (!this.on || !dir || !this.own) return;
-    const r = core.claimRequests(dir, this.own.key, Date.now());
+    let r: core.ClaimResult;
+    try {
+      r = core.claimRequests(dir, this.own.key, Date.now());
+    } catch (err) {
+      // never into the caller (the extension's start, a setting change, a timer): tried again on the tick
+      this.warn('cannot take open requests', err);
+      return;
+    }
     if (r.retry) this.scheduleClaim(1000);
     if (r.claimed.length) this.requested.fire(r.claimed);
   }
@@ -253,12 +267,35 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
     };
     const body = core.publishedBody(payload);
     const file = path.join(dir, `${own.hash}.json`);
-    if (this.written?.file === file && this.written.body === body && fs.existsSync(file)) return;
+    if (this.written?.file === file && this.written.body === body && fs.existsSync(file)) {
+      this.unpublished = undefined;
+      return;
+    }
     try {
-      core.writePrivate(file, JSON.stringify({ ...payload, at: Date.now() }));
-      this.written = { file, body, payload: JSON.parse(body) };
+      const at = Date.now();
+      core.writePrivate(file, JSON.stringify({ ...payload, at }));
+      this.written = { file, body, payload: JSON.parse(body), at };
+      this.unpublished = undefined;
     } catch (err) {
       this.warn('cannot publish this window', err);
+      // the other windows would show the old copy until the next change here: the tick tries again
+      this.unpublished = { state, dirs };
+    }
+  }
+
+  /**
+   * Writes this window's file again with a new time when it was not written for a while: the others
+   * take a window whose file stopped changing for closed (core.publishedOpen) — a pid alone is no
+   * proof, a window that ended without closing leaves its pid behind.
+   */
+  private heartbeat(now: number): void {
+    const w = this.written;
+    if (!w || now - w.at < core.HEARTBEAT_MS) return;
+    try {
+      core.writePrivate(w.file, JSON.stringify({ ...w.payload, at: now }));
+      w.at = now;
+    } catch (err) {
+      this.warn('cannot publish this window', err); // tried again on the next tick
     }
   }
 
@@ -270,6 +307,7 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
   private writeClosed(): void {
     const w = this.written;
     this.written = undefined;
+    this.unpublished = undefined;
     if (!w) return;
     try {
       if (core.readPublished(w.file)?.pid !== process.pid) return;
@@ -278,6 +316,22 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
     } catch {
       /* the window is closing: nothing to do about it */
     }
+  }
+
+  /** Did a published file change in more than its time? (reads it into the cache published() uses) */
+  private changedMoreThanTime(file: string): boolean {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      return true; // gone
+    }
+    const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    const before = this.files.get(file);
+    if (before?.stamp === stamp) return false;
+    const p = core.readPublished(file);
+    this.files.set(file, { stamp, p });
+    return !before?.p || !p || core.publishedBody(before.p) !== core.publishedBody(p);
   }
 
   /** What the other windows published (cheap: a file is parsed again only when it changed). */
@@ -293,6 +347,7 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
     const out: PublishedView[] = [];
     const present = new Set<string>();
     const ownKey = this.own?.key;
+    const now = Date.now();
     for (const name of names) {
       if (!/^[0-9a-f]{16}\.json$/.test(name)) continue;
       const file = path.join(dir, name);
@@ -308,7 +363,7 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
       if (entry?.stamp !== stamp) this.files.set(file, (entry = { stamp, p: core.readPublished(file) }));
       const p = entry.p;
       if (!p || p.key === ownKey) continue;
-      out.push({ ...p, open: p.pid !== process.pid && core.processAlive(p.pid) });
+      out.push({ ...p, open: core.publishedOpen(p, now) });
     }
     for (const file of [...this.files.keys()]) if (!present.has(file)) this.files.delete(file);
     return out;
@@ -329,7 +384,8 @@ export class ProjectHub implements ProjectSource, vscode.Disposable {
       const file = path.join(dir, name);
       try {
         if (now - fs.statSync(file).mtimeMs <= core.PUBLISHED_TTL_MS) continue;
-        if (core.processAlive(core.readPublished(file)?.pid)) continue;
+        const p = core.readPublished(file);
+        if (p && core.publishedOpen(p, now)) continue;
         fs.rmSync(file, { force: true });
       } catch {
         /* gone */

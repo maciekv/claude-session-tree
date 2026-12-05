@@ -722,6 +722,11 @@ test('session row: what the session itself does or asks (the same short line as 
   assert.equal(line('PreToolUse', { tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'x' }] } }), 'Question');
   assert.equal(line('PostToolUse', ask), undefined, 'answered: Claude goes on');
   assert.equal(line('PreToolUse', { tool_name: 'ExitPlanMode', tool_input: { plan: 'secret plan' } }), 'Plan to approve');
+  // Claude Code asks for both through its permission flow too: the request that follows says the same
+  assert.equal(line('PermissionRequest', ask), 'Question: Auth method', 'a question, not "Allow? AskUserQuestion"');
+  assert.equal(line('PermissionRequest', { tool_name: 'ExitPlanMode', tool_input: { plan: 'secret plan' } }), 'Plan to approve');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use AskUserQuestion' }), 'Question');
+  assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use ExitPlanMode' }), 'Plan to approve');
   assert.equal(line('Notification', { notification_type: 'elicitation_dialog', message: 'x' }), 'Asks for input');
   // the notification alone (its request unseen: a reload, or both read at once) names the tool
   assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Claude needs your permission to use Bash' }), 'Allow? Bash');
@@ -729,6 +734,24 @@ test('session row: what the session itself does or asks (the same short line as 
   assert.equal(line('Notification', { notification_type: 'permission_prompt', message: 'Something else' }), 'Allow?');
   assert.equal(line('Notification', { notification_type: 'idle_prompt', message: 'Claude is waiting for your input' }), undefined);
   for (const e of ['UserPromptSubmit', 'Stop', 'SessionStart', 'SessionEnd']) assert.equal(line(e), undefined, e);
+});
+
+test('session row: the notification keeps the line of its own permission request only', () => {
+  const notification = (tool: string | undefined, at: number) => {
+    const text = JSON.stringify({ session_id: SID, hook_event_name: 'Notification', notification_type: 'permission_prompt', message: tool ? `Claude needs your permission to use ${tool}` : 'Claude needs your permission' });
+    return { ev: parseHookPayload(text, at)!, text };
+  };
+  const request = { event: 'PermissionRequest', tool: 'Write', at: 100_000 };
+  const keeps = (prev: typeof request | undefined, n: { ev: ReturnType<typeof parseHookPayload>; text: string }) => agents.keepsRequestLine(prev, n.ev!, n.text);
+  assert.equal(keeps(request, notification('Write', 103_000)), true, 'the same tool a moment later: the request\'s line (with its file name) stays');
+  assert.equal(keeps(request, notification(undefined, 103_000)), true, 'a notification that names no tool');
+  assert.equal(keeps(request, notification('Bash', 103_000)), false, 'another tool: a later request that was not read in time');
+  assert.equal(keeps(request, notification('Write', 100_000 + agents.REQUEST_LINE_KEEP_MS + 1)), false, 'too long ago: not the request it is about');
+  assert.equal(keeps({ ...request, event: 'PreToolUse' }, notification('Write', 103_000)), false, 'no request seen');
+  assert.equal(keeps(undefined, notification('Write', 103_000)), false);
+  const other = JSON.stringify({ session_id: SID, hook_event_name: 'PreToolUse', tool_name: 'Write' });
+  assert.equal(agents.keepsRequestLine(request, parseHookPayload(other, 103_000)!, other), false, 'only a notification keeps it');
+  assert.equal(agents.permissionPromptTool(notification('mcp__issues__get_issue', 1).text), 'mcp__issues__get_issue');
 });
 
 test('sub-agents: status from events, meta, the transcript end and the turn of the session', () => {

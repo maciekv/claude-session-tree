@@ -90,30 +90,56 @@ async function main() {
   const userDir = path.join(tmp, 'user-data', 'User');
   fs.mkdirSync(userDir, { recursive: true });
   fs.writeFileSync(path.join(userDir, 'settings.json'), JSON.stringify({ 'update.mode': 'none' }));
-  const r = spawnSync(
-    CODE,
-    [
-      // Ubuntu 24.04 blocks the Chromium sandbox for unprivileged users (CI runners).
-      ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : []),
-      ws,
-      `--extensionDevelopmentPath=${root}`,
-      `--extensionTestsPath=${path.join(root, 'out', 'integration', 'index.js')}`,
-      `--user-data-dir=${path.join(tmp, 'user-data')}`,
-      `--extensions-dir=${path.join(tmp, 'extensions')}`,
-      '--disable-extensions',
-      '--skip-welcome',
-      '--skip-release-notes',
-      '--disable-workspace-trust',
-      '--new-window',
-    ],
-    { env, encoding: 'utf8', timeout: 240_000 },
-  );
-  const out = fs.existsSync(result) ? JSON.parse(fs.readFileSync(result, 'utf8')) : { ok: false, error: 'no result file' };
-  console.log(out.log ? out.log.join('\n') : '');
-  if (!out.ok) {
-    console.log('FAILED:', out.error);
-    console.log('exit', r.status, r.signal, (r.stderr || '').split('\n').filter((l) => /error|Error/.test(l)).slice(-10).join('\n'));
-    process.exit(1);
+  const code = (tests, userData, extraEnv, timeout) =>
+    spawnSync(
+      CODE,
+      [
+        // Ubuntu 24.04 blocks the Chromium sandbox for unprivileged users (CI runners).
+        ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-gpu'] : []),
+        ws,
+        `--extensionDevelopmentPath=${root}`,
+        `--extensionTestsPath=${path.join(root, 'out', 'integration', tests)}`,
+        `--user-data-dir=${userData}`,
+        `--extensions-dir=${path.join(tmp, 'extensions')}`,
+        '--disable-extensions',
+        '--skip-welcome',
+        '--skip-release-notes',
+        '--disable-workspace-trust',
+        '--new-window',
+      ],
+      { env: { ...env, ...extraEnv }, encoding: 'utf8', timeout },
+    );
+  const check = (r, file) => {
+    const out = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { ok: false, error: 'no result file' };
+    console.log(out.log ? out.log.join('\n') : '');
+    if (!out.ok) {
+      console.log('FAILED:', out.error);
+      console.log('exit', r.status, r.signal, (r.stderr || '').split('\n').filter((l) => /error|Error/.test(l)).slice(-10).join('\n'));
+      process.exit(1);
+    }
+  };
+  const r = code('index.js', path.join(tmp, 'user-data'), {}, 240_000);
+  check(r, result);
+
+  // A second, short run: a window that starts with "All Projects" on while a request of another
+  // window to open one of its sessions waits for it (src/integration/startup.ts).
+  {
+    const { folderProjectKey } = require(path.join(root, 'out', 'core', 'projects.js'));
+    const pkg = require(path.join(root, 'package.json'));
+    const userData = path.join(tmp, 'user-data-start');
+    fs.mkdirSync(path.join(userData, 'User'), { recursive: true });
+    fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({ 'update.mode': 'none', 'sessionTree.showAllProjects': true }));
+    // Session C finished a moment ago: not seen in this window yet
+    const session = id(3);
+    fs.writeFileSync(path.join(state, `${session}.json`), JSON.stringify({ session_id: session, transcript_path: path.join(proj, `${session}.jsonl`), cwd: ws, hook_event_name: 'Stop' }));
+    const requests = path.join(userData, 'User', 'globalStorage', `${pkg.publisher}.${pkg.name}`.toLowerCase(), 'open');
+    fs.mkdirSync(requests, { recursive: true });
+    const at = Date.now();
+    const request = 'start0000000001';
+    fs.writeFileSync(path.join(requests, `${request}.json`), JSON.stringify({ v: 1, id: request, project: folderProjectKey(ws), session, at }));
+    const result2 = path.join(tmp, 'result-start.json');
+    const r2 = code('startup.js', userData, { ST_RESULT: result2, ST_START_SESSION: session, ST_START_REQUEST: request, ST_START_AT: String(at) }, 120_000);
+    check(r2, result2);
   }
   console.log(`\nintegration OK (exit ${r.status}) — ${tmp}`);
   fs.rmSync(tmp, { recursive: true, force: true });

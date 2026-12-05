@@ -6,7 +6,7 @@ import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { findProjectDir, pathKey, projectsRoot, stateDir } from './core/paths';
 import { compareProjects, DirCandidate, displayNames, groupDirs, hashKey, nameFromPath, projectListed, shownElsewhere, WindowTarget, windowTarget } from './core/projects';
-import { ActivityKind, activityKind, AgentView, collectAgents, describeAction, EndCache, MetaIndex, newMetaIndex, ParentSignals, sessionActivity, visibleAgents } from './core/agents';
+import { ActivityKind, activityKind, AgentView, collectAgents, describeAction, EndCache, keepsRequestLine, MetaIndex, newMetaIndex, ParentSignals, sessionActivity, visibleAgents } from './core/agents';
 import { makePrivate } from './core/hooks';
 import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status, statusFromEvent } from './core/status';
 import { listTranscripts, Resume, SessionInfo, TranscriptCache } from './core/transcripts';
@@ -118,8 +118,8 @@ export class SessionStore implements vscode.Disposable {
   state: model.TreeState;
   private sessions = new Map<string, SessionView>();
   private events = new Map<string, HookEvent>();
-  /** session id → a short line about its latest tool call or question (core/agents.ts sessionActivity) and its kind */
-  private actions = new Map<string, { line: string; event: string; kind: ActivityKind }>();
+  /** session id → a short line about its latest tool call or question (core/agents.ts sessionActivity), its kind, and the event's tool and time */
+  private actions = new Map<string, { line: string; event: string; kind: ActivityKind; tool?: string; at: number }>();
   /** Latest SessionEnd per session, kept when the session resumes and writes newer events. */
   private sessionEnds = new Map<string, number>();
   private eventStamps = new Map<string, number>();
@@ -165,7 +165,8 @@ export class SessionStore implements vscode.Disposable {
   private rootDirs: string[] = [];
   /** Transcript folder → when its newest transcript was written (an upper bound of its activity). */
   private dirHints = new Map<string, { scannedAt: number; dirMtime: number; latest: number }>();
-  private otherFiles = new Map<string, string[]>();
+  /** Transcript folder of another project → its transcripts and their times (as of the last listing). */
+  private otherFiles = new Map<string, { file: string; mtime: number }[]>();
   private otherInfos = new Map<string, SessionInfo>();
   /** Sessions whose hook files changed in the current refresh. */
   private touched = new Set<string>();
@@ -420,11 +421,10 @@ export class SessionStore implements vscode.Disposable {
         if (ev && isSessionEvent(ev)) {
           this.events.set(ev.sessionId, ev);
           // the permission-prompt notification comes a few seconds after the request and names only
-          // the tool: the request's line (with the file name) stays when it was seen
-          const keep = ev.event === 'Notification' && ev.notificationType === 'permission_prompt' && this.actions.get(ev.sessionId)?.event === 'PermissionRequest';
-          if (!keep) {
+          // the tool: the request's line (with the file name) stays when it was seen — that request's
+          if (!keepsRequestLine(this.actions.get(ev.sessionId), ev, text)) {
             const line = sessionActivity(text, ev);
-            if (line) this.actions.set(ev.sessionId, { line, event: ev.event, kind: activityKind(ev) ?? 'tool' });
+            if (line) this.actions.set(ev.sessionId, { line, event: ev.event, kind: activityKind(ev, text) ?? 'tool', tool: ev.toolName, at: ev.at });
             else this.actions.delete(ev.sessionId);
           }
         }
@@ -827,65 +827,91 @@ export class SessionStore implements vscode.Disposable {
       const at = Math.max(pub.state.seen[id] ?? 0, this.localSeen.get(id) ?? 0);
       return at || undefined;
     };
+    /** Can a session's latest event make it show: work within recentDays, or something going on? */
+    const eventShows = (ev: HookEvent, pub: PublishedView | undefined): boolean => {
+      if (isActivityEvent(ev) && ev.at >= cutoff) return true;
+      if (this.agentEvents.has(ev.sessionId)) return true;
+      const raw = statusFromEvent(ev);
+      if (raw === 'running' || raw === 'waiting') return true;
+      return raw === 'done' && !!pub && (seenAt(pub, ev.sessionId) ?? 0) < ev.at;
+    };
     /** Anything going on in the folder, or written within recentDays? Only then are its transcripts read. */
     const candidate = (dir: string): boolean => {
       const k = pathKey(dir);
       if ((this.dirHints.get(k)?.latest ?? 0) >= cutoff) return true;
-      for (const ev of eventsIn.get(k) ?? []) {
-        if (isActivityEvent(ev) && ev.at >= cutoff) return true;
-        if (this.agentEvents.has(ev.sessionId)) return true;
-        const raw = statusFromEvent(ev);
-        if (raw === 'running' || raw === 'waiting') return true;
-        const pub = pubOf.get(k);
-        if (raw === 'done' && pub && (seenAt(pub, ev.sessionId) ?? 0) < ev.at) return true;
-      }
-      return false;
+      return (eventsIn.get(k) ?? []).some((ev) => eventShows(ev, pubOf.get(k)));
     };
     const candidates = this.rootDirs.filter(candidate);
     const isCandidate = new Set(candidates.map((d) => pathKey(d)));
-
-    // transcripts of a folder: its list again on the tick, a file again when its session sent an event
-    const infosOf = new Map<string, SessionInfo[]>();
-    const keepFiles = new Set<string>();
-    const readDir = (name: string): SessionInfo[] => {
-      const k = pathKey(name);
-      const done = infosOf.get(k);
-      if (done) return done;
-      const dir = path.join(root, name);
-      let files = this.otherFiles.get(k);
-      if (full || !files) this.otherFiles.set(k, (files = listTranscripts(dir)));
-      // a session that started since the last listing: its first events name its transcript
-      if (!full) {
-        for (const ev of eventsIn.get(k) ?? []) {
-          const f = ev.transcriptPath!;
-          if (this.touched.has(ev.sessionId) && !files.some((x) => path.basename(x) === path.basename(f)) && fs.existsSync(path.join(dir, path.basename(f)))) {
-            files.push(path.join(dir, path.basename(f)));
-          }
-        }
-      }
-      const out: SessionInfo[] = [];
-      for (const file of files) {
-        keepFiles.add(file);
-        let info = this.otherInfos.get(file);
-        if (full || !info || this.touched.has(path.basename(file, '.jsonl'))) {
-          info = this.transcripts.read(file);
-          if (info) this.otherInfos.set(file, info);
-          else this.otherInfos.delete(file);
-        }
-        if (info) out.push(info);
-      }
-      infosOf.set(k, out);
-      return out;
+    // Sub-agents are looked for in sessions written this recently (agentsOf): such a session may work
+    // through them with recentDays at 0.
+    const writtenSince = Math.min(cutoff, now - AGENT_SESSION_WINDOW_MS);
+    /**
+     * Can the session show at all? Only then is its transcript read and the session built. A loose one
+     * not written within recentDays with nothing going on would be under "Older" in its own window,
+     * which is not shown here — most transcripts of a project are such. Its last activity is never
+     * later than its file time and its latest event, its status comes from its events.
+     */
+    const mayShow = (id: string, mtime: number, tree: model.TreeState, pub: PublishedView | undefined): boolean => {
+      if (mtime >= writtenSince || tree.placement[id] || this.agentEvents.has(id)) return true;
+      const ev = this.events.get(id);
+      return !!ev && eventShows(ev, pub);
     };
 
-    // folders nobody published are named after the cwd their sessions ran in
+    // transcripts of a folder with their times: listed again on the tick (a session that started
+    // since then: its first events name its transcript)
+    const listed = new Set<string>();
+    const keepFiles = new Set<string>();
+    const mtimeOf = (file: string): number | undefined => {
+      try {
+        return fs.statSync(file).mtimeMs;
+      } catch {
+        return undefined; // gone
+      }
+    };
+    const filesOf = (name: string): { file: string; mtime: number }[] => {
+      const k = pathKey(name);
+      const dir = path.join(root, name);
+      let files = this.otherFiles.get(k);
+      if ((full && !listed.has(k)) || !files) {
+        files = [];
+        for (const file of listTranscripts(dir)) {
+          const mtime = mtimeOf(file);
+          if (mtime !== undefined) files.push({ file, mtime });
+        }
+        this.otherFiles.set(k, files);
+      } else if (!full && !listed.has(k)) {
+        for (const ev of eventsIn.get(k) ?? []) {
+          const f = path.join(dir, path.basename(ev.transcriptPath!));
+          if (!this.touched.has(ev.sessionId) || files.some((x) => x.file === f)) continue;
+          const mtime = mtimeOf(f);
+          if (mtime !== undefined) files.push({ file: f, mtime });
+        }
+      }
+      listed.add(k);
+      return files;
+    };
+    /** A transcript, through the cache: read again on the tick and when its session sent an event (once a refresh). */
+    const infoOf = (file: string): SessionInfo | undefined => {
+      let info = this.otherInfos.get(file);
+      if (keepFiles.has(file)) return info;
+      keepFiles.add(file);
+      if (full || !info || this.touched.has(path.basename(file, '.jsonl'))) {
+        info = this.transcripts.read(file);
+        if (info) this.otherInfos.set(file, info);
+        else this.otherInfos.delete(file);
+      }
+      return info;
+    };
+
+    // folders nobody published are named after the cwd their sessions ran in: the newest transcripts tell it
     const found: DirCandidate[] = candidates
       .filter((d) => !pubOf.has(pathKey(d)))
       .map((d) => {
-        const infos = readDir(d);
-        const newest = [...infos].sort((a, b) => b.mtimeMs - a.mtimeMs).find((i) => i.cwd);
+        let cwd: string | undefined;
+        for (const f of [...filesOf(d)].sort((a, b) => b.mtime - a.mtime).slice(0, 5)) if ((cwd = infoOf(f.file)?.cwd)) break;
         const ev = (eventsIn.get(pathKey(d)) ?? []).find((e) => e.cwd);
-        return { dir: d, cwd: newest?.cwd ?? ev?.cwd };
+        return { dir: d, cwd: cwd ?? ev?.cwd };
       });
 
     const built = new Set<string>();
@@ -902,8 +928,11 @@ export class SessionStore implements vscode.Disposable {
       const sessions = new Map<string, SessionView>();
       for (const d of g.dirs) {
         const dir = path.join(root, d);
-        for (const info of readDir(d)) {
-          if (ownSessions.has(info.id) || built.has(info.id)) continue; // never twice
+        for (const { file, mtime } of filesOf(d)) {
+          const id = path.basename(file, '.jsonl');
+          if (ownSessions.has(id) || built.has(id) || !mayShow(id, mtime, scope.tree, pub)) continue; // never twice; nothing that cannot show
+          const info = infoOf(file);
+          if (!info) continue;
           built.add(info.id);
           sessions.set(info.id, build(info.id, info, dir, scope));
         }
@@ -939,7 +968,7 @@ export class SessionStore implements vscode.Disposable {
 
     if (full) {
       // forget what is no longer listed (bounded memory however many projects there were)
-      for (const k of [...this.otherFiles.keys()]) if (!infosOf.has(k)) this.otherFiles.delete(k);
+      for (const k of [...this.otherFiles.keys()]) if (!listed.has(k)) this.otherFiles.delete(k);
       for (const f of [...this.otherInfos.keys()]) if (!keepFiles.has(f)) this.otherInfos.delete(f);
       this.transcripts.retain(new Set([...ownFiles, ...keepFiles]));
       for (const [id, at] of [...this.localSeen]) if (now - at > LOCAL_SEEN_MS) this.localSeen.delete(id);
