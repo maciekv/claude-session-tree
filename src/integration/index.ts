@@ -103,6 +103,10 @@ export async function run(): Promise<void> {
       'sessionTree.hideSubagents',
       'sessionTree.showAllProjects',
       'sessionTree.hideAllProjects',
+      'sessionTree.markRead',
+      'sessionTree.markUnread',
+      'sessionTree.hideSession',
+      'sessionTree.unhideSession',
     ]) {
       assert.ok(cmds.includes(c), `command ${c}`);
     }
@@ -164,7 +168,7 @@ export async function run(): Promise<void> {
     assert.equal(iconFile(provider.getTreeItem({ kind: 'older' })), 'closed-dark.svg', 'Older looks like a folder (same indentation)');
     for (const t of tree) {
       const withAgents = t.node.kind === 'session' && (store.get(t.node.id)?.agents.length ?? 0) > 0;
-      if (t.node.kind !== 'folder' && t.node.kind !== 'older' && !withAgents && t.item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
+      if (t.node.kind !== 'folder' && t.node.kind !== 'older' && t.node.kind !== 'hidden' && !withAgents && t.item.collapsibleState !== vscode.TreeItemCollapsibleState.None) {
         throw new Error('only folders and sessions with sub-agents may be collapsible');
       }
     }
@@ -1302,9 +1306,12 @@ export async function run(): Promise<void> {
         changed.folders.fdocs = { name: 'Docs', parent: null };
         changed.collapsed.fbugs = true;
         model.setLabel(changed, xid(3), 'testing');
+        changed.hidden[xid(4)] = Date.now(); // "Archived plan" (in Bugs) hidden in its window
         writePrivate(billingFile, JSON.stringify({ ...JSON.parse(original), state: changed, at: Date.now() }));
         await until(() => provider.getChildren(billingNode).some((n) => n.kind === 'xfolder' && n.id === 'fdocs'), "its window's new folder in the tree", 5000);
         assert.equal(store.lookup(xid(3))?.label?.name, 'Testing', 'and its new label');
+        assert.equal(store.lookup(xid(4)), undefined, 'a session hidden in its window is not shown here');
+        assert.deepEqual(provider.getChildren(bugs).map((n) => n.kind === 'xsession' && store.lookup(n.id)?.title), ['Fix invoices']);
         assert.equal(store.other(billingKey)?.state.collapsed.fbugs, true);
         const bugsNow = provider.getTreeItem(bugs);
         assert.equal(bugsNow.collapsibleState, vscode.TreeItemCollapsibleState.Expanded, 'as drawn here');
@@ -1312,6 +1319,7 @@ export async function run(): Promise<void> {
         assert.equal(provider.isOtherFolderCollapsed(billingKey, 'fbugs'), false);
         writePrivate(billingFile, original);
         await until(() => !provider.getChildren(billingNode).some((n) => n.kind === 'xfolder' && n.id === 'fdocs'), 'back as it was', 5000);
+        assert.equal(store.lookup(xid(4))?.title, 'Archived plan', 'unhidden there: shown again');
       }
       step("all projects: a change another window publishes shows here; a folder of it keeps the state it was drawn with");
 
@@ -1446,6 +1454,135 @@ export async function run(): Promise<void> {
       assert.equal(provider.getParent(provider.sessionNode(c.id)), undefined);
       listener.dispose();
       step('all projects: off — the tree as before, the published file says "closed"');
+    }
+
+    // Mark as Unread / Mark as Read: a quiet session shows as finished, not seen yet — the green
+    // check, the badge — until it is seen; a new hook event ends the mark
+    {
+      const iId = byTitle('Session I')!.id;
+      const cNode = provider.sessionNode(c.id);
+      const iNode = provider.sessionNode(iId);
+      const bNode = provider.sessionNode(b.id);
+      const badge = () => api.view.badge?.value ?? 0;
+      assert.deepEqual([store.get(c.id)?.status, store.get(iId)?.status], ['idle', 'idle']);
+      assert.equal(provider.getTreeItem(cNode).contextValue, 'sessionIdle', 'Mark as Unread on a quiet row');
+      assert.equal(provider.getTreeItem(bNode).contextValue, 'session', 'none of the new commands on a waiting one');
+      const counts = store.counts();
+      const badgeBefore = badge();
+      await vscode.commands.executeCommand('sessionTree.markUnread', cNode, [cNode, iNode, bNode]);
+      assert.deepEqual([store.get(c.id)?.status, store.get(iId)?.status, store.get(b.id)?.status], ['done', 'done', 'waiting'], 'every selected quiet session; the waiting one as it was');
+      assert.equal(iconFile(provider.getTreeItem(cNode)), 'done-dark.svg', 'the green check');
+      assert.equal(provider.getTreeItem(cNode).contextValue, 'sessionDone', 'now Mark as Read');
+      assert.deepEqual(store.counts(), { ...counts, done: counts.done + 2 });
+      await until(() => badge() === badgeBefore + 2, 'the badge counts them', 3000);
+      assert.ok(store.state.unread[c.id] && store.state.unread[iId], 'kept in the tree state');
+      await vscode.commands.executeCommand('sessionTree.markRead', iNode);
+      assert.equal(store.get(iId)?.status, 'idle');
+      assert.equal(store.state.unread[iId], undefined);
+      await until(() => badge() === badgeBefore + 1, 'the badge follows', 3000);
+      // a new hook event: the mark goes, the normal rules alone decide
+      await sleep(50);
+      writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'UserPromptSubmit' }));
+      await until(() => store.get(c.id)?.status === 'running', 'Session C works again', 5000);
+      assert.equal(store.state.unread[c.id], undefined, 'the mark is gone');
+      writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(c.id)?.status === 'done', 'Session C finished', 5000);
+      store.markSeen([c.id]);
+      assert.equal(store.get(c.id)?.status, 'idle');
+      await until(() => badge() === badgeBefore, 'the badge as before', 3000);
+      step('Mark as Unread / Mark as Read: the green check and the badge; a new hook event ends the mark');
+      // marked while its Claude tab is in front: it stays marked (the tree's change does not make it
+      // seen); its tab becoming active again does. (A webview whose type has "claudeVSCodePanel" in it
+      // is what the extension takes for a Claude tab; "seen" needs the window in front.)
+      if (vscode.window.state.focused) {
+        const panel = vscode.window.createWebviewPanel('claudeVSCodePanel', 'Session C', vscode.ViewColumn.One, {});
+        try {
+          await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Session C', 'its tab in front', 5000);
+          await sleep(300);
+          await vscode.commands.executeCommand('sessionTree.markUnread', cNode);
+          await sleep(800);
+          assert.equal(store.get(c.id)?.status, 'done', 'marked with its tab in front: still finished, not seen yet');
+          const doc = await vscode.workspace.openTextDocument({ content: 'another tab' });
+          await vscode.window.showTextDocument(doc, { preview: false, viewColumn: vscode.ViewColumn.One });
+          await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label !== 'Session C', 'another tab in front', 5000);
+          await sleep(300);
+          assert.equal(store.get(c.id)?.status, 'done');
+          panel.reveal(vscode.ViewColumn.One);
+          await until(() => store.get(c.id)?.status === 'idle', 'seen: its tab became active', 5000);
+          assert.equal(store.state.unread[c.id], undefined);
+        } finally {
+          panel.dispose();
+          await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+        }
+        step('Mark as Unread: its Claude tab in front keeps the mark; the tab becoming active again makes it seen');
+      } else step('(Mark as Unread and the Claude tab: skipped, the window is not in front)');
+    }
+
+    // Hide Session: under "Hidden" at the very bottom (a folder icon, collapsed), counted nowhere;
+    // Unhide puts it back where it was; a hidden session that does something comes back by itself
+    {
+      const sId = byTitle('Session S')!.id;
+      const iId = byTitle('Session I')!.id;
+      const dId = byTitle('Session D')!.id;
+      const [sNode, iNode, dNode, bNode] = [sId, iId, dId, b.id].map((x) => provider.sessionNode(x));
+      assert.equal(store.get(sId)?.status, 'done', 'Session S finished, not seen yet');
+      const dWhere = provider.getParent(dNode); // (its prompt in the second line's steps took it out of "Older")
+      model.placeSession(store.state, iId, work);
+      store.commit();
+      const counts = store.counts();
+      const badgeBefore = api.view.badge?.value ?? 0;
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'hidden'), 'no "Hidden" before');
+      await vscode.commands.executeCommand('sessionTree.hideSession', sNode, [sNode, iNode, dNode, bNode]);
+      assert.deepEqual([sId, iId, dId, b.id].map((x) => !!store.get(x)?.hidden), [true, true, true, false], 'not a waiting session');
+      const root = provider.getChildren();
+      const hidden = root[root.length - 1];
+      assert.equal(hidden.kind, 'hidden', 'the last row');
+      assert.ok(!root.some((n) => n.kind === 'older') || root[root.length - 2].kind === 'older', 'after "Older"');
+      const hItem = provider.getTreeItem(hidden);
+      assert.deepEqual([hItem.label, hItem.description, hItem.collapsibleState], ['Hidden', '3', vscode.TreeItemCollapsibleState.Collapsed]);
+      assert.equal(iconFile(hItem), 'closed-dark.svg', 'a folder icon, as "Older"');
+      assert.deepEqual(provider.getChildren(hidden).map((n) => (n.kind === 'session' ? n.id : '?')).sort(), [sId, iId, dId].sort());
+      assert.equal(provider.getTreeItem(sNode).contextValue, 'hiddenSession', 'only Copy Session ID and Unhide there');
+      assert.equal(provider.getParent(iNode), hidden);
+      assert.ok(!provider.getChildren(provider.folderNode(work)).includes(iNode), 'out of its folder');
+      assert.equal(store.get(iId)?.folderId, work, 'its folder is kept');
+      assert.deepEqual(store.counts(), { ...counts, done: counts.done - 1 }, 'Session S counts no more');
+      await until(() => (api.view.badge?.value ?? 0) === badgeBefore - 1, 'nor in the badge', 3000);
+      for (const t of walk(provider)) {
+        const withAgents = t.node.kind === 'session' && (store.get(t.node.id)?.agents.length ?? 0) > 0;
+        if (t.node.kind !== 'folder' && t.node.kind !== 'older' && t.node.kind !== 'hidden' && !withAgents) assert.equal(t.item.collapsibleState, vscode.TreeItemCollapsibleState.None, String(t.item.label));
+      }
+      // label and move commands leave hidden rows alone, also in a mixed selection
+      await vscode.commands.executeCommand('sessionTree.label.todo', bNode, [bNode, sNode]);
+      assert.equal(store.state.labels[sId], undefined, 'no label on a hidden session');
+      model.setLabel(store.state, b.id, 'testing');
+      store.commit();
+      // nothing is dropped onto "Hidden"
+      const before = JSON.stringify(store.state);
+      const dt = new vscode.DataTransfer();
+      provider.handleDrag([bNode, sNode], dt);
+      provider.handleDrop(hidden, dt);
+      provider.handleDrop(sNode, dt);
+      assert.equal(JSON.stringify(store.state), before, 'a drop onto "Hidden" or a hidden session changes nothing');
+      // Unhide: back where it was — its folder, the top level
+      await vscode.commands.executeCommand('sessionTree.unhideSession', iNode, [iNode, dNode]);
+      assert.equal(provider.getParent(iNode), provider.folderNode(work), 'back in its folder');
+      assert.equal(provider.getParent(dNode), dWhere, 'back where it was');
+      assert.equal(provider.getTreeItem(provider.getChildren().find((n) => n.kind === 'hidden')!).description, '1');
+      // kept in the tree state and its copy
+      store.writeCopy();
+      assert.ok(model.normalize(JSON.parse(fs.readFileSync(path.join(store.storageDir()!, 'tree.json'), 'utf8'))).hidden[sId], 'in the copy');
+      // Session S does something: it comes back by itself
+      await sleep(50);
+      writeAtomic(path.join(stateDir, `${sId}.json`), JSON.stringify({ session_id: sId, cwd: '/x', hook_event_name: 'UserPromptSubmit' }));
+      await until(() => store.get(sId)?.status === 'running' && !store.get(sId)?.hidden, 'Session S back by itself', 5000);
+      assert.equal(store.state.hidden[sId], undefined);
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'hidden'), 'nothing hidden: no "Hidden"');
+      writeAtomic(path.join(stateDir, `${sId}.json`), JSON.stringify({ session_id: sId, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(sId)?.status === 'done', 'Session S finished', 5000);
+      model.placeSession(store.state, iId, null);
+      store.commit();
+      step('Hide Session: "Hidden" at the bottom, counted nowhere; Unhide back to its folder; back by itself with new work');
     }
 
     // persisted state survives a reload of the model

@@ -136,8 +136,11 @@ export async function checkSetup(ctx: vscode.ExtensionContext, store: SessionSto
 
   // The tree (this window's sessions; the other projects in a line of their own)
   const own = store.all();
-  const count = (status: string) => own.filter((v) => v.status === status).length;
-  add('info', `Sessions in the tree: ${own.length}`, `${count('running')} working, ${count('waiting')} waiting, ${count('done')} finished`);
+  // hidden sessions count nowhere: only how many there are
+  const placed = own.filter((v) => !v.hidden);
+  const count = (status: string) => placed.filter((v) => v.status === status).length;
+  const hidden = own.length - placed.length;
+  add('info', `Sessions in the tree: ${own.length}`, `${count('running')} working, ${count('waiting')} waiting, ${count('done')} finished${hidden ? `, ${hidden} hidden` : ''}`);
   if (store.allProjects) {
     const others = store.others();
     const sessions = others.reduce((n, p) => n + p.sessions.size, 0);

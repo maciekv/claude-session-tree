@@ -1,0 +1,350 @@
+/**
+ * The tree outside VS Code: SessionTreeProvider over a real SessionStore, with a small stand-in for
+ * the vscode API it uses (tree items, icons, URIs, settings). Each test gets its own CLAUDE_CONFIG_DIR
+ * and workspace folder — "Mark as Read / Unread" and "Hide Session" as the tree shows them.
+ */
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import Module from 'node:module';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { test } from 'node:test';
+import * as model from '../core/model';
+import { encodeProjectPath } from '../core/paths';
+
+class EventEmitter<T> {
+  private listeners: ((e: T) => void)[] = [];
+  event = (l: (e: T) => void) => {
+    this.listeners.push(l);
+    return { dispose: () => (this.listeners = this.listeners.filter((x) => x !== l)) };
+  };
+  fire(e: T): void {
+    for (const l of this.listeners) l(e);
+  }
+  dispose(): void {
+    this.listeners = [];
+  }
+}
+const TreeItemCollapsibleState = { None: 0, Collapsed: 1, Expanded: 2 } as const;
+class TreeItem {
+  id?: string;
+  description?: string;
+  iconPath?: unknown;
+  resourceUri?: unknown;
+  tooltip?: unknown;
+  command?: { command: string; arguments?: unknown[] };
+  contextValue?: string;
+  constructor(
+    public label: string,
+    public collapsibleState: number = TreeItemCollapsibleState.None,
+  ) {}
+}
+class ThemeIcon {
+  constructor(
+    public id: string,
+    public color?: unknown,
+  ) {}
+}
+class ThemeColor {
+  constructor(public id: string) {}
+}
+class MarkdownString {
+  constructor(
+    public value = '',
+    public supportThemeIcons = false,
+  ) {}
+  appendMarkdown(s: string): this {
+    this.value += s;
+    return this;
+  }
+}
+const uri = (scheme: string, p: string) => ({ scheme, path: p, fsPath: p, toString: () => `${scheme}:${p}` });
+class DataTransferItem {
+  constructor(public value: unknown) {}
+}
+class DataTransfer {
+  private items = new Map<string, DataTransferItem>();
+  set(mime: string, item: DataTransferItem): void {
+    this.items.set(mime, item);
+  }
+  get(mime: string): DataTransferItem | undefined {
+    return this.items.get(mime);
+  }
+}
+/** sessionTree.* settings of the current test (reset by setup); missing = the default. */
+let settings: Record<string, unknown> = {};
+const vscodeStub = {
+  EventEmitter,
+  TreeItem,
+  TreeItemCollapsibleState,
+  ThemeIcon,
+  ThemeColor,
+  MarkdownString,
+  DataTransfer,
+  DataTransferItem,
+  Uri: {
+    from: (c: { scheme: string; path: string }) => uri(c.scheme, c.path),
+    file: (p: string) => uri('file', p),
+    joinPath: (base: { path: string }, ...parts: string[]) => uri('file', [base.path, ...parts].join('/')),
+  },
+  window: {
+    setStatusBarMessage: () => ({ dispose: () => undefined }),
+    showWarningMessage: () => Promise.resolve(undefined),
+  },
+  workspace: {
+    workspaceFolders: [] as { uri: { scheme: string; fsPath: string } }[],
+    getConfiguration: (section?: string) => ({
+      get: <T>(key: string, fallback: T) => (section === 'sessionTree' && key in settings ? (settings[key] as T) : fallback),
+    }),
+  },
+};
+const load = (Module as any)._load;
+(Module as any)._load = function (request: string, ...rest: unknown[]) {
+  return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
+};
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { SessionStore } = require('../store') as typeof import('../store');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { SessionTreeProvider, sessionContext } = require('../tree') as typeof import('../tree');
+type Node = import('../tree').Node;
+
+const DAY = 24 * 3600_000;
+const id = (n: number) => `33333333-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
+/** Sessions of the tests: [n, title, last message (ms ago), hook event and its age, seen] */
+const IDLE = id(1);
+const DONE = id(2);
+const IN_FOLDER = id(3);
+const OLD = id(4);
+const OLDER2 = id(5);
+const WORKING = id(6);
+const STALE = id(7);
+
+function setup(opts: { allProjects?: boolean } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tree-'));
+  const home = path.join(root, 'claude');
+  const folder = path.join(root, 'ws');
+  fs.mkdirSync(folder, { recursive: true });
+  process.env.CLAUDE_CONFIG_DIR = home;
+  settings = {};
+  vscodeStub.workspace.workspaceFolders = [{ uri: { scheme: 'file', fsPath: folder } }];
+  const proj = path.join(home, 'projects', encodeProjectPath(folder));
+  const state = path.join(home, 'session-tree', 'state');
+  fs.mkdirSync(proj, { recursive: true });
+  fs.mkdirSync(state, { recursive: true });
+  const now = Date.now();
+  const touch = (f: string, at: number) => fs.utimesSync(f, at / 1000, at / 1000);
+  const session = (sid: string, title: string, ago: number, event?: string, eventAgo = 0) => {
+    const f = path.join(proj, `${sid}.jsonl`);
+    const ts = new Date(now - ago).toISOString();
+    const rows = [{ type: 'user', timestamp: ts, message: { role: 'user', content: 'Work' } }, { type: 'ai-title', aiTitle: title }, { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: `Reply of ${title}` }] } }];
+    fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    touch(f, now - ago);
+    if (event) {
+      const ev = path.join(state, `${sid}.json`);
+      fs.writeFileSync(ev, JSON.stringify({ session_id: sid, transcript_path: f, cwd: folder, hook_event_name: event, tool_name: 'Bash' }));
+      touch(ev, now - eventAgo);
+    }
+  };
+  session(IDLE, 'Quiet', 60_000, 'Stop', 50_000);
+  session(DONE, 'Finished', 60_000, 'Stop', 30_000);
+  session(IN_FOLDER, 'In folder', 60_000, 'Stop', 50_000);
+  session(OLD, 'Old one', 30 * DAY);
+  session(OLDER2, 'Old two', 20 * DAY);
+  session(WORKING, 'Working', 10_000, 'PreToolUse', 5_000);
+  session(STALE, 'No signal', 25 * 60_000, 'PreToolUse', 25 * 60_000);
+  const ctx = { workspaceState: { get: () => undefined, update: () => Promise.resolve() } };
+  const source = opts.allProjects ? { own: { key: `f:${folder}`, hash: 'own', name: 'shop-app', folders: [], paths: [folder] }, published: () => [], publish: () => undefined } : undefined;
+  const store = new SessionStore(ctx as any, undefined, source as any);
+  store.computeProjectDirs();
+  const work = 'fwork';
+  store.state.folders[work] = { name: 'Work', parent: null };
+  store.state.placement[IN_FOLDER] = work;
+  for (const sid of [IDLE, IN_FOLDER]) store.state.seen[sid] = now - 40_000;
+  const tree = new SessionTreeProvider(store, vscodeStub.Uri.file('/ext') as any);
+  if (opts.allProjects) {
+    store.setAllProjects(true);
+    tree.setAllProjects(true);
+  }
+  store.refresh();
+  const kinds = (nodes: Node[]) => nodes.map((n) => n.kind);
+  const ids = (nodes: Node[]) => nodes.map((n) => (n.kind === 'session' ? store.get(n.id)?.title : n.kind));
+  const item = (n: Node) => tree.getTreeItem(n) as unknown as TreeItem;
+  const icon = (n: Node) => path.basename(((item(n).iconPath as { dark?: { path: string } } | undefined)?.dark?.path ?? (item(n).iconPath as ThemeIcon | undefined)?.id) ?? '');
+  const hiddenNode = () => tree.getChildren().find((n) => n.kind === 'hidden');
+  return { store, tree, work, kinds, ids, item, icon, hiddenNode };
+}
+
+test('tree: "Hidden" — the last row, after "Older", only with a hidden session; a folder icon, the count, the order of "Older"', () => {
+  const { store, tree, kinds, ids, item, icon, hiddenNode } = setup();
+  assert.deepEqual(kinds(tree.getChildren()), ['folder', 'session', 'session', 'session', 'session', 'older'], 'no "Hidden" without a hidden session');
+  store.hide([IDLE, OLD, WORKING]);
+  assert.equal(store.get(WORKING)?.hidden, undefined, 'a working session is not hidden');
+  const root = tree.getChildren();
+  assert.deepEqual(kinds(root).slice(-2), ['older', 'hidden'], 'at the very bottom, after "Older"');
+  const hidden = hiddenNode()!;
+  const it = item(hidden);
+  assert.deepEqual([it.label, it.id, it.description, it.contextValue], ['Hidden', 'hidden', '2', 'hidden']);
+  assert.equal(it.collapsibleState, TreeItemCollapsibleState.Collapsed, 'collapsed by default');
+  assert.equal(icon(hidden), 'closed-dark.svg', 'the folder icon of "Older" and folders (same indentation of the sessions)');
+  assert.equal((it.resourceUri as { path: string }).path, '/hidden');
+  assert.match(String(it.tooltip), /\/resume/, "it says the sessions stay in Claude Code's history");
+  assert.deepEqual(ids(tree.getChildren(hidden)), ['Quiet', 'Old one'], 'by last activity, as "Older"');
+  assert.deepEqual(ids(tree.getChildren({ kind: 'older' })), ['Old two'], 'out of "Older"');
+  assert.equal(item({ kind: 'older' }).description, '1');
+  assert.ok(!ids(root).includes('Quiet'), 'out of its place');
+  assert.equal(tree.getParent(tree.sessionNode(IDLE))?.kind, 'hidden');
+  assert.equal(tree.getParent(tree.sessionNode(OLD))?.kind, 'hidden', 'not under "Older"');
+  assert.equal(tree.getParent(hidden), undefined, 'at the top level');
+  // "Older" empty: gone; "Hidden" still last
+  store.hide([OLDER2]);
+  assert.deepEqual(kinds(tree.getChildren()), ['folder', 'session', 'session', 'session', 'hidden']);
+  assert.equal(item(hiddenNode()!).description, '3');
+  store.unhide([IDLE, OLD, OLDER2]);
+  assert.deepEqual(kinds(tree.getChildren()), ['folder', 'session', 'session', 'session', 'session', 'older'], 'all back: no "Hidden"');
+  assert.deepEqual(ids(tree.getChildren({ kind: 'older' })), ['Old two', 'Old one'], '"Older" as before');
+});
+
+test('tree: "Hidden" keeps its collapsed state; a row inside a collapsed one is not "unfolded" (no reveal opens it)', () => {
+  const { store, tree, item, icon, hiddenNode } = setup();
+  store.hide([IDLE]);
+  const hidden = hiddenNode()!;
+  const row = tree.sessionNode(IDLE);
+  assert.equal(tree.isUnfolded(row), false, 'collapsed: a re-select or ⌥⌘J must not open it');
+  tree.setCollapsed(hidden, false);
+  assert.equal(store.state.collapsed[model.HIDDEN_KEY], false, 'remembered in the tree state');
+  assert.equal(item(hidden).collapsibleState, TreeItemCollapsibleState.Expanded);
+  assert.equal(icon(hidden), 'opened-dark.svg');
+  assert.equal(tree.isUnfolded(row), true);
+  assert.equal(model.isCollapsed(model.normalize(JSON.parse(JSON.stringify(store.state))), model.HIDDEN_KEY), false, 'after a reload too');
+  tree.setCollapsed(hidden, true);
+  assert.equal(model.isCollapsed(store.state, model.HIDDEN_KEY), true);
+  assert.equal(tree.isUnfolded(row), false);
+});
+
+test('tree: a hidden session leaves its folder and every count; Unhide puts it back in its folder', () => {
+  const { store, tree, work, ids, item, icon } = setup({ allProjects: true });
+  const own = tree.ownProjectNode()!;
+  const folder = tree.folderNode(work);
+  model.placeSession(store.state, DONE, work);
+  store.commit();
+  assert.equal(item(folder).description, '1 done');
+  assert.equal(item(own).description, '1 working · 1 done · 1 no signal');
+  tree.setCollapsed(folder, true);
+  store.state.collapsed[work] = true;
+  assert.equal(icon(folder), 'done-dark.svg', 'collapsed: the most urgent state inside');
+  store.hide([DONE, STALE]);
+  assert.deepEqual(ids(tree.getChildren(folder)), ['In folder'], 'out of its folder');
+  assert.equal(item(folder).description, '', 'its folder does not count it');
+  assert.equal(icon(folder), 'closed-dark.svg', 'nor show its state when collapsed');
+  assert.equal(item(own).description, '1 working', 'nor its project');
+  assert.deepEqual(store.counts(), { running: 1, waiting: 0, done: 0 });
+  assert.equal(store.get(DONE)?.folderId, work, 'its folder is kept');
+  assert.equal(tree.getParent(tree.sessionNode(DONE))?.kind, 'hidden');
+  assert.equal(tree.getParent(tree.getChildren(own).at(-1)!), own, '"Hidden" in this window\'s project');
+  store.unhide([DONE, STALE]);
+  assert.equal(tree.getParent(tree.sessionNode(DONE)), folder, 'back in its folder');
+  assert.equal(item(folder).description, '1 done');
+  assert.deepEqual(store.counts(), { running: 1, waiting: 0, done: 1 });
+});
+
+test('tree: rows under "Hidden" — their own menu, no second line, not dragged, nothing dropped there', () => {
+  const { store, tree, work, item, hiddenNode } = setup();
+  const ctx = (sid: string) => item(tree.sessionNode(sid)).contextValue;
+  assert.deepEqual(
+    [ctx(IDLE), ctx(DONE), ctx(WORKING), ctx(STALE)],
+    ['sessionIdle', 'sessionDone', 'session', 'sessionStale'],
+    'Mark as Unread / Read and Hide by its state',
+  );
+  settings.showSecondLine = true;
+  tree.setSecondLine(true);
+  const done = tree.sessionNode(DONE);
+  assert.equal(tree.getChildren(done)[0]?.kind, 'line', 'a finished session has the second line');
+  store.hide([DONE]);
+  assert.equal(ctx(DONE), 'hiddenSession');
+  assert.deepEqual(tree.getChildren(done), [], 'none under "Hidden" (as under "Older")');
+  assert.equal(item(done).id, `s:${DONE}`);
+  assert.equal(item(done).command?.command, 'sessionTree.open', 'a click opens it as everywhere');
+  // not dragged; a drop onto "Hidden", a hidden session or a row under one changes nothing
+  const dt = new DataTransfer();
+  tree.handleDrag([done, tree.folderNode(work)], dt as any);
+  assert.deepEqual((dt.get('application/vnd.code.tree.sessiontree.view')?.value as Node[]).map((n) => n.kind), ['folder'], 'only the folder');
+  model.placeSession(store.state, IDLE, work);
+  store.commit();
+  const before = JSON.stringify(store.state);
+  const drag = new DataTransfer();
+  tree.handleDrag([tree.sessionNode(IDLE)], drag as any);
+  for (const target of [hiddenNode()!, done, tree.agentNode(DONE, 'a1'), tree.lineNode(DONE)]) tree.handleDrop(target, drag as any);
+  assert.equal(JSON.stringify(store.state), before, 'nothing moved');
+  store.unhide([DONE]);
+  assert.equal(tree.getChildren(done)[0]?.kind, 'line', 'back: its line again');
+  assert.equal(ctx(DONE), 'sessionDone');
+});
+
+test('tree: a session marked as unread looks finished — the green check, out of "Older", in its folder\'s counts, the second line', () => {
+  const { store, tree, work, item, icon, ids } = setup();
+  settings.showSecondLine = true;
+  tree.setSecondLine(true);
+  const old = tree.sessionNode(OLD);
+  assert.equal(tree.getParent(old)?.kind, 'older');
+  assert.deepEqual(tree.getChildren(old), [], 'quiet: no line');
+  store.markUnread([OLD, IN_FOLDER, WORKING]);
+  assert.equal(store.get(WORKING)?.markedUnread, undefined, 'a working one is not marked');
+  assert.equal(icon(old), 'done-dark.svg', 'the green check');
+  assert.equal(item(old).contextValue, 'sessionDone', 'now with Mark as Read');
+  assert.equal(tree.getParent(old), undefined, 'out of "Older", at the top level like a finished one');
+  assert.ok(!ids(tree.getChildren({ kind: 'older' })).includes('Old one'));
+  assert.equal(tree.getChildren(old)[0]?.kind, 'line', 'the second line of a finished session');
+  assert.match(String((tree.resolveTreeItem(item(old) as any, old).tooltip as MarkdownString).value), /Finished — not seen yet \(marked as unread\)/);
+  const folder = tree.folderNode(work);
+  assert.equal(item(folder).description, '1 done');
+  store.state.collapsed[work] = true;
+  assert.equal(icon(folder), 'done-dark.svg', 'a collapsed folder shows it');
+  assert.deepEqual(store.counts(), { running: 1, waiting: 0, done: 3 });
+  store.markRead([OLD, IN_FOLDER]);
+  assert.equal(tree.getParent(old)?.kind, 'older', 'back under "Older"');
+  assert.equal(item(old).contextValue, 'sessionIdle');
+  assert.deepEqual(store.counts(), { running: 1, waiting: 0, done: 1 });
+});
+
+test('menus: Mark as Read / Unread and Hide only on this window\'s session rows that fit; under "Hidden" only Copy Session ID and Unhide', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const pkg = require('../../package.json');
+  const c = pkg.contributes;
+  type Entry = { command?: string; submenu?: string; when?: string; group?: string };
+  const titles = Object.fromEntries(c.commands.map((x: { command: string; title: string }) => [x.command, x.title]));
+  assert.deepEqual(
+    ['markRead', 'markUnread', 'hideSession', 'unhideSession'].map((x) => titles[`sessionTree.${x}`]),
+    ['Mark as Read', 'Mark as Unread', 'Hide Session', 'Unhide Session'],
+  );
+  const items = c.menus['view/item/context'] as Entry[];
+  const matches = (when: string | undefined, viewItem: string): boolean => {
+    const eq = /viewItem == (\w+)/.exec(when ?? '');
+    if (eq) return eq[1] === viewItem;
+    const re = /viewItem =~ \/(.+)\/(?:\s|$)/.exec(when ?? '');
+    return re ? new RegExp(re[1]).test(viewItem) : false;
+  };
+  const commandsFor = (viewItem: string) => [...new Set(items.filter((m) => m.command && matches(m.when, viewItem)).map((m) => m.command!.replace('sessionTree.', '')))].sort();
+  const submenusFor = (viewItem: string) => items.filter((m) => m.submenu && matches(m.when, viewItem)).map((m) => m.submenu);
+  // the context values the tree gives this window's session rows, by their state
+  const ctx = (status: 'running' | 'waiting' | 'done' | 'idle' | 'stale', hidden?: boolean) => sessionContext({ status, hidden });
+  const always = ['copyId', 'moveTo', 'open', 'setLabel'];
+  assert.deepEqual(commandsFor(ctx('running')), always, 'working: none of them');
+  assert.deepEqual(commandsFor(ctx('waiting')), always, 'waiting for you: none of them');
+  assert.deepEqual(commandsFor(ctx('idle')), [...always, 'hideSession', 'markUnread'].sort(), 'quiet: Mark as Unread, Hide');
+  assert.deepEqual(commandsFor(ctx('done')), [...always, 'hideSession', 'markRead'].sort(), 'finished, not seen yet: Mark as Read, Hide');
+  assert.deepEqual(commandsFor(ctx('stale')), [...always, 'hideSession'].sort(), 'no signal: Hide');
+  for (const st of ['running', 'waiting', 'done', 'idle', 'stale'] as const) {
+    assert.deepEqual(commandsFor(ctx(st, true)), ['copyId', 'unhideSession'], `under "Hidden" (${st})`);
+    assert.deepEqual(submenusFor(ctx(st, true)), [], 'no Label submenu there');
+    assert.deepEqual(submenusFor(ctx(st)), ['sessionTree.labelMenu']);
+  }
+  const added = ['markRead', 'markUnread', 'hideSession', 'unhideSession'];
+  for (const row of ['otherSession', 'otherFolder', 'otherProject', 'otherAgent', 'agent', 'line', 'folder', 'project', 'older', 'hidden', 'setup']) {
+    assert.deepEqual(commandsFor(row).filter((x) => added.includes(x)), [], `${row}: none of them`);
+  }
+  assert.deepEqual(commandsFor('hidden'), [], 'the "Hidden" row has no menu');
+  // next to the session commands: Read / Unread right after Open, Hide in a group of its own at the end
+  const group = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}`)?.group;
+  assert.deepEqual([group('open'), group('markRead'), group('markUnread'), group('hideSession'), group('unhideSession')], ['1_open@1', '1_open@2', '1_open@2', '4_hide@1', '4_hide@1']);
+  for (const cmd of added) assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === `sessionTree.${cmd}`)?.when, 'false', `${cmd}: needs a row`);
+});

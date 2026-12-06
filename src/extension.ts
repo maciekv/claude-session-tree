@@ -242,13 +242,24 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   };
   syncOpenTabs();
 
+  /** The label of the active tab when it is a Claude tab. */
+  const activeClaudeLabel = (): string | undefined => {
+    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+    return tab && tab.input instanceof vscode.TabInputWebview && tab.input.viewType.includes('claudeVSCodePanel') ? tab.label : undefined;
+  };
+  /**
+   * The active Claude tab as last looked at: a session marked as unread counts as seen only when its
+   * tab becomes the active one, not while it stays so (on a change of the tree, or when the window
+   * comes to the front again) — it may have been marked while its tab was in front. Taken at start,
+   * so a tab VS Code restores in front does not count either.
+   */
+  let activeClaudeTab = activeClaudeLabel();
   /** The Claude tab you are looking at counts as "seen". */
   const markActiveTabSeen = (): void => {
-    if (!vscode.window.state.focused) return;
-    const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-    if (tab && tab.input instanceof vscode.TabInputWebview && tab.input.viewType.includes('claudeVSCodePanel')) {
-      store.markSeenByTabLabel(tab.label);
-    }
+    const label = activeClaudeLabel();
+    const changed = label !== activeClaudeTab;
+    activeClaudeTab = label;
+    if (label !== undefined && vscode.window.state.focused) store.markSeenByTabLabel(label, changed);
   };
 
   ctx.subscriptions.push(
@@ -307,9 +318,15 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     if (node) return [node];
     return [...view.selection];
   };
-  /** This window's sessions among the rows (the ones folders and labels can be changed for). */
+  /**
+   * This window's sessions among the rows (the ones folders and labels can be changed for) — not the
+   * hidden ones: VS Code shows the menu of the row clicked, and passes every selected row.
+   */
   const sessionIds = (node?: Node, nodes?: Node[]): string[] =>
-    selection(node, nodes).flatMap((n) => (n.kind === 'session' ? [n.id] : []));
+    selection(node, nodes).flatMap((n) => (n.kind === 'session' && !store.get(n.id)?.hidden ? [n.id] : []));
+  /** This window's hidden sessions among the rows (Unhide). */
+  const hiddenIds = (node?: Node, nodes?: Node[]): string[] =>
+    selection(node, nodes).flatMap((n) => (n.kind === 'session' && store.get(n.id)?.hidden ? [n.id] : []));
 
   /**
    * Turns all projects on (the store lists them before the tree draws them: one full refresh) or
@@ -416,8 +433,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   /** Waiting for you first, then finished; pressing again moves on to the next one. */
   let lastJump: string | undefined;
   reg('sessionTree.nextAttention', async () => {
-    // the whole tree: with all projects shown, also the sessions of other projects
-    const id = nextInCycle(attentionOrder(store.shown()), lastJump);
+    // the whole tree: with all projects shown, also the sessions of other projects (not hidden ones)
+    const id = nextInCycle(attentionOrder(store.counted()), lastJump);
     if (!id) {
       void vscode.window.setStatusBarMessage('$(check) No Claude session is waiting for you', 3000);
       return;
@@ -552,7 +569,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   });
 
   reg('sessionTree.moveTo', async (node?: Node, nodes?: Node[]) => {
-    const picked = selection(node, nodes).filter((n) => n.kind !== 'older');
+    // a hidden session keeps its folder until it is unhidden
+    const picked = selection(node, nodes).filter((n) => n.kind !== 'older' && n.kind !== 'hidden' && !(n.kind === 'session' && store.get(n.id)?.hidden));
     if (!picked.length) return;
     const singleFolder = picked.length === 1 && picked[0].kind === 'folder' ? picked[0].id : undefined;
     const dest = await pickFolder('Move to…', singleFolder);
@@ -691,6 +709,13 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       }
     }
   });
+
+  // Each one on every selected session it fits (the store checks again): VS Code shows the menu of the
+  // row clicked by its state, and passes every selected row along.
+  reg('sessionTree.markUnread', (node?: Node, nodes?: Node[]) => store.markUnread(sessionIds(node, nodes)));
+  reg('sessionTree.markRead', (node?: Node, nodes?: Node[]) => store.markRead(sessionIds(node, nodes)));
+  reg('sessionTree.hideSession', (node?: Node, nodes?: Node[]) => store.hide(sessionIds(node, nodes)));
+  reg('sessionTree.unhideSession', (node?: Node, nodes?: Node[]) => store.unhide(hiddenIds(node, nodes)));
 
   reg('sessionTree.copyId', async (node?: Node, nodes?: Node[]) => {
     // also of another project's sessions (reading them changes nothing)
@@ -931,7 +956,7 @@ export function deactivate(): void {
 function statusTooltip(store: SessionStore, c: { running: number; waiting: number; done: number }): vscode.MarkdownString {
   const md = new vscode.MarkdownString(undefined, true);
   md.appendMarkdown(`Claude sessions: ${c.running} working, ${c.waiting} waiting for you, ${c.done} finished\n\n`);
-  const order = attentionOrder(store.shown());
+  const order = attentionOrder(store.counted());
   for (const id of order.slice(0, 8)) {
     const v = store.lookup(id);
     const project = store.get(id) ? undefined : store.projectOf(id);

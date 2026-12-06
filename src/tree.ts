@@ -18,6 +18,8 @@ export type Node =
   /** The second line under a sub-agent (sessionTree.showSubagentSecondLine): its only child. */
   | { kind: 'aline'; sessionId: string; id: string }
   | { kind: 'older' }
+  /** "Hidden": the sessions you hid, at the very bottom (after "Older"). */
+  | { kind: 'hidden' }
   | { kind: 'setup' }
   /** A project (sessionTree.showAllProjects): this window's own, or another one; key = the project's key. */
   | { kind: 'project'; key: string }
@@ -65,6 +67,7 @@ const AGENT_VARIANTS = 4; // = working colours in scripts/icon-palette.json (med
 
 /** Shared element objects: VS Code finds tree elements by identity, which row-level refreshes rely on. */
 const OLDER: Node = { kind: 'older' };
+const HIDDEN: Node = { kind: 'hidden' };
 const SETUP: Node = { kind: 'setup' };
 
 const isLive = (s: SessionView): boolean => s.status === 'running' || s.status === 'waiting' || s.status === 'done' || s.status === 'stale';
@@ -86,6 +89,25 @@ export function allProjectsSetting(): boolean {
 
 /** Rows of another project: what the tree offers on them (package.json "viewItem == …"). */
 export const OTHER_CONTEXT = { project: 'otherProject', folder: 'otherFolder', session: 'otherSession', agent: 'otherAgent' } as const;
+
+/**
+ * This window's session rows, by what their menu offers (package.json "viewItem …"): Mark as Unread
+ * on a quiet one, Mark as Read on a finished one not seen yet, Hide on any of these and on one with
+ * no signal; neither on a working or waiting one. Under "Hidden": only Copy Session ID and Unhide.
+ */
+export function sessionContext(v: { status: Status; hidden?: boolean } | undefined): string {
+  if (v?.hidden) return 'hiddenSession';
+  switch (v?.status) {
+    case 'idle':
+      return 'sessionIdle';
+    case 'done':
+      return 'sessionDone';
+    case 'stale':
+      return 'sessionStale';
+    default:
+      return 'session';
+  }
+}
 
 /** Sessions by their last activity (in 10-minute windows, so they do not swap on every event), then by title. */
 const bySortOrder = (a: SessionView, b: SessionView): number =>
@@ -357,7 +379,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   /** Every session row of the tree: this window's, then (all projects on) the other projects' shown ones. */
   private sessionEntries(): SessionEntry[] {
     const cutoff = this.recentCutoff();
-    const out: SessionEntry[] = this.store.all().map((v) => ({ node: this.sessionNode(v.id), v, key: v.id, line: this.activeLine(v) && !this.isOlder(v, cutoff) }));
+    const out: SessionEntry[] = this.store.all().map((v) => ({ node: this.sessionNode(v.id), v, key: v.id, line: this.activeLine(v) && !v.hidden && !this.isOlder(v, cutoff) }));
     if (!this.allOn) return out;
     for (const p of this.store.others()) {
       for (const v of p.sessions.values()) out.push({ node: this.xsessionNode(p.key, v.id), v, key: `${p.key}\u0000${v.id}`, line: this.activeLine(v), project: p });
@@ -458,11 +480,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.agentRowIds.has(e.key) || e.v.agents.length ? `${prefix}s:${e.v.id}:agents` : `${prefix}s:${e.v.id}`;
   }
 
-  /** Does this session have the second line under it? (the line is on, the session is not quiet nor in "Older") */
+  /** Does this session have the second line under it? (the line is on, the session is not quiet nor in "Older" or "Hidden") */
   hasLine(sessionId: string): boolean {
     if (!this.lineOn) return false;
     const v = this.store.get(sessionId);
-    return !!v && this.activeLine(v) && !this.isOlder(v);
+    return !!v && this.activeLine(v) && !v.hidden && !this.isOlder(v);
   }
 
   /** What the second line of a session says now (undefined: it has none). */
@@ -592,6 +614,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const own = [JSON.stringify(s.folders), JSON.stringify(s.labelDefs)];
     for (const container of [null, ...Object.keys(s.folders)]) own.push(this.sessionsIn(container).map((v) => v.id).join(','));
     own.push(this.olderSessions().map((v) => v.id).join(','));
+    own.push(this.hiddenSessions().map((v) => v.id).join(','));
     const out = new Map<string, string>([['', own.join('\u0002')]]);
     if (!this.allOn) return out;
     for (const p of this.store.others()) {
@@ -625,7 +648,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     for (const id of Object.keys(this.store.state.folders)) out.set(this.folderNode(id), key(this.folderCounts(id)));
     if (!this.allOn) return out;
     const own = this.ownProjectNode();
-    if (own) out.set(own, key(countStatuses(this.store.all())));
+    if (own) out.set(own, key(countStatuses(this.placed())));
     for (const p of this.store.others()) {
       out.set(this.projectNode(p.key), key(countStatuses(p.sessions.values())));
       for (const id of Object.keys(p.state.folders)) out.set(this.xfolderNode(p.key, id), key(this.otherFolderCounts(p, id)));
@@ -655,7 +678,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const alines = new Map<Node, string>();
     for (const e of entries) {
       const v = e.v;
-      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}`);
+      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}`);
       if (e.line) lines.set(this.lineNodeOf(e), lineKey(secondLine(v, options)));
       agentSets.set(e.node, v.agents.map((a) => a.id).join(','));
       // with its own line, what a sub-agent does is shown there, not on its row
@@ -798,8 +821,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       this.viewState.setCollapsed(projectRowKey(this.hashOf(node.key)), collapsed, !this.isOwnProject(node));
     } else if (node.kind === 'xfolder') {
       this.xCollapsed.set(`${node.project}\u0000${node.id}`, collapsed);
-    } else if (node.kind === 'folder' || node.kind === 'older') {
-      const key = node.kind === 'folder' ? node.id : model.OLDER_KEY;
+    } else if (node.kind === 'folder' || node.kind === 'older' || node.kind === 'hidden') {
+      const key = node.kind === 'folder' ? node.id : node.kind === 'older' ? model.OLDER_KEY : model.HIDDEN_KEY;
       if (node.kind === 'folder' && !this.store.state.folders[key]) return;
       if (model.isCollapsed(this.store.state, key) !== collapsed) {
         this.store.state.collapsed[key] = collapsed;
@@ -827,9 +850,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return Date.now() - Math.max(0, days) * 24 * 3600 * 1000;
   }
 
+  /** This window's sessions in their places — all but the hidden ones (those are under "Hidden" and count nowhere). */
+  private placed(): SessionView[] {
+    return this.store.all().filter((v) => !v.hidden);
+  }
+
   private sessionsIn(folderId: string | null): SessionView[] {
-    return this.store
-      .all()
+    return this.placed()
       .filter((s) => (s.folderId ?? null) === folderId)
       .sort(bySortOrder);
   }
@@ -843,22 +870,30 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.sessionsIn(null).filter((s) => s.lastActivity < cutoff && !isLive(s));
   }
 
-  /** Is the session under "Older"? (no folder, inactive for longer than recentDays, nothing going on) */
+  /** Is the session under "Older"? (no folder, inactive for longer than recentDays, nothing going on, not hidden) */
   private isOlder(v: SessionView, cutoff = this.recentCutoff()): boolean {
-    return !v.folderId && v.lastActivity < cutoff && !isLive(v);
+    return !v.hidden && !v.folderId && v.lastActivity < cutoff && !isLive(v);
+  }
+
+  /** The sessions under "Hidden", in the order of "Older": by their last activity. */
+  private hiddenSessions(): SessionView[] {
+    return this.store
+      .all()
+      .filter((v) => v.hidden)
+      .sort(bySortOrder);
   }
 
   /** Recursive status counts for a folder's description. */
   private folderCounts(folderId: string): Record<Status, number> {
     const s = this.store.state;
-    return countStatuses(this.store.all().filter((v) => v.folderId && model.isDescendant(s, v.folderId, folderId)));
+    return countStatuses(this.placed().filter((v) => v.folderId && model.isDescendant(s, v.folderId, folderId)));
   }
 
   private otherFolderCounts(p: OtherProject, folderId: string): Record<Status, number> {
     return countStatuses([...p.sessions.values()].filter((v) => v.folderId && model.isDescendant(p.state, v.folderId, folderId)));
   }
 
-  /** This window's tree as it was before projects: its folders, loose sessions and "Older". */
+  /** This window's tree as it was before projects: its folders, loose sessions, "Older" and "Hidden". */
   private ownRoot(): Node[] {
     const s = this.store.state;
     const cutoff = this.recentCutoff();
@@ -867,7 +902,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       .filter((x) => x.lastActivity >= cutoff || isLive(x))
       .map((x) => this.sessionNode(x.id));
     const older: Node[] = this.olderSessions().length ? [OLDER] : [];
-    return [...folders, ...loose, ...older];
+    const hidden: Node[] = this.hiddenSessions().length ? [HIDDEN] : [];
+    return [...folders, ...loose, ...older, ...hidden];
   }
 
   /** Another project's folders and sessions in a folder (null: its top), as its own window shows them, without "Older". */
@@ -915,6 +951,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       ];
     }
     if (node.kind === 'older') return this.olderSessions().map((x) => this.sessionNode(x.id));
+    if (node.kind === 'hidden') return this.hiddenSessions().map((x) => this.sessionNode(x.id));
     if (node.kind === 'session') {
       const agents = (this.store.get(node.id)?.agents ?? []).map((a) => this.agentNode(node.id, a.id));
       return this.hasLine(node.id) ? [this.lineNode(node.id), ...agents] : agents;
@@ -934,11 +971,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
         return this.sessionNode(node.sessionId);
       case 'session': {
         const v = this.store.get(node.id);
+        if (v?.hidden) return HIDDEN; // its folder is kept for when it comes back
         if (v?.folderId) return this.folderNode(v.folderId);
         if (v && this.isOlder(v)) return OLDER;
         return this.ownProjectNode();
       }
       case 'older':
+      case 'hidden':
         return this.ownProjectNode();
       case 'xfolder': {
         const parent = this.otherOf(node.project)?.state.folders[node.id]?.parent;
@@ -966,6 +1005,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     for (let p = this.getParent(node); p; p = this.getParent(p)) {
       if (p.kind === 'folder' && model.isCollapsed(this.store.state, p.id)) return false;
       if (p.kind === 'older' && model.isCollapsed(this.store.state, model.OLDER_KEY)) return false;
+      if (p.kind === 'hidden' && model.isCollapsed(this.store.state, model.HIDDEN_KEY)) return false;
       if (p.kind === 'project' && this.isProjectCollapsed(p)) return false;
       if (p.kind === 'xfolder' && this.isOtherFolderCollapsed(p.project, p.id)) return false;
     }
@@ -996,6 +1036,20 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       item.resourceUri = vscode.Uri.from({ scheme: FOLDER_SCHEME, path: '/older' });
       item.tooltip = 'Sessions without a folder, inactive for a while. Drag one into a folder to keep it at hand.';
       item.contextValue = 'older';
+      return item;
+    }
+    if (node.kind === 'hidden') {
+      const n = this.hiddenSessions().length;
+      const collapsed = model.isCollapsed(this.store.state, model.HIDDEN_KEY);
+      const item = new vscode.TreeItem('Hidden', collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
+      item.id = 'hidden';
+      item.description = String(n);
+      // a folder icon like "Older" (see folderIcon): the sessions inside sit as in a folder
+      item.iconPath = this.folderIcon(!collapsed);
+      item.resourceUri = vscode.Uri.from({ scheme: FOLDER_SCHEME, path: '/hidden' });
+      item.tooltip =
+        "Sessions you hid: they count nowhere. Hidden only in this tree — they stay in Claude Code's history (/resume). One that does something comes back by itself; right click → Unhide Session puts one back where it was.";
+      item.contextValue = 'hidden';
       return item;
     }
     if (node.kind === 'project') return this.projectItem(node);
@@ -1053,7 +1107,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (v?.agents.length) this.agentRowIds.add(node.id);
     item.id = this.rowId(node.id, line);
     if (v) this.last?.rowIds.set(node.id, item.id); // as drawn: a later change of it is a re-select
-    item.contextValue = 'session';
+    item.contextValue = sessionContext(v);
     return item;
   }
 
@@ -1093,7 +1147,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const item = new vscode.TreeItem(name ?? '?', collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
     item.id = `p:${this.hashOf(node.key)}`;
     item.contextValue = own ? 'project' : OTHER_CONTEXT.project;
-    const counts = countStatuses(own ? this.store.all() : p ? p.sessions.values() : []);
+    const counts = countStatuses(own ? this.placed() : p ? p.sessions.values() : []);
     const inside = collapsed ? insideOf(counts) : undefined;
     item.iconPath =
       inside === 'running' ? this.workingIcon(item.id) : inside ? this.statusIcon(inside) : new vscode.ThemeIcon(collapsed ? 'root-folder' : 'root-folder-opened');
@@ -1217,7 +1271,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const st = STATUS[v.status];
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
-    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.viaAgents ? ' — in a sub-agent' : ''}`);
+    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.markedUnread !== undefined && v.status === 'done' ? ' (marked as unread)' : ''}${v.viaAgents ? ' — in a sub-agent' : ''}`);
     // the tool only with showSessionActivity (the event alone says nothing about what is done)
     const showActivity = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showSessionActivity', true);
     const tool = showActivity && v.event?.toolName ? `: ${escapeMd(v.event.toolName)}` : '';
@@ -1231,6 +1285,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);
     if (v.agents.length) facts.push(`$(type-hierarchy-sub) Sub-agent${v.agents.length > 1 ? 's' : ''}: ${agentCounts(v.agents)}`);
     if (!project) facts.push(this.isOpenInTab(v.title) ? '$(window) Open in a tab' : '$(history) Not open in a tab');
+    if (v.hidden) facts.push('$(eye-closed) Hidden — counted nowhere until you unhide it or it does something');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
     const showConversation = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showConversationInTooltip', true);
     if (showConversation && (v.resume?.lastPrompt || v.resume?.lastReply)) {
@@ -1268,7 +1323,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     md.appendMarkdown(`**${escapeMd(name)}**\n\n`);
     const paths = own ? this.store.ownProject?.paths ?? [] : p?.paths ?? [];
     if (paths.length) md.appendMarkdown(`${paths.slice(0, 4).map((x) => `$(folder) ${escapeMd(redact(x))}`).join('  \n')}${paths.length > 4 ? `  \n… and ${paths.length - 4} more` : ''}\n\n`);
-    const c = countStatuses(own ? this.store.all() : p ? p.sessions.values() : []);
+    const c = countStatuses(own ? this.placed() : p ? p.sessions.values() : []);
     const lines = INSIDE_ORDER.filter((st) => c[st]).map((st) => `$(${STATUS[st].icon}) ${STATUS[st].text}: ${c[st]}`);
     md.appendMarkdown(lines.length ? lines.join('  \n') : 'Nothing going on');
     if (own) md.appendMarkdown('\n\nThis window.');
@@ -1281,9 +1336,17 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   }
 
   handleDrag(source: readonly Node[], data: vscode.DataTransfer): void {
-    // only this window's folders and sessions: another project is read-only here
-    const nodes = source.filter((n) => n.kind === 'folder' || n.kind === 'session');
+    // only this window's folders and sessions: another project is read-only here; a hidden session
+    // keeps its folder until it is unhidden
+    const nodes = source.filter((n) => n.kind === 'folder' || (n.kind === 'session' && !this.store.get(n.id)?.hidden));
     if (nodes.length) data.set(MIME, new vscode.DataTransferItem(nodes));
+  }
+
+  /** Is the row "Hidden", a hidden session or a row under one? Nothing is dropped there. */
+  private underHidden(n: Node): boolean {
+    if (n.kind === 'hidden') return true;
+    const id = n.kind === 'session' ? n.id : n.kind === 'agent' || n.kind === 'line' || n.kind === 'aline' ? n.sessionId : undefined;
+    return !!id && !!this.store.get(id)?.hidden;
   }
 
   handleDrop(target: Node | undefined, data: vscode.DataTransfer): void {
@@ -1293,7 +1356,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       void vscode.window.setStatusBarMessage('Session Tree: another project is read-only here — move its sessions in its own window', 4000);
       return;
     }
-    const nodes = item.value as Node[];
+    if (target && this.underHidden(target)) return;
+    const nodes = (item.value as Node[]).filter((n) => n.kind === 'folder' || (n.kind === 'session' && !this.store.get(n.id)?.hidden));
     let dest: string | null = null;
     if (target?.kind === 'folder') dest = target.id;
     else if (target?.kind === 'session') dest = this.store.get(target.id)?.folderId ?? null;
