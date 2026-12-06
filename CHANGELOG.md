@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 (2026-12-06)
+
+- **Mark as Unread / Mark as Read.** Right click on a quiet session → *Mark as Unread*: it gets the green check of a finished session you have not seen yet — in the badge, the status bar counters, <kbd>⌥⌘J</kbd> (from the moment you marked it), a collapsed folder and the second line — so you come back to it. It stays so until you see it (open it, its Claude tab becomes the active one, or *Mark as Read*) or something happens in it (a new hook event of the session or of a sub-agent). *Mark as Read* on a finished session counts it as seen without opening it. Both on several selected sessions, and without the hooks too.
+- **Hide Session.** Right click on a session that is not working or waiting for you → *Hide Session*: it moves to **Hidden**, a new group at the very bottom of the tree (after **Older**, collapsed at first, remembered as you leave it), and counts nowhere — not in the badge, the counters, <kbd>⌥⌘J</kbd>, its folder or project, nor in the other windows with All Projects on. Its folder and label stay: *Unhide Session* puts it back where it was. A hidden session that does something comes back by itself. It is hidden only in this tree — nothing of Claude Code's is touched, and it stays in Claude Code's history (`/resume`).
+- Check Setup counts hidden sessions apart.
+
 ## 0.12.1
 
 - **A new description** on the Marketplace and Open VSX: an animation of the tree at work and pictures of the second line, all projects, the Label menu and the tooltip, each feature in a few sentences. Everything in full detail (what is read and written, every command, Check Setup, limitations) moved to [docs/details.md](docs/details.md). No change to the extension itself.
