@@ -133,3 +133,21 @@ export function foldAgents(session: Status, agents: readonly { status: 'running'
   if (agents.some((a) => a.status === 'running')) return 'running';
   return session;
 }
+
+/**
+ * "Mark as Unread": does the mark still hold — the session shown as finished, not seen yet? Until it
+ * is seen after the mark, or a hook event comes after it (`signalAt`: the latest event of the session
+ * itself — not SessionStart / SessionEnd, which a reload fires too — or of one of its sub-agents).
+ */
+export function unreadMarkHolds(markedAt: number | undefined, seenAt: number | undefined, signalAt: number): markedAt is number {
+  return markedAt !== undefined && (seenAt === undefined || seenAt <= markedAt) && signalAt <= markedAt;
+}
+
+/**
+ * "Hide Session": does a hidden session come back by itself? When it shows new work after it was
+ * hidden (`signalAt`: its last message, an event of its own — not SessionStart / SessionEnd — or of
+ * a sub-agent), or works or waits for you again (also through a sub-agent).
+ */
+export function wokeSinceHidden(hiddenAt: number, signalAt: number, status: Status): boolean {
+  return signalAt > hiddenAt || status === 'running' || status === 'waiting';
+}

@@ -10,7 +10,7 @@ import { formatReport, hookBlockers, hookSmokeTest, latestEvent, redact, summari
 import * as hooks from '../core/hooks';
 import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
-import { effectiveStatus, foldAgents, isActivityEvent, isSessionEvent, parseHookPayload, statusFromEvent } from '../core/status';
+import { effectiveStatus, foldAgents, isActivityEvent, isSessionEvent, parseHookPayload, statusFromEvent, unreadMarkHolds, wokeSinceHidden } from '../core/status';
 import { agoText, compactAgo } from '../core/time';
 import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, plainPreview, TranscriptCache } from '../core/transcripts';
 
@@ -83,6 +83,25 @@ test('effectiveStatus: stale, seen, interrupted', () => {
   assert.equal(effectiveStatus(stop, { ...base, seenAt: 1_000_001 }), 'idle');
   assert.equal(effectiveStatus(stop, { ...base, seenAt: 999_999 }), 'done', 'seen before it finished');
   assert.equal(effectiveStatus(undefined, base), 'idle');
+});
+
+test('Mark as Unread: the mark holds until the session is seen after it or a hook event comes after it', () => {
+  const mark = 5000;
+  assert.equal(unreadMarkHolds(undefined, undefined, 0), false, 'no mark');
+  assert.equal(unreadMarkHolds(mark, undefined, 0), true, 'never seen, no events (no hooks)');
+  assert.equal(unreadMarkHolds(mark, 4000, 3000), true, 'seen before the mark, last event before it');
+  assert.equal(unreadMarkHolds(mark, mark, mark), true, 'at the same moment: still marked');
+  assert.equal(unreadMarkHolds(mark, 5001, 3000), false, 'seen after the mark (opened, its tab became active, Mark as Read)');
+  assert.equal(unreadMarkHolds(mark, 4000, 5001), false, 'a hook event after the mark: the normal rules alone decide');
+});
+
+test('Hide Session: a hidden session comes back with new work, or when it works or waits again', () => {
+  const at = 5000;
+  for (const st of ['idle', 'done', 'stale'] as const) assert.equal(wokeSinceHidden(at, 4000, st), false, `${st}, nothing since`);
+  assert.equal(wokeSinceHidden(at, at, 'idle'), false, 'its last sign of work is when it was hidden');
+  assert.equal(wokeSinceHidden(at, 5001, 'idle'), true, 'a message or an event after it was hidden');
+  assert.equal(wokeSinceHidden(at, 4000, 'running'), true, 'works (a sub-agent found by its transcript)');
+  assert.equal(wokeSinceHidden(at, 4000, 'waiting'), true, 'waits for you');
 });
 
 // ---------- transcripts ----------
@@ -239,6 +258,18 @@ test('normalize survives garbage and dangling references', () => {
   assert.deepEqual(s.placement, { S1: 'a' });
   assert.deepEqual(s.labels, { S1: 'todo' });
   assert.deepEqual(s.seen, { S1: 10 });
+});
+
+test('normalize: "unread" and "hidden" — numbers kept, junk dropped, missing in states before 0.14', () => {
+  const old = model.normalize({ v: 2, folders: { f1: { name: 'Work', parent: null } }, placement: { S1: 'f1' }, seen: { S1: 3 }, collapsed: { older: false } });
+  assert.deepEqual([old.unread, old.hidden], [{}, {}], 'a state of 0.12 gets empty maps');
+  assert.deepEqual(old.placement, { S1: 'f1' });
+  const s = model.normalize({ unread: { S1: 10, S2: 'x', S3: null }, hidden: { S1: 20, S4: true, S5: 7 } });
+  assert.deepEqual(s.unread, { S1: 10 });
+  assert.deepEqual(s.hidden, { S1: 20, S5: 7 }, 'kept for sessions not read yet too (nothing is pruned)');
+  assert.deepEqual(model.normalize({ unread: [1], hidden: 'x' }).hidden, {});
+  const back = model.normalize(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual([back.unread, back.hidden], [s.unread, s.hidden], 'round trip');
 });
 
 // ---------- hooks (settings.json) ----------
@@ -442,6 +473,16 @@ test('next session: waiting first, then finished, each longest-waiting first', (
   assert.deepEqual(order, ['wait-early', 'wait-late', 'done-early', 'done-late']);
 });
 
+test('next session: a session marked as unread waits from the moment it was marked', () => {
+  const order = attentionOrder([
+    { id: 'done', status: 'done', lastActivity: 50, event: { at: 50 } },
+    { id: 'marked-late', status: 'done', lastActivity: 5, event: { at: 5 }, markedUnread: 80 },
+    { id: 'marked-early', status: 'done', lastActivity: 1, markedUnread: 20 },
+    { id: 'wait', status: 'waiting', lastActivity: 90, event: { at: 90 } },
+  ]);
+  assert.deepEqual(order, ['wait', 'marked-early', 'done', 'marked-late'], 'not ahead of the ones finished since because of an old Stop');
+});
+
 test('next session: repeated presses cycle, a handled session drops out', () => {
   assert.equal(nextInCycle([]), undefined);
   assert.equal(nextInCycle(['a', 'b', 'c']), 'a');
@@ -543,6 +584,10 @@ test('folders: colour and collapsed state are kept, checked and cleaned up', () 
   const b = model.addFolder(s, 'B', a);
   assert.equal(model.isCollapsed(s, a), false, 'folders start open');
   assert.equal(model.isCollapsed(s, model.OLDER_KEY), true, '"Older" starts closed');
+  assert.equal(model.isCollapsed(s, model.HIDDEN_KEY), true, '"Hidden" starts closed too');
+  s.collapsed[model.HIDDEN_KEY] = false;
+  assert.equal(model.isCollapsed(model.normalize(JSON.parse(JSON.stringify(s))), model.HIDDEN_KEY), false, 'opened "Hidden" is remembered');
+  delete s.collapsed[model.HIDDEN_KEY];
   model.setFolderColor(s, a, 'purple');
   s.collapsed[a] = true;
   s.collapsed[b] = true;
@@ -558,6 +603,7 @@ test('folders: colour and collapsed state are kept, checked and cleaned up', () 
   const junk = model.normalize({ folders: { f1: { name: 'X', parent: null, color: 'chartreuse' } }, collapsed: { f1: 'yes', gone: true, older: false } });
   assert.equal('color' in junk.folders.f1, false);
   assert.deepEqual(junk.collapsed, { older: false });
+  assert.deepEqual(model.normalize({ collapsed: { hidden: false, older: 'no' } }).collapsed, { hidden: false });
 });
 
 test('labels: rename, recolour, delete (also from sessions)', () => {

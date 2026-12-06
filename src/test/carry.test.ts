@@ -55,12 +55,15 @@ test('carry: a failed write leaves the old copy and no temp file', () => {
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dir(OLD), carry.COPY_FILE), 'utf8')), { n: 1 });
 });
 
-test('model: hasContent — folders, placements, labels or changed label definitions; not "seen" or collapsed rows', () => {
+test('model: hasContent — folders, placements, labels, hidden sessions or changed label definitions; not "seen", "unread" or collapsed rows', () => {
   const s = model.emptyState();
   assert.equal(model.hasContent(s), false);
   s.seen.x = 1;
+  s.unread.x = 2;
   s.collapsed.y = true;
+  s.collapsed[model.HIDDEN_KEY] = false;
   assert.equal(model.hasContent(s), false);
+  assert.equal(model.hasContent({ ...model.emptyState(), hidden: { s: 1 } }), true, 'a hidden session is something the user made');
   assert.equal(model.hasContent({ ...model.emptyState(), folders: { f: { name: 'F', parent: null } } }), true);
   assert.equal(model.hasContent({ ...model.emptyState(), placement: { s: 'f' } }), true);
   assert.equal(model.hasContent({ ...model.emptyState(), labels: { s: 'todo' } }), true);
@@ -68,6 +71,23 @@ test('model: hasContent — folders, placements, labels or changed label definit
   renamed.labelDefs[0].name = 'Backlog';
   assert.equal(model.hasContent(renamed), true);
   assert.equal(model.hasContent(model.normalize(JSON.parse(JSON.stringify(model.emptyState())))), false, 'a stored empty state stays empty');
+});
+
+test('carry: a copy keeps "unread" and "hidden"; read under a later id it is the same tree', () => {
+  const s = storage();
+  const state = model.emptyState();
+  state.folders.f1 = { name: 'Work', parent: null };
+  state.placement.S1 = 'f1';
+  state.hidden.S1 = 1000;
+  state.unread.S2 = 2000;
+  state.collapsed[model.HIDDEN_KEY] = false;
+  carry.writeCopy(s.dir(OLD), state);
+  const earlier = carry.readEarlierCopy(s.dir(NEW), NEW);
+  assert.ok(earlier);
+  const back = model.normalize(earlier.raw);
+  assert.deepEqual(back, state);
+  assert.equal(model.hasContent(model.normalize({ v: 2, hidden: { S1: 1 } })), true, 'only a hidden session: carried over');
+  assert.equal(model.hasContent(model.normalize({ v: 2, unread: { S1: 1 } })), false, 'only a mark "unread": not');
 });
 
 test('paths: pathKey compares Windows paths without case (VS Code c:\\, Claude Code C:\\), others exactly', () => {

@@ -28,6 +28,8 @@ export interface FolderDef {
 
 /** Key of the "Older" group in TreeState.collapsed (folder ids start with "f", so it cannot clash). */
 export const OLDER_KEY = 'older';
+/** Key of the "Hidden" group in TreeState.collapsed (like OLDER_KEY). */
+export const HIDDEN_KEY = 'hidden';
 
 export interface LabelDef {
   id: string;
@@ -46,8 +48,18 @@ export interface TreeState {
   labels: Record<string, string>;
   /** sessionId → when the user last looked at it (ms) */
   seen: Record<string, number>;
+  /**
+   * sessionId → when the user marked it as unread (ms): it shows as finished, not seen yet, until it
+   * is seen or something happens in it (core/status.ts unreadMarkHolds).
+   */
+  unread: Record<string, number>;
+  /**
+   * sessionId → when the user hid it (ms): it is listed under "Hidden" — its folder and label kept —
+   * until it is unhidden or something happens in it (core/status.ts wokeSinceHidden).
+   */
+  hidden: Record<string, number>;
   labelDefs: LabelDef[];
-  /** folderId (or OLDER_KEY) → collapsed in the tree; missing = folders open, "Older" closed */
+  /** folderId (or OLDER_KEY, HIDDEN_KEY) → collapsed in the tree; missing = folders open, "Older" and "Hidden" closed */
   collapsed: Record<string, boolean>;
 }
 
@@ -98,15 +110,19 @@ const V1_DEFAULTS: Record<string, [string, string]> = {
 };
 
 export function emptyState(): TreeState {
-  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
+  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, unread: {}, hidden: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
 }
 
-/** Whether the user made anything here: folders, sessions placed or labelled, labels changed ("seen" and collapsed rows do not count). */
+/**
+ * Whether the user made anything here: folders, sessions placed, labelled or hidden, labels changed
+ * ("seen", "unread" and collapsed rows do not count).
+ */
 export function hasContent(s: TreeState): boolean {
   return (
     Object.keys(s.folders).length > 0 ||
     Object.keys(s.placement).length > 0 ||
     Object.keys(s.labels).length > 0 ||
+    Object.keys(s.hidden).length > 0 ||
     JSON.stringify(s.labelDefs) !== JSON.stringify(DEFAULT_LABELS)
   );
 }
@@ -134,8 +150,11 @@ export function normalize(raw: unknown): TreeState {
       for (const [k, v] of Object.entries(raw[key])) if (typeof v === 'string') s[key][k] = v;
     }
   }
-  if (isObj(raw.seen)) {
-    for (const [k, v] of Object.entries(raw.seen)) if (typeof v === 'number') s.seen[k] = v;
+  // (states written before 0.14 have no "unread" and "hidden")
+  for (const key of ['seen', 'unread', 'hidden'] as const) {
+    if (isObj(raw[key])) {
+      for (const [k, v] of Object.entries(raw[key])) if (typeof v === 'number') s[key][k] = v;
+    }
   }
   if (Array.isArray(raw.labelDefs)) {
     const v1 = raw.v !== 2;
@@ -156,7 +175,7 @@ export function normalize(raw: unknown): TreeState {
     if (defs.length) s.labelDefs = defs;
   }
   if (isObj(raw.collapsed)) {
-    for (const [k, v] of Object.entries(raw.collapsed)) if (typeof v === 'boolean' && (k === OLDER_KEY || s.folders[k])) s.collapsed[k] = v;
+    for (const [k, v] of Object.entries(raw.collapsed)) if (typeof v === 'boolean' && (k === OLDER_KEY || k === HIDDEN_KEY || s.folders[k])) s.collapsed[k] = v;
   }
   for (const [sid, fid] of Object.entries(s.placement)) if (!s.folders[fid]) delete s.placement[sid];
   for (const [sid, lid] of Object.entries(s.labels)) if (!s.labelDefs.some((l) => l.id === lid)) delete s.labels[sid];
@@ -210,9 +229,9 @@ export function setFolderColor(s: TreeState, id: string, color: ColorName | null
   else delete f.color;
 }
 
-/** Is this folder (or OLDER_KEY) collapsed in the tree? Folders start open, "Older" closed. */
+/** Is this folder (or OLDER_KEY, HIDDEN_KEY) collapsed in the tree? Folders start open, "Older" and "Hidden" closed. */
 export function isCollapsed(s: TreeState, key: string): boolean {
-  return s.collapsed[key] ?? key === OLDER_KEY;
+  return s.collapsed[key] ?? (key === OLDER_KEY || key === HIDDEN_KEY);
 }
 
 /** Returns false (and changes nothing) when the move would put a folder inside itself. */
