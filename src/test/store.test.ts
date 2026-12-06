@@ -1154,7 +1154,7 @@ test('store: Claude Code compacting a session on its own is no new work — a hi
     e.touch(file, later + 2);
   };
   compact(f, true);
-  compact(g, false);
+  compact(g, true);
   s.refresh();
   assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID] !== undefined], [true, true], 'compacted: still hidden');
   assert.deepEqual([s.get(SID2)?.status, s.get(SID2)?.hidden, s.state.unread[SID2] !== undefined, s.state.hidden[SID2] !== undefined], ['done', true, true, true], 'interrupted, then compacted: quiet underneath, still marked and hidden');

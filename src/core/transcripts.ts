@@ -36,6 +36,8 @@ export interface SessionInfo {
 
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 256 * 1024;
+/** How far back from the end a big transcript is read when its tail holds no message that tells whether it was interrupted. */
+const BACK_BYTES = 2 * 1024 * 1024;
 const MAX_TITLE = 120;
 const MAX_PREVIEW = 280;
 
@@ -112,23 +114,38 @@ export function extractTitle(head: string[], tail: string[]): string | undefined
 }
 
 /**
- * True when the last conversation message is Claude Code's "[Request interrupted by user…]". A
- * compaction summary after it does not count: Claude Code compacts an idle session in the background.
+ * Is the last conversation message Claude Code's "[Request interrupted by user…]"? Undefined when
+ * the lines hold no message that tells: none at all, or only a compaction summary and lines Claude
+ * Code marks as meta (it compacts an idle session in the background and adds a reminder after the
+ * summary — no new message of the conversation). Lines that are no message do not count against
+ * the limit (Claude Code appends title and cost lines whenever it restores a session).
  */
-export function isInterrupted(tail: string[]): boolean {
-  for (let i = tail.length - 1, seen = 0; i >= 0 && seen < 200; i--, seen++) {
-    const l = tail[i];
+function interruptedIn(lines: string[]): boolean | undefined {
+  for (let i = lines.length - 1, parsed = 0; i >= 0 && parsed < 200; i--) {
+    const l = lines[i];
     if (!l.includes('"type":"user"') && !l.includes('"type":"assistant"')) continue;
+    parsed++;
     try {
       const o = JSON.parse(l);
       if (o.type === 'assistant') return false;
-      if (o.type === 'user' && o.isCompactSummary === true) continue;
-      if (o.type === 'user') return messageText(o).trim().startsWith('[Request interrupted by user');
+      if (o.type !== 'user' || o.isCompactSummary === true) continue;
+      if (messageText(o).trim().startsWith('[Request interrupted by user')) return true;
+      if (o.isMeta === true) continue;
+      return false;
     } catch {
       /* partial line */
     }
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * True when the last conversation message is Claude Code's "[Request interrupted by user…]". A
+ * compaction summary after it, and the meta lines Claude Code adds with it, do not count: Claude
+ * Code compacts an idle session in the background.
+ */
+export function isInterrupted(tail: string[]): boolean {
+  return interruptedIn(tail) ?? false;
 }
 
 /** Timestamp of the last user / assistant message (that `skip` does not leave out), or undefined. */
@@ -328,6 +345,7 @@ export class TranscriptCache {
     const stamp = `${st.mtimeMs}:${st.size}`;
     if (this.stamps.get(file) === stamp) return this.cache.get(file) ?? undefined;
 
+    const prev = this.cache.get(file);
     let info: SessionInfo | null = null;
     try {
       const fd = fs.openSync(file, 'r');
@@ -336,13 +354,24 @@ export class TranscriptCache {
         const tailStart = Math.max(0, st.size - TAIL_BYTES);
         const tail = tailStart === 0 ? head : chunkLines(readRange(fd, tailStart, st.size - tailStart), true);
         if (!isSidechain(head)) {
+          let interrupted = interruptedIn(tail);
+          if (interrupted === undefined && tailStart > 0) {
+            // no message that tells in the tail (a large compaction, many lines Claude Code writes on its
+            // own): as read before when all that was added since is in the tail, else read back further
+            const grew = prev ? st.size - prev.size : -1;
+            if (prev && grew >= 0 && grew <= TAIL_BYTES / 2) interrupted = prev.interrupted;
+            else {
+              const from = Math.max(0, st.size - BACK_BYTES);
+              interrupted = interruptedIn(chunkLines(readRange(fd, from, st.size - from), from > 0));
+            }
+          }
           info = {
             id: path.basename(file, '.jsonl'),
             file,
             mtimeMs: st.mtimeMs,
             size: st.size,
             title: extractTitle(head, tail) ?? 'Untitled session',
-            interrupted: isInterrupted(tail),
+            interrupted: interrupted ?? false,
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
             lastWorkAt: lastWorkTime(tail) ?? (tailStart === 0 ? undefined : lastWorkTime(head)),
             ...extractResume(tail),

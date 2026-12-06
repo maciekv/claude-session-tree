@@ -131,6 +131,45 @@ test('isInterrupted looks at the last conversation message only', () => {
   assert.equal(isInterrupted([assistant, user('[Request interrupted by user]'), boundary, summary]), true, 'interrupted, then compacted: still interrupted');
   assert.equal(isInterrupted([user('[Request interrupted by user]'), assistant, boundary, summary]), false, 'answered, then compacted');
   assert.equal(isInterrupted([user('[Request interrupted by user]'), boundary, summary, user('go on')]), false, 'a new prompt after it');
+  // the reminder Claude Code adds after the summary is no message of the conversation either
+  const meta = line({ type: 'user', isMeta: true, message: { role: 'user', content: '<system-reminder>x</system-reminder>' } });
+  assert.equal(isInterrupted([assistant, user('[Request interrupted by user]'), boundary, summary, meta]), true, 'interrupted, then compacted with a meta line');
+  assert.equal(isInterrupted([assistant, user('[Request interrupted by user]'), meta, meta]), true, 'meta lines alone');
+  assert.equal(isInterrupted([user('[Request interrupted by user]'), assistant, boundary, summary, meta]), false, 'answered, then compacted with a meta line');
+  assert.equal(isInterrupted([user('[Request interrupted by user]'), boundary, summary, meta, user('go on'), meta]), false, 'a new prompt, then a reminder');
+  assert.equal(isInterrupted([meta, summary]), false, 'nothing of the conversation: not interrupted');
+  // lines that are no message (titles, cost, restored sessions) do not count against the limit
+  const other = line({ type: 'ai-title', aiTitle: 'x' });
+  assert.equal(isInterrupted([assistant, user('[Request interrupted by user]'), ...Array.from({ length: 500 }, () => other)]), true, 'many other lines after it');
+});
+
+test('TranscriptCache: a big file whose tail holds only a compaction (a long summary, files attached again) — interrupted as before it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ti-'));
+  const file = path.join(dir, `${SID}.jsonl`);
+  const ts = '2026-11-14T08:00:00.000Z';
+  const user = (content: unknown, extra = {}) => line({ type: 'user', timestamp: ts, message: { role: 'user', content }, ...extra });
+  const assistant = line({ type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(1000) }] } });
+  const compaction = [
+    line({ type: 'system', subtype: 'compact_boundary', timestamp: ts }),
+    user('This session is being continued from a previous conversation.', { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+    // files read before, attached again: well over the tail read
+    ...Array.from({ length: 3 }, () => user(`<system-reminder>${'z'.repeat(120 * 1024)}</system-reminder>`, { isMeta: true })),
+  ];
+  const write = (last: string) => fs.writeFileSync(file, [user('Hello'), ...Array.from({ length: 300 }, () => assistant), last, ...compaction].join('\n') + '\n');
+  write(user('[Request interrupted by user for tool use]'));
+  assert.ok(Buffer.byteLength(compaction.join('\n')) > 256 * 1024, 'the interruption is out of the tail');
+  const cache = new TranscriptCache();
+  assert.equal(cache.read(file)?.interrupted, true, 'read back further');
+  // a reminder more: what was added is in the tail, nothing of the conversation — as read before
+  fs.appendFileSync(file, user('<system-reminder>more</system-reminder>', { isMeta: true }) + '\n');
+  assert.equal(cache.read(file)?.interrupted, true);
+  assert.equal(new TranscriptCache().read(file)?.interrupted, true, 'also on a first read (a reload)');
+  // a prompt of yours after it
+  fs.appendFileSync(file, user('go on') + '\n');
+  assert.equal(cache.read(file)?.interrupted, false);
+  // answered before the compaction
+  write(assistant);
+  assert.equal(new TranscriptCache().read(file)?.interrupted, false);
 });
 
 test('chunkLines drops the partial first line of a tail chunk', () => {
