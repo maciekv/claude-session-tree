@@ -893,7 +893,7 @@ test('store: Mark as Unread — a quiet session shows as finished, not seen yet,
   s.dispose();
 });
 
-test('store: Mark as Unread — a new hook event ends the mark (not the SessionStart of a reload); also a sub-agent\'s', () => {
+test('store: Mark as Unread — a new hook event ends the mark (not the SessionStart of a reload, nor a SessionEnd); also a sub-agent\'s', () => {
   const e = marks();
   const now = Date.now();
   e.transcript(SID, 'Quiet one', now - 120_000);
@@ -910,6 +910,10 @@ test('store: Mark as Unread — a new hook event ends the mark (not the SessionS
   s.refresh();
   assert.equal(s.get(SID)?.status, 'done', 'still marked');
   assert.equal(s.state.unread[SID], now - 90_000);
+  // its tab closed (or a terminal quit) without a prompt: SessionEnd is no work either
+  e.hook(SID, 'SessionEnd', now - 75_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.state.unread[SID]], ['done', now - 90_000], 'still marked after a SessionEnd');
   // a prompt: the mark goes, the normal rules alone decide
   e.hook(SID, 'UserPromptSubmit', now - 70_000);
   s.refresh();
@@ -994,7 +998,7 @@ test('store: Hide Session — counted nowhere, folder and label kept; Unhide bri
   s.dispose();
 });
 
-test('store: a hidden session comes back with new work — a hook event, a message, a sub-agent — not with a reload', () => {
+test('store: a hidden session comes back with new work — a hook event, a message, a sub-agent — not with a reload or a SessionEnd', () => {
   const e = marks();
   const now = Date.now();
   const f = e.transcript(SID, 'Quiet', now - 120_000);
@@ -1007,6 +1011,9 @@ test('store: a hidden session comes back with new work — a hook event, a messa
   e.hook(SID, 'SessionStart', Date.now() + 1000);
   s.refresh();
   assert.equal(s.get(SID)?.hidden, true, 'a reload is no work');
+  e.hook(SID, 'SessionEnd', Date.now() + 1500);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID] !== undefined], [true, true], 'nor its end (a terminal quit without a prompt)');
   // a hook event of its own
   e.hook(SID, 'UserPromptSubmit', Date.now() + 2000);
   s.refresh();
