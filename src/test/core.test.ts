@@ -12,7 +12,7 @@ import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
 import { effectiveStatus, foldAgents, isActivityEvent, isSessionEvent, parseHookPayload, statusFromEvent, unreadMarkHolds, wokeSinceHidden } from '../core/status';
 import { agoText, compactAgo } from '../core/time';
-import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, plainPreview, TranscriptCache } from '../core/transcripts';
+import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, lastWorkTime, plainPreview, TranscriptCache } from '../core/transcripts';
 
 const SID = '11111111-2222-4333-8444-555555555555';
 
@@ -95,13 +95,11 @@ test('Mark as Unread: the mark holds until the session is seen after it or a hoo
   assert.equal(unreadMarkHolds(mark, 4000, 5001), false, 'a hook event after the mark: the normal rules alone decide');
 });
 
-test('Hide Session: a hidden session comes back with new work, or when it works or waits again', () => {
+test('Hide Session: a hidden session comes back with new work only', () => {
   const at = 5000;
-  for (const st of ['idle', 'done', 'stale'] as const) assert.equal(wokeSinceHidden(at, 4000, st), false, `${st}, nothing since`);
-  assert.equal(wokeSinceHidden(at, at, 'idle'), false, 'its last sign of work is when it was hidden');
-  assert.equal(wokeSinceHidden(at, 5001, 'idle'), true, 'a message or an event after it was hidden');
-  assert.equal(wokeSinceHidden(at, 4000, 'running'), true, 'works (a sub-agent found by its transcript)');
-  assert.equal(wokeSinceHidden(at, 4000, 'waiting'), true, 'waits for you');
+  assert.equal(wokeSinceHidden(at, 4000), false, 'nothing since it was hidden (also when an old event shows as working again)');
+  assert.equal(wokeSinceHidden(at, at), false, 'its last sign of work is when it was hidden');
+  assert.equal(wokeSinceHidden(at, 5001), true, 'a message, an event or a sub-agent write after it was hidden');
 });
 
 // ---------- transcripts ----------
@@ -127,6 +125,12 @@ test('isInterrupted looks at the last conversation message only', () => {
   assert.equal(isInterrupted([user('[Request interrupted by user for tool use]'), line({ type: 'ai-title', aiTitle: 'x' })]), true);
   assert.equal(isInterrupted([user('[Request interrupted by user]'), assistant]), false);
   assert.equal(isInterrupted([user('hello')]), false);
+  // Claude Code compacts an idle session in the background: its summary is no new message
+  const summary = line({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued… [Request interrupted by user]' } });
+  const boundary = line({ type: 'system', subtype: 'compact_boundary' });
+  assert.equal(isInterrupted([assistant, user('[Request interrupted by user]'), boundary, summary]), true, 'interrupted, then compacted: still interrupted');
+  assert.equal(isInterrupted([user('[Request interrupted by user]'), assistant, boundary, summary]), false, 'answered, then compacted');
+  assert.equal(isInterrupted([user('[Request interrupted by user]'), boundary, summary, user('go on')]), false, 'a new prompt after it');
 });
 
 test('chunkLines drops the partial first line of a tail chunk', () => {
@@ -178,6 +182,31 @@ test('last activity = last message, not the file time (Claude Code appends metad
   assert.equal(isActivityEvent({ sessionId: SID, event: 'SessionStart', at: 0 }), false);
   assert.equal(isActivityEvent({ sessionId: SID, event: 'SessionEnd', at: 0 }), false);
   assert.equal(isActivityEvent({ sessionId: SID, event: 'PreToolUse', at: 0 }), true);
+});
+
+test('last work = last message of the conversation itself: not a compaction summary or a meta line Claude Code adds on its own', () => {
+  const msg = (type: string, ts: string, extra = {}) => line({ type, timestamp: ts, message: { content: 'x' }, ...extra });
+  const lines = [
+    msg('user', '2026-11-14T08:06:13.691Z'),
+    msg('assistant', '2026-11-14T08:06:19.162Z'),
+    // ~54 minutes later, the idle compaction in the background (no hook event follows)
+    line({ type: 'system', subtype: 'compact_boundary', timestamp: '2026-11-14T09:00:00.000Z' }),
+    msg('user', '2026-11-14T09:00:01.000Z', { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+    msg('user', '2026-11-14T09:00:02.000Z', { isMeta: true }),
+  ];
+  assert.equal(lastWorkTime(lines), Date.parse('2026-11-14T08:06:19.162Z'));
+  assert.equal(lastMessageTime(lines), Date.parse('2026-11-14T09:00:02.000Z'), 'the last message as such is the meta line');
+  assert.equal(lastWorkTime([...lines, msg('user', '2026-11-14T09:30:00.000Z')]), Date.parse('2026-11-14T09:30:00.000Z'), 'a new prompt');
+  assert.equal(lastWorkTime([lines[2], lines[3]]), undefined);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tw-'));
+  const file = path.join(dir, `${SID}.jsonl`);
+  // a big file: the conversation's last message is out of the tail, only the summary is in it
+  const filler = msg('assistant', '2026-11-14T08:00:00.000Z', { message: { content: [{ type: 'text', text: 'y'.repeat(1000) }] } });
+  fs.writeFileSync(file, [msg('user', '2026-11-14T07:59:00.000Z'), ...Array.from({ length: 300 }, () => filler), msg('user', '2026-11-14T09:00:01.000Z', { isCompactSummary: true, message: { content: 'z'.repeat(250 * 1024) } })].join('\n') + '\n');
+  const info = new TranscriptCache().read(file)!;
+  assert.equal(info.lastMessageAt, Date.parse('2026-11-14T09:00:01.000Z'));
+  assert.equal(info.lastWorkAt, Date.parse('2026-11-14T08:00:00.000Z'), 'from the head when the tail has only the summary');
 });
 
 test('encodeProjectPath matches Claude Code directory names', () => {

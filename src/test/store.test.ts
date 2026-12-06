@@ -1125,6 +1125,94 @@ test('store: a mark that ends while the session stays finished (a new Stop, its 
   s.dispose();
 });
 
+test('store: Claude Code compacting a session on its own is no new work — a hidden one stays hidden, an interrupted one stays quiet and marked', () => {
+  const e = marks();
+  const now = Date.now();
+  const iso = (at: number) => new Date(at).toISOString();
+  // finished and seen
+  const f = e.transcript(SID, 'Long one', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  // stopped with Esc an hour ago: no Stop, its last event is the tool call before
+  const g = e.transcript(SID2, 'Stopped with Esc', now - 3600_000, [{ type: 'user', timestamp: iso(now - 3600_000), message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }]);
+  e.hook(SID2, 'PostToolUse', now - 3600_000 - 1000, { tool_name: 'Bash' });
+  const s = e.store();
+  s.state.seen[SID] = now - 100_000;
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID2)?.status], ['idle', 'idle']);
+  s.markUnread([SID2]);
+  s.hide([SID, SID2]);
+  assert.deepEqual([s.get(SID)?.hidden, s.get(SID2)?.hidden, s.get(SID2)?.status], [true, true, 'done']);
+  // the idle compaction in the background a while later (also on /compact or on a resume): no hook event
+  const later = Date.now() + 5000;
+  const compact = (file: string, meta: boolean) => {
+    const rows: unknown[] = [
+      { type: 'system', subtype: 'compact_boundary', timestamp: iso(later) },
+      { type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, timestamp: iso(later + 1), message: { role: 'user', content: 'This session is being continued from a previous conversation.' } },
+    ];
+    if (meta) rows.push({ type: 'user', isMeta: true, timestamp: iso(later + 2), message: { role: 'user', content: '<system-reminder>x</system-reminder>' } });
+    fs.appendFileSync(file, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    e.touch(file, later + 2);
+  };
+  compact(f, true);
+  compact(g, false);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID] !== undefined], [true, true], 'compacted: still hidden');
+  assert.deepEqual([s.get(SID2)?.status, s.get(SID2)?.hidden, s.state.unread[SID2] !== undefined, s.state.hidden[SID2] !== undefined], ['done', true, true, true], 'interrupted, then compacted: quiet underneath, still marked and hidden');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 });
+  s.unhide([SID2]);
+  assert.deepEqual([s.get(SID2)?.status, s.get(SID2)?.markedUnread !== undefined], ['done', true], 'not "no signal": the interruption still counts');
+  // a real prompt (no hooks in that session): back
+  fs.appendFileSync(f, JSON.stringify({ type: 'user', timestamp: iso(later + 10_000), message: { role: 'user', content: 'More' } }) + '\n');
+  e.touch(f, later + 10_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID]], [undefined, undefined], 'a prompt of yours');
+  s.dispose();
+});
+
+test('store: a hidden "no signal" session stays hidden when its old event shows as working again (a larger staleMinutes); a sub-agent that writes after the hide brings it back', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Died mid-turn', now - 21 * 60_000);
+  e.hook(SID, 'PostToolUse', now - 20 * 60_000, { tool_name: 'Bash' });
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'stale');
+  s.hide([SID]);
+  assert.equal(s.get(SID)?.hidden, true);
+  settings.staleMinutes = 60;
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden, s.state.hidden[SID] !== undefined], ['running', true, true], 'the same old event: no new work');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 });
+  settings.staleMinutes = 15;
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden], ['stale', true], 'and hidden still once it is "no signal" again');
+  // a sub-agent found by its transcript (no hook event of it) that writes after the hide
+  e.agent(e.sub, 'w1', { agentType: 'general-purpose', description: 'bg', requestShape: 'background' }, Date.now() + 2000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID], s.get(SID)?.status], [undefined, undefined, 'running']);
+  s.dispose();
+});
+
+test('store, all projects: a session hidden there stays out of view here when this window takes its old event as working (a larger staleMinutes)', () => {
+  const e = allProjects();
+  settings.staleMinutes = 60;
+  const cwd = path.join(e.root, 'billing-service');
+  const dir = e.project(cwd, [
+    { n: 70, title: 'Died mid-turn', ago: 21 * 60_000 },
+    { n: 71, title: 'Visible', ago: 60_000 },
+  ]);
+  e.hook(dir, 70, 'PostToolUse', 20 * 60_000);
+  const state = model.emptyState();
+  state.hidden[OTHER(70)] = e.now - 10 * 60_000; // hidden there while it showed "no signal" (15 minutes)
+  e.published.push({ v: 1, key: `f:${cwd}`, name: 'billing-service', folders: [`file://${cwd}`], paths: [cwd], dirs: [path.basename(dir)], state, at: 1, open: true });
+  const s = e.store();
+  s.refresh();
+  assert.deepEqual([...s.others()[0].sessions.keys()], [OTHER(71)]);
+  assert.equal(s.lookup(OTHER(70)), undefined);
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 });
+  s.dispose();
+});
+
 test('store, all projects: a session marked as unread in a quiet project shows and counts here however old the mark, also with recentDays 0; a mark of a session gone does not list a project', () => {
   for (const [recentDays, markedAgo] of [
     [0, 60_000],

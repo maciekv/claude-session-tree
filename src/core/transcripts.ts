@@ -18,6 +18,12 @@ export interface SessionInfo {
    * appends title / owner / cost lines (without timestamps) whenever it restores a session.
    */
   lastMessageAt?: number;
+  /**
+   * Time of the last message of the conversation itself: not a compaction summary or a reminder
+   * that Claude Code writes on its own (it compacts a long, idle session in the background, and no
+   * hook event follows). Brings a hidden session back (store).
+   */
+  lastWorkAt?: number;
   /** Where the conversation stopped (tooltip): your last prompt, the start of Claude's reply to it, the git branch. */
   lastPrompt?: string;
   lastReply?: string;
@@ -105,7 +111,10 @@ export function extractTitle(head: string[], tail: string[]): string | undefined
   );
 }
 
-/** True when the last conversation message is Claude Code's "[Request interrupted by user…]". */
+/**
+ * True when the last conversation message is Claude Code's "[Request interrupted by user…]". A
+ * compaction summary after it does not count: Claude Code compacts an idle session in the background.
+ */
 export function isInterrupted(tail: string[]): boolean {
   for (let i = tail.length - 1, seen = 0; i >= 0 && seen < 200; i--, seen++) {
     const l = tail[i];
@@ -113,6 +122,7 @@ export function isInterrupted(tail: string[]): boolean {
     try {
       const o = JSON.parse(l);
       if (o.type === 'assistant') return false;
+      if (o.type === 'user' && o.isCompactSummary === true) continue;
       if (o.type === 'user') return messageText(o).trim().startsWith('[Request interrupted by user');
     } catch {
       /* partial line */
@@ -121,14 +131,14 @@ export function isInterrupted(tail: string[]): boolean {
   return false;
 }
 
-/** Timestamp of the last user / assistant message, or undefined. */
-export function lastMessageTime(lines: string[]): number | undefined {
+/** Timestamp of the last user / assistant message (that `skip` does not leave out), or undefined. */
+function lastTime(lines: string[], skip?: (o: any) => boolean): number | undefined {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
     if (!l.includes('"timestamp"') || (!l.includes('"type":"user"') && !l.includes('"type":"assistant"'))) continue;
     try {
       const o = JSON.parse(l);
-      if ((o.type === 'user' || o.type === 'assistant') && typeof o.timestamp === 'string') {
+      if ((o.type === 'user' || o.type === 'assistant') && typeof o.timestamp === 'string' && !skip?.(o)) {
         const t = Date.parse(o.timestamp);
         if (!Number.isNaN(t)) return t;
       }
@@ -137,6 +147,20 @@ export function lastMessageTime(lines: string[]): number | undefined {
     }
   }
   return undefined;
+}
+
+/** Timestamp of the last user / assistant message, or undefined. */
+export function lastMessageTime(lines: string[]): number | undefined {
+  return lastTime(lines);
+}
+
+/**
+ * Timestamp of the last message of the conversation itself, or undefined: not a compaction summary
+ * (Claude Code also compacts an idle session in the background, on /compact and on a resume) nor a
+ * line it marks as meta (reminders, caveats, what it adds on its own).
+ */
+export function lastWorkTime(lines: string[]): number | undefined {
+  return lastTime(lines, (o) => o.isCompactSummary === true || o.isMeta === true);
 }
 
 /** One line of plain text from markdown: no code blocks, emphasis, links or list markers. */
@@ -320,6 +344,7 @@ export class TranscriptCache {
             title: extractTitle(head, tail) ?? 'Untitled session',
             interrupted: isInterrupted(tail),
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
+            lastWorkAt: lastWorkTime(tail) ?? (tailStart === 0 ? undefined : lastWorkTime(head)),
             ...extractResume(tail),
             agentSignals: extractAgentSignals(tail),
             cwd: firstCwd(head) ?? firstCwd(tail),

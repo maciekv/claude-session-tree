@@ -80,6 +80,12 @@ export interface SessionView {
   markedUnread?: number;
   /** "Hide Session": listed under "Hidden", counted nowhere (another project's hidden sessions are not shown at all). */
   hidden?: true;
+  /**
+   * When it last did something — its last message (not a compaction summary or a line Claude Code
+   * adds on its own), a hook event of its own (not SessionStart / SessionEnd) or of a sub-agent, a
+   * sub-agent's write: a hidden session comes back when this is later than the moment it was hidden.
+   */
+  workAt?: number;
 }
 
 /** Another project in the tree (sessionTree.showAllProjects): read-only here. */
@@ -677,9 +683,10 @@ export class SessionStore implements vscode.Disposable {
     const ownScope: Scope = { tree: this.state, seenAt: (id) => this.state.seen[id], watch: true };
     /**
      * activityAt = last conversation message (or file time when the transcript has none); `resume`
-     * comes with every session that has a transcript (not with one known only from its events).
+     * and `workAt` (the transcript's last message of the conversation itself, SessionInfo.lastWorkAt)
+     * come with a session that has a transcript (not with one known only from its events).
      */
-    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
+    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, workAt?: number, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
       const event = this.events.get(id);
       const seenAt = scope.seenAt(id);
       let own = effectiveStatus(event, {
@@ -696,10 +703,12 @@ export class SessionStore implements vscode.Disposable {
       if (markedUnread !== undefined) own = 'done';
       const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent, scope.watch);
       const status = foldAgents(own, agents);
-      // "Hide Session": hidden until it does something. A session known only from its events has no
-      // message time: its time is its event's, maybe the SessionStart of a reload.
+      // "Hide Session": hidden until it does something — a message of the conversation, a hook event,
+      // a sub-agent's write (its status alone is no new work). A session known only from its events
+      // has no message time: its time is its event's, maybe the SessionStart of a reload.
+      const did = Math.max(eventAt, workAt ?? 0, ...agents.map((a) => a.lastAt));
       const hiddenAt = scope.tree.hidden?.[id];
-      const hidden = hiddenAt !== undefined && !wokeSinceHidden(hiddenAt, Math.max(eventAt, resume ? activityAt : 0), status);
+      const hidden = hiddenAt !== undefined && !wokeSinceHidden(hiddenAt, did);
       const labelId = scope.tree.labels[id];
       // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
       const act = showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id) : undefined;
@@ -719,6 +728,7 @@ export class SessionStore implements vscode.Disposable {
         actionKind: act?.kind,
         markedUnread,
         hidden: hidden || undefined,
+        workAt: did,
       };
     };
 
@@ -729,7 +739,7 @@ export class SessionStore implements vscode.Disposable {
         const info = this.transcripts.read(file);
         if (info) {
           const resume = { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch };
-          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume, dir, info.agentSignals));
+          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume, info.lastWorkAt, dir, info.agentSignals));
         }
       }
     }
@@ -738,7 +748,7 @@ export class SessionStore implements vscode.Disposable {
       if (next.has(ev.sessionId) || !ev.transcriptPath) continue;
       if (!dirSet.has(pathKey(path.dirname(ev.transcriptPath))) || now - ev.at > 24 * 3600 * 1000) continue;
       if (ev.event === 'SessionEnd') continue;
-      next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, path.dirname(ev.transcriptPath)));
+      next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, undefined, path.dirname(ev.transcriptPath)));
     }
 
     // A mark "unread" that no longer holds (a hook event after it) and a hidden session that did
@@ -784,8 +794,8 @@ export class SessionStore implements vscode.Disposable {
     if (this.allOn && this.projects) {
       foreign = this.refreshOthers(now, next, ownFiles, (id, info, dir, scope) =>
         info
-          ? build(id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch }, dir, info.agentSignals, scope)
-          : build(id, this.events.get(id)?.sessionTitle || 'New session', this.events.get(id)?.at ?? now, false, undefined, dir, undefined, scope),
+          ? build(id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch }, info.lastWorkAt, dir, info.agentSignals, scope)
+          : build(id, this.events.get(id)?.sessionTitle || 'New session', this.events.get(id)?.at ?? now, false, undefined, undefined, dir, undefined, scope),
       );
     } else if (this.othersList.length) {
       this.othersList = [];
@@ -1199,8 +1209,8 @@ export class SessionStore implements vscode.Disposable {
     for (const id of ids) {
       const v = this.sessions.get(id);
       if (!v || v.hidden || v.status === 'running' || v.status === 'waiting') continue;
-      // as of its latest message and event too (see markUnread)
-      this.state.hidden[id] = Math.max(now, v.lastActivity, this.eventSignal(id));
+      // as of its latest message, event and sub-agent write too (see markUnread)
+      this.state.hidden[id] = Math.max(now, v.lastActivity, v.workAt ?? 0, this.eventSignal(id));
       changed = true;
     }
     if (changed) this.commit();

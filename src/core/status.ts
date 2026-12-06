@@ -145,9 +145,11 @@ export function unreadMarkHolds(markedAt: number | undefined, seenAt: number | u
 
 /**
  * "Hide Session": does a hidden session come back by itself? When it shows new work after it was
- * hidden (`signalAt`: its last message, an event of its own — not SessionStart / SessionEnd — or of
- * a sub-agent), or works or waits for you again (also through a sub-agent).
+ * hidden. `signalAt`: when it last did something — its last message (not a compaction summary or a
+ * line Claude Code adds on its own), an event of its own (not SessionStart / SessionEnd) or of a
+ * sub-agent, a sub-agent's write. Not its status alone: an old event that shows as working again
+ * (a larger sessionTree.staleMinutes, another window's setting) is no new work.
  */
-export function wokeSinceHidden(hiddenAt: number, signalAt: number, status: Status): boolean {
-  return signalAt > hiddenAt || status === 'running' || status === 'waiting';
+export function wokeSinceHidden(hiddenAt: number, signalAt: number): boolean {
+  return signalAt > hiddenAt;
 }
