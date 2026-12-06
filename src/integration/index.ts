@@ -1502,6 +1502,14 @@ export async function run(): Promise<void> {
           await vscode.commands.executeCommand('sessionTree.markUnread', cNode);
           await sleep(800);
           assert.equal(store.get(c.id)?.status, 'done', 'marked with its tab in front: still finished, not seen yet');
+          // a quick prompt in that tab, answered before the tree read it: only its Stop comes — the
+          // mark is over though the session stays finished, and its tab in front makes it seen
+          writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+          await until(() => store.get(c.id)?.status === 'idle', 'the mark over, its tab in front: seen', 5000);
+          assert.equal(store.state.unread[c.id], undefined);
+          await vscode.commands.executeCommand('sessionTree.markUnread', cNode);
+          await sleep(800);
+          assert.equal(store.get(c.id)?.status, 'done', 'marked again, its tab still in front');
           const doc = await vscode.workspace.openTextDocument({ content: 'another tab' });
           await vscode.window.showTextDocument(doc, { preview: false, viewColumn: vscode.ViewColumn.One });
           await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label !== 'Session C', 'another tab in front', 5000);
@@ -1514,7 +1522,7 @@ export async function run(): Promise<void> {
           panel.dispose();
           await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
         }
-        step('Mark as Unread: its Claude tab in front keeps the mark; the tab becoming active again makes it seen');
+        step('Mark as Unread: its Claude tab in front keeps the mark, until the mark ends (also with a Stop alone); the tab becoming active again makes it seen');
       } else step('(Mark as Unread and the Claude tab: skipped, the window is not in front)');
     }
 
