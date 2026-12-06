@@ -1358,6 +1358,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       return;
     }
     if (target && this.underHidden(target)) return;
+    // VS Code puts its own JSON text under the same type on every drag of this tree: it stays there
+    // when handleDrag set nothing (a hidden session, "Older", a sub-agent row, another project's row)
+    if (!Array.isArray(item.value)) return;
     const nodes = (item.value as Node[]).filter((n) => n.kind === 'folder' || (n.kind === 'session' && !this.store.get(n.id)?.hidden));
     let dest: string | null = null;
     if (target?.kind === 'folder') dest = target.id;

@@ -275,6 +275,17 @@ test('tree: rows under "Hidden" — their own menu, no second line, not dragged,
   tree.handleDrag([tree.sessionNode(IDLE)], drag as any);
   for (const target of [hiddenNode()!, done, tree.agentNode(DONE, 'a1'), tree.lineNode(DONE)]) tree.handleDrop(target, drag as any);
   assert.equal(JSON.stringify(store.state), before, 'nothing moved');
+  // a hidden session dragged onto a folder or the empty area: VS Code's own text under the tree's
+  // type stays (handleDrag sets nothing) — nothing moves, nothing thrown
+  const mime = 'application/vnd.code.tree.sessiontree.view';
+  const fromVsCode = new DataTransfer();
+  fromVsCode.set(mime, new DataTransferItem(JSON.stringify({ id: 'sessionTree.view', itemHandles: ['0/0:hidden', `0/0:s:${DONE}`] })));
+  tree.handleDrag([done, hiddenNode()!, { kind: 'older' }], fromVsCode as any);
+  assert.equal(typeof fromVsCode.get(mime)?.value, 'string', 'handleDrag set nothing');
+  for (const target of [tree.folderNode(work), tree.sessionNode(IDLE), undefined]) {
+    assert.doesNotThrow(() => tree.handleDrop(target, fromVsCode as any));
+  }
+  assert.equal(JSON.stringify(store.state), before, 'nothing moved');
   store.unhide([DONE]);
   assert.equal(tree.getChildren(done)[0]?.kind, 'line', 'back: its line again');
   assert.equal(ctx(DONE), 'sessionDone');
