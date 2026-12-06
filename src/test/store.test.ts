@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { test } from 'node:test';
 import * as model from '../core/model';
 import { attentionOrder } from '../core/attention';
-import { encodeProjectPath } from '../core/paths';
+import { encodeProjectPath, pathKey } from '../core/paths';
 
 class EventEmitter<T> {
   private listeners: ((e: T) => void)[] = [];
@@ -39,7 +39,7 @@ const load = (Module as any)._load;
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { SessionStore } = require('../store') as typeof import('../store');
+const { SessionStore, SORT_WINDOW_MS } = require('../store') as typeof import('../store');
 
 const SID = '11111111-2222-4333-8444-555555555555';
 const DAY = 24 * 3600_000;
@@ -1098,4 +1098,69 @@ test('store, all projects: a session hidden in its window is not shown here, a p
   s.publish();
   assert.deepEqual([published?.hidden, published?.unread], [{ [SID]: 1 }, { [SID2]: 2 }]);
   s.dispose();
+});
+
+test('store: a mark that ends while the session stays finished (a new Stop, its prompt not seen) changes the tree, so its tab in front makes it seen', () => {
+  const e = marks();
+  // a whole 10-minute window in the past: the row's time stays in it (its order does not change)
+  const base = (Math.floor(Date.now() / SORT_WINDOW_MS) - 1) * SORT_WINDOW_MS;
+  e.transcript(SID, 'Quick one', base + 1000);
+  e.hook(SID, 'Stop', base + 2000);
+  const s = e.store();
+  s.state.seen[SID] = base + 3000;
+  s.state.unread[SID] = base + 4000; // marked while its Claude tab was in front
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread], ['done', base + 4000]);
+  s.markSeenByTabLabel('Quick one', false);
+  assert.equal(s.get(SID)?.status, 'done', 'its tab stays in front: still marked');
+  let fired = 0;
+  s.onDidChange(() => fired++);
+  // a quick prompt in that tab, answered between two refreshes (only the 20 s tick runs): only the new Stop is read
+  e.hook(SID, 'Stop', base + 5000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread, s.state.unread[SID]], ['done', undefined, undefined]);
+  assert.equal(fired, 1, 'the mark is over: a change, though the status stays "done" (the extension then checks the tab in front)');
+  s.markSeenByTabLabel('Quick one', false);
+  assert.equal(s.get(SID)?.status, 'idle', 'its tab is in front: seen');
+  s.dispose();
+});
+
+test('store, all projects: a session marked as unread in a quiet project shows and counts here however old the mark, also with recentDays 0; a mark of a session gone does not list a project', () => {
+  for (const [recentDays, markedAgo] of [
+    [0, 60_000],
+    [7, 8 * DAY],
+  ]) {
+    const e = allProjects();
+    settings.recentDays = recentDays;
+    const cwd = path.join(e.root, 'shop-admin');
+    const dir = e.project(cwd, [
+      { n: 60, title: 'Marked there', ago: 20 * DAY },
+      { n: 61, title: 'Quiet', ago: 20 * DAY },
+    ]);
+    e.hook(dir, 60, 'Stop', 20 * DAY);
+    const state = model.emptyState();
+    state.seen[OTHER(60)] = e.now - 19 * DAY; // its finish was seen long ago, then it was marked
+    state.unread[OTHER(60)] = e.now - markedAgo;
+    e.published.push({ v: 1, key: `f:${cwd}`, name: 'shop-admin', folders: [`file://${cwd}`], paths: [cwd], dirs: [path.basename(dir)], state, at: 1, open: true });
+    // the marked session's transcript is gone (Claude Code removes old ones)
+    const gone = path.join(e.root, 'gone-app');
+    const goneDir = e.project(gone, [{ n: 62, title: 'Old', ago: 20 * DAY }]);
+    const goneState = model.emptyState();
+    goneState.unread[OTHER(63)] = e.now - 60_000;
+    e.published.push({ v: 1, key: `f:${gone}`, name: 'gone-app', folders: [`file://${gone}`], paths: [gone], dirs: [path.basename(goneDir)], state: goneState, at: 1, open: true });
+    const s = e.store();
+    s.refresh();
+    assert.deepEqual(s.others().map((p) => p.name), ['shop-admin'], `recentDays ${recentDays}: listed for the mark`);
+    assert.deepEqual([...s.others()[0].sessions.keys()], [OTHER(60)]);
+    assert.equal(s.lookup(OTHER(60))?.status, 'done', 'finished, not seen yet — as in its window');
+    assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 1 });
+    assert.deepEqual(attentionOrder(s.counted()), [OTHER(60)], 'in the ⌥⌘J queue');
+    assert.equal((s as any).otherFiles.has(pathKey(path.basename(goneDir))), false, 'a mark of a session gone: its folder is not even listed');
+    // opened from here: seen, nothing going on there any more
+    s.markSeenElsewhere(OTHER(60));
+    s.refresh();
+    assert.deepEqual(s.others().map((p) => p.name), []);
+    assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 });
+    s.dispose();
+  }
 });

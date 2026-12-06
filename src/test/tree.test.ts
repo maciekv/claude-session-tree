@@ -103,7 +103,7 @@ const load = (Module as any)._load;
   return request === 'vscode' ? vscodeStub : load.call(this, request, ...rest);
 };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { SessionStore } = require('../store') as typeof import('../store');
+const { SessionStore, SORT_WINDOW_MS } = require('../store') as typeof import('../store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SessionTreeProvider, sessionContext } = require('../tree') as typeof import('../tree');
 type Node = import('../tree').Node;
@@ -304,6 +304,32 @@ test('tree: a session marked as unread looks finished — the green check, out o
   assert.equal(tree.getParent(old)?.kind, 'older', 'back under "Older"');
   assert.equal(item(old).contextValue, 'sessionIdle');
   assert.deepEqual(store.counts(), { running: 1, waiting: 0, done: 1 });
+});
+
+test('tree: a mark that ends while the session stays finished (a new Stop) draws its row again — its tooltip no longer says "marked as unread"', () => {
+  const { store, tree, item } = setup();
+  const state = path.join(process.env.CLAUDE_CONFIG_DIR!, 'session-tree', 'state');
+  // in a 10-minute window before the session's last message: its time and place stay the same
+  const base = (Math.floor(Date.now() / SORT_WINDOW_MS) - 1) * SORT_WINDOW_MS;
+  const stop = (at: number) => {
+    const f = path.join(state, `${IDLE}.json`);
+    fs.writeFileSync(f, JSON.stringify({ session_id: IDLE, hook_event_name: 'Stop' }));
+    fs.utimesSync(f, at / 1000, at / 1000);
+  };
+  stop(base + 2000);
+  store.state.seen[IDLE] = base + 3000;
+  store.state.unread[IDLE] = base + 4000;
+  store.refresh();
+  const node = tree.sessionNode(IDLE);
+  const tooltip = () => String((tree.resolveTreeItem(item(node) as any, node).tooltip as MarkdownString).value);
+  assert.match(tooltip(), /\(marked as unread\)/);
+  const fired: unknown[] = [];
+  tree.onDidChangeTreeData((e) => fired.push(e));
+  stop(base + 5000);
+  store.refresh();
+  assert.deepEqual([store.get(IDLE)?.status, store.get(IDLE)?.markedUnread], ['done', undefined]);
+  assert.ok(fired.some((e) => e === undefined || (Array.isArray(e) && e.includes(node))), 'its row is drawn again');
+  assert.doesNotMatch(tooltip(), /marked as unread/);
 });
 
 test('menus: Mark as Read / Unread and Hide only on this window\'s session rows that fit; under "Hidden" only Copy Session ID and Unhide', () => {

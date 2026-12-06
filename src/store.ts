@@ -880,12 +880,24 @@ export class SessionStore implements vscode.Disposable {
       if (raw === 'running' || raw === 'waiting') return true;
       return raw === 'done' && !!pub && (seenAt(pub, ev.sessionId) ?? 0) < ev.at;
     };
+    /**
+     * A session marked as unread in its window that is still marked — not seen since, no hook event
+     * since — and still here (its transcript, or an event naming this folder): as a finished one not
+     * seen yet, however old (eventShows). A mark of a session gone stops counting.
+     */
+    const markShows = (dir: string, pub: PublishedView | undefined): boolean => {
+      if (!pub) return false;
+      for (const [id, at] of Object.entries(pub.state.unread ?? {})) {
+        if (!unreadMarkHolds(at, seenAt(pub, id), this.eventSignal(id))) continue;
+        if (fs.existsSync(path.join(root, dir, `${id}.jsonl`)) || (eventsIn.get(pathKey(dir)) ?? []).some((ev) => ev.sessionId === id)) return true;
+      }
+      return false;
+    };
     /** Anything going on in the folder, or written within recentDays? Only then are its transcripts read. */
     const candidate = (dir: string): boolean => {
       const k = pathKey(dir);
       if ((this.dirHints.get(k)?.latest ?? 0) >= cutoff) return true;
-      // a session marked as unread within recentDays (a mark of a session long gone stops counting)
-      if (Object.values(pubOf.get(k)?.state.unread ?? {}).some((at) => at >= cutoff)) return true;
+      if (markShows(dir, pubOf.get(k))) return true;
       return (eventsIn.get(k) ?? []).some((ev) => eventShows(ev, pubOf.get(k)));
     };
     const candidates = this.rootDirs.filter(candidate);
@@ -1073,6 +1085,8 @@ export class SessionStore implements vscode.Disposable {
         secondLine && v.status !== 'running' && v.status !== 'waiting' ? `${v.resume?.lastReply ?? ''}\u0003${v.resume?.lastPrompt ?? ''}\u0003${v.resume?.gitBranch ?? ''}` : '',
         v.folderId ?? '',
         v.hidden ? 'h' : '',
+        // a mark that ends while the session stays finished (a new Stop): its tab in front makes it seen now
+        v.markedUnread !== undefined ? 'u' : '',
         v.label?.id ?? '',
         Math.floor(v.lastActivity / SORT_WINDOW_MS),
         v.lastActivity < cutoff ? 'o' : '',
