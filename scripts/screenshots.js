@@ -462,6 +462,10 @@ async function main() {
     await untilTree(page, 'Find payment session calls', 'the second line');
     await sleep(1500);
     area = await animation(page, mouse);
+    // a taller window from here on: the menu of a finished session (Mark as Read, Hide Session) and
+    // the Label submenu end above the status bar
+    const win = { width: 860, height: 660 };
+    area = await resize(page, win.width, win.height);
 
     // all projects (without the second line)
     configure({ 'sessionTree.showAllProjects': true });
@@ -504,7 +508,6 @@ async function main() {
         ${DEEP}
         return deepAll('.monaco-menu').map((m) => m.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => ({ x: r.x, y: r.y, width: r.width, height: r.height }));
       })()`);
-      const win = { width: 860, height: 600 };
       // with two rows above for context, cut at a row's edge
       const clip = pad(union(target2, ...menus), 10, win);
       const top = target2.y - target2.height * 2;

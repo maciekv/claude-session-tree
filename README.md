@@ -23,9 +23,9 @@ A collapsed folder shows the most urgent state inside it. The status bar counts 
 
 Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels (To do, In progress, In review, Testing, Done, or your own) colour the session's name. To set one, right-click → **Label**. This works on several selected sessions at once.
 
-Right-click a session to **Mark as Unread** (it gets the green check again, so you come back to it) or **Mark as Read**, or to **Hide** it: it moves to **Hidden** at the bottom of the tree and counts nowhere until you unhide it or it does something. Hidden only in this tree: it stays in Claude Code's history (`/resume`).
+<img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Mark as Read, Label, Move to Folder…, Copy Session ID, Hide Session; the Label submenu: To do, In progress, In review, Testing, Done, No Label, New Label…, Manage Labels…">
 
-<img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a session with the Label submenu: To do, In progress, In review, Testing, Done, No Label, New Label…, Manage Labels…">
+Right-click a session to **Mark as Unread** (it gets the green check again, so you come back to it) or **Mark as Read**, or to **Hide** it: it moves to **Hidden** at the bottom of the tree and counts nowhere until you unhide it or it does something. Hidden only in this tree: it stays in Claude Code's history (`/resume`).
 
 ### Second line
 
