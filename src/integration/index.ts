@@ -1593,6 +1593,44 @@ export async function run(): Promise<void> {
       step('Hide Session: "Hidden" at the bottom, counted nowhere; Unhide back to its folder; back by itself with new work');
     }
 
+    // Hide Session and Mark as Unread read what was written since the last refresh: a session that
+    // asks for permission or starts working the moment it is hidden or marked is neither. A drop of
+    // what VS Code itself puts under the tree's type (a hidden session, "Older" dragged) moves nothing.
+    {
+      const cNode = provider.sessionNode(c.id);
+      const stateFile = path.join(stateDir, `${c.id}.json`);
+      assert.equal(store.get(c.id)?.status, 'idle');
+      const badgeBefore = api.view.badge?.value ?? 0;
+      await sleep(50);
+      // hidden before the watcher fired (nothing awaited in between): the tree still shows it quiet
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'PermissionRequest', tool_name: 'Bash' }));
+      store.hide([c.id]);
+      assert.deepEqual([store.get(c.id)?.status, store.get(c.id)?.hidden, store.state.hidden[c.id]], ['waiting', undefined, undefined], 'waiting for you: not hidden');
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'hidden' && provider.getChildren(n).some((x) => x.kind === 'session' && x.id === c.id)), 'not under "Hidden"');
+      await until(() => (api.view.badge?.value ?? 0) === badgeBefore + 1, 'counted in the badge', 3000);
+      await sleep(50);
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(c.id)?.status === 'done', 'Session C finished', 5000);
+      store.markSeen([c.id]);
+      await sleep(50);
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'UserPromptSubmit' }));
+      store.markUnread([c.id]);
+      assert.deepEqual([store.get(c.id)?.status, store.get(c.id)?.markedUnread, store.state.unread[c.id]], ['running', undefined, undefined], 'working: not marked');
+      await sleep(50);
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(c.id)?.status === 'done', 'Session C finished', 5000);
+      store.markSeen([c.id]);
+      await until(() => (api.view.badge?.value ?? 0) === badgeBefore, 'the badge as before', 3000);
+      // VS Code adds its own text (JSON) under the tree's type to every drag; it stays when the extension sets nothing
+      const before = JSON.stringify(store.state);
+      const dt = new vscode.DataTransfer();
+      dt.set('application/vnd.code.tree.sessiontree.view', new vscode.DataTransferItem(JSON.stringify({ id: 'sessionTree.view', itemHandles: ['0/0:older'] })));
+      provider.handleDrag([{ kind: 'older' }], dt);
+      for (const target of [provider.folderNode(work), cNode, undefined]) assert.doesNotThrow(() => provider.handleDrop(target, dt));
+      assert.equal(JSON.stringify(store.state), before, 'nothing moved');
+      step('Hide Session / Mark as Unread: what was written since the last refresh counts (asks for permission, works: neither); a drop of VS Code\'s own drag text moves nothing');
+    }
+
     // persisted state survives a reload of the model
     const persisted = model.normalize(JSON.parse(JSON.stringify(store.state)));
     assert.equal(persisted.placement[b.id], sub);
