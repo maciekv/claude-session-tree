@@ -150,7 +150,8 @@ export function unreadMarkHolds(markedAt: number | undefined, seenAt: number | u
  * hidden. `signalAt`: when it last did something — its last message (not a compaction summary or a
  * line Claude Code adds on its own), an event of its own (not SessionStart / SessionEnd) or of a
  * sub-agent, a sub-agent's write. Not its status alone: an old event that shows as working again
- * (a larger sessionTree.staleMinutes, another window's setting) is no new work.
+ * (a larger sessionTree.staleMinutes, another window's setting) is no new work. (A session that
+ * waits for you is never hidden — the store sees to that.)
  */
 export function wokeSinceHidden(hiddenAt: number, signalAt: number): boolean {
   return signalAt > hiddenAt;

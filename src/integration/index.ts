@@ -1631,6 +1631,58 @@ export async function run(): Promise<void> {
       step('Hide Session / Mark as Unread: what was written since the last refresh counts (asks for permission, works: neither); a drop of VS Code\'s own drag text moves nothing');
     }
 
+    // Hide Session is stamped as of before its refresh: a prompt sent while that refresh runs (after it
+    // read the state folder) is newer, the session works and is not hidden. A session that waits for
+    // you is never hidden: a permission request the hook wrote a moment before the stamp and renamed
+    // into place only after it brings the session back at once.
+    {
+      const cNode = provider.sessionNode(c.id);
+      const stateFile = path.join(stateDir, `${c.id}.json`);
+      const spin = (ms: number) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end) {
+          /* the refresh still runs */
+        }
+      };
+      assert.equal(store.get(c.id)?.status, 'idle');
+      const badgeBefore = api.view.badge?.value ?? 0;
+      let once = true;
+      const sub = store.onDidRefresh(() => {
+        if (!once) return;
+        once = false;
+        spin(5);
+        writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'UserPromptSubmit' }), Date.now());
+        spin(5);
+      });
+      try {
+        store.hide([c.id]);
+      } finally {
+        sub.dispose();
+      }
+      assert.deepEqual([store.get(c.id)?.status, store.get(c.id)?.hidden, store.state.hidden[c.id]], ['running', undefined, undefined], 'a prompt sent while the hide ran: working, not hidden');
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'hidden'), 'no "Hidden"');
+      await sleep(50);
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(c.id)?.status === 'done', 'Session C finished', 5000);
+      store.markSeen([c.id]);
+      await until(() => (api.view.badge?.value ?? 0) === badgeBefore, 'the badge as before', 3000);
+      store.hide([c.id]);
+      const hiddenRow = provider.getChildren().find((n) => n.kind === 'hidden');
+      assert.ok(hiddenRow && provider.getChildren(hiddenRow).includes(cNode), 'under "Hidden"');
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'PermissionRequest', tool_name: 'Bash' }), store.state.hidden[c.id] - 100);
+      await until(() => store.get(c.id)?.status === 'waiting', 'Session C waiting', 5000);
+      assert.deepEqual([store.get(c.id)?.hidden, store.state.hidden[c.id]], [undefined, undefined], 'waiting for you: never hidden');
+      assert.ok(!provider.getChildren().some((n) => n.kind === 'hidden'), 'out of "Hidden"');
+      assert.equal(iconFile(provider.getTreeItem(cNode)), 'waiting-dark.svg');
+      await until(() => (api.view.badge?.value ?? 0) === badgeBefore + 1, 'counted in the badge', 3000);
+      await sleep(50);
+      writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
+      await until(() => store.get(c.id)?.status === 'done', 'Session C finished', 5000);
+      store.markSeen([c.id]);
+      await until(() => (api.view.badge?.value ?? 0) === badgeBefore, 'the badge as before', 3000);
+      step('Hide Session: a prompt sent while the hide runs is newer than its stamp (not hidden); a session that waits for you is never hidden, also with an event from before the stamp');
+    }
+
     // persisted state survives a reload of the model
     const persisted = model.normalize(JSON.parse(JSON.stringify(store.state)));
     assert.equal(persisted.placement[b.id], sub);

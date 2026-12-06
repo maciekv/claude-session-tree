@@ -708,9 +708,13 @@ export class SessionStore implements vscode.Disposable {
       const markedUnread = own === 'idle' && unreadMarkHolds(unreadAt, seenAt, did) ? unreadAt : undefined;
       if (markedUnread !== undefined) own = 'done';
       const status = foldAgents(own, agents);
-      // "Hide Session": hidden until it does something
+      // "Hide Session": hidden until it does something — and never while it waits for you. An event can
+      // carry a time before the hide's stamp and still be read only after it (the hook renames into
+      // place a file it wrote a moment before): the session would wait hidden, counted nowhere. Its
+      // status alone brings back no other session: an old event never shows as waiting again
+      // (staleMinutes turns only "no signal" into working), and hide() takes no session that waits.
       const hiddenAt = scope.tree.hidden?.[id];
-      const hidden = hiddenAt !== undefined && !wokeSinceHidden(hiddenAt, did);
+      const hidden = hiddenAt !== undefined && status !== 'waiting' && !wokeSinceHidden(hiddenAt, did);
       const labelId = scope.tree.labels[id];
       // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
       const act = showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id) : undefined;
@@ -1183,11 +1187,12 @@ export class SessionStore implements vscode.Disposable {
   /**
    * "Mark as Unread": quiet sessions of this window show as finished, not seen yet (not hidden ones).
    * As they are now: what was written since the last refresh (a prompt just sent, a permission
-   * request) is read first, or the mark would be stamped after it and outlast it.
+   * request) is read first, or the mark would be stamped after it and outlast it. Stamped as of
+   * before that refresh: an event written while it runs, after it read the state folder, is newer.
    */
   markUnread(ids: string[]): void {
-    this.refresh();
     const now = Date.now();
+    this.refresh();
     let changed = false;
     for (const id of ids) {
       const v = this.sessions.get(id);
@@ -1214,10 +1219,12 @@ export class SessionStore implements vscode.Disposable {
    * folder and label kept. Only this tree changes: nothing of Claude Code's is touched. As they are
    * now (markUnread): a session that started working or asks for permission since the last refresh
    * is not hidden — stamped after that event, it would stay hidden and counted nowhere while it waits.
+   * Stamped as of before that refresh: an event written while it runs, after it read the state
+   * folder, is newer and brings the session back (one that asks for something comes back anyway).
    */
   hide(ids: string[]): void {
-    this.refresh();
     const now = Date.now();
+    this.refresh();
     let changed = false;
     for (const id of ids) {
       const v = this.sessions.get(id);

@@ -1316,6 +1316,81 @@ test('store: a hidden or marked session comes back with work done in a terminal 
   r.dispose();
 });
 
+/** Waits `ms` without giving up the thread: a refresh in progress, a moment later. */
+function spin(ms: number): void {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    /* busy */
+  }
+}
+
+test('store: Hide Session and Mark as Unread are stamped as of before their refresh — an event written while it runs (after it read the state folder) is newer', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Works now', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  const s = e.store();
+  s.state.seen[SID] = now - 100_000;
+  s.refresh();
+  /** Writes the session's event in the next refresh only, once that refresh has read everything. */
+  const during = (event: string, extra: Record<string, unknown> = {}) => {
+    let once = true;
+    const sub = s.onDidRefresh(() => {
+      if (!once) return;
+      once = false;
+      spin(5);
+      e.hook(SID, event, Date.now(), extra); // the hook's own time: after the command started
+      spin(5);
+    });
+    return () => sub.dispose();
+  };
+  // a prompt sent the moment the session is hidden
+  let done = during('UserPromptSubmit');
+  s.hide([SID]);
+  done();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden, s.state.hidden[SID]], ['running', undefined, undefined], 'working: back at once, not hidden until its next event');
+  assert.deepEqual(s.counts(), { running: 1, waiting: 0, done: 0 });
+  // the same for Mark as Unread: the mark is over, not kept for when the session is quiet again
+  e.hook(SID, 'Stop', Date.now() - 1000);
+  s.refresh();
+  s.markSeen([SID]);
+  done = during('PreToolUse', { tool_name: 'Bash' });
+  s.markUnread([SID]);
+  done();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread, s.state.unread[SID]], ['running', undefined, undefined]);
+  s.dispose();
+});
+
+test('store: a session that waits for you is never hidden — an event with a time before the hide, read after it (the hook renames a file it wrote a moment before); also a sub-agent that asks', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Asks', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  e.transcript(SID2, 'Its agent asks', now - 120_000);
+  e.hook(SID2, 'Stop', now - 110_000);
+  const s = e.store();
+  s.state.seen[SID] = s.state.seen[SID2] = now - 100_000;
+  s.refresh();
+  s.hide([SID, SID2]);
+  assert.deepEqual([s.get(SID)?.hidden, s.get(SID2)?.hidden], [true, true]);
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 });
+  const stamp = Math.min(s.state.hidden[SID], s.state.hidden[SID2]);
+  // written before the stamp, in place only after the hide read the state folder
+  e.hook(SID, 'PermissionRequest', stamp - 50, { tool_name: 'Bash' });
+  e.agent(path.join(e.proj, SID2, 'subagents'), 'a1', { agentType: 'general-purpose', description: 'asks', requestShape: 'background' }, stamp - 2000);
+  e.agentHook(SID2, 'a1', 'PermissionRequest', stamp - 50);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden, s.state.hidden[SID]], ['waiting', undefined, undefined], 'waiting for you: not hidden, the entry gone');
+  assert.deepEqual([s.get(SID2)?.status, s.get(SID2)?.hidden, s.state.hidden[SID2]], ['waiting', undefined, undefined], 'a sub-agent asks: the same');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 2, done: 0 }, 'counted');
+  assert.deepEqual(attentionOrder(s.counted()).sort(), [SID, SID2].sort(), 'in the ⌥⌘J queue');
+  // answered: it stays where it is, as any session that comes back
+  e.hook(SID, 'Stop', Date.now() + 1000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden], ['done', undefined]);
+  s.dispose();
+});
+
 test('store: a hidden "no signal" session stays hidden when its old event shows as working again (a larger staleMinutes); a sub-agent that writes after the hide brings it back', () => {
   const e = marks();
   const now = Date.now();
