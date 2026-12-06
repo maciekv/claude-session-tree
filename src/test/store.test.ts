@@ -1169,6 +1169,66 @@ test('store: Claude Code compacting a session on its own is no new work — a hi
   s.dispose();
 });
 
+test('store: a mark "unread" stays while the session shows otherwise for a moment — only seen or new work ends it', () => {
+  const e = marks();
+  const now = Date.now();
+  const iso = (at: number) => new Date(at).toISOString();
+  const interrupt = { type: 'user', timestamp: iso(now - 3600_000), message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } };
+  const g = e.transcript(SID, 'Stopped with Esc', now - 3600_000, [interrupt]);
+  e.hook(SID, 'PostToolUse', now - 3600_000 - 1000, { tool_name: 'Bash' });
+  const s = e.store();
+  s.refresh();
+  s.markUnread([SID]);
+  assert.equal(s.get(SID)?.status, 'done');
+  const marked = s.state.unread[SID];
+  // a line the interruption is not read through, with no time of its own (no work of the conversation):
+  // the old event shows as "no signal" for a moment
+  const original = fs.readFileSync(g, 'utf8');
+  fs.appendFileSync(g, JSON.stringify({ type: 'user', message: { role: 'user', content: 'x' } }) + '\n');
+  e.touch(g, now - 3600_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread, s.state.unread[SID]], ['stale', undefined, marked], 'not shown as marked, but kept');
+  fs.writeFileSync(g, original);
+  e.touch(g, now - 3600_000 + 1);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread], ['done', marked], 'marked again');
+  s.dispose();
+});
+
+test('store: a mark "unread" ends with work done while no window read its events — resumed in a terminal and exited, its state file holds only the SessionEnd', () => {
+  const e = marks();
+  const now = Date.now();
+  const iso = (at: number) => new Date(at).toISOString();
+  const f = e.transcript(SID, 'Resumed in a terminal', now - 600_000);
+  e.hook(SID, 'Stop', now - 590_000);
+  const marked = (s: InstanceType<typeof SessionStore>) => {
+    s.state.seen[SID] = now - 580_000;
+    s.state.unread[SID] = now - 300_000; // marked, then the window was closed
+  };
+  const s = e.store();
+  marked(s);
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'done');
+  s.dispose();
+  // claude --resume: a prompt, the answer, /exit — each hook event replaces the state file
+  fs.appendFileSync(f, [{ type: 'user', timestamp: iso(now - 200_000), message: { role: 'user', content: 'More' } }, { type: 'assistant', timestamp: iso(now - 190_000), message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } }].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  e.touch(f, now - 190_000);
+  e.hook(SID, 'SessionEnd', now - 180_000);
+  // the window opens again
+  const r = e.store();
+  marked(r);
+  r.refresh();
+  assert.deepEqual([r.get(SID)?.status, r.get(SID)?.markedUnread, r.state.unread[SID]], ['idle', undefined, undefined], 'the normal rules decide');
+  assert.deepEqual(r.counts(), { running: 0, waiting: 0, done: 0 });
+  assert.deepEqual(attentionOrder(r.counted()), []);
+  // a reload alone (SessionStart, no message) does not end a mark
+  r.markUnread([SID]);
+  e.hook(SID, 'SessionStart', Date.now() + 1000);
+  r.refresh();
+  assert.equal(r.get(SID)?.status, 'done', 'still marked');
+  r.dispose();
+});
+
 test('store: a hidden "no signal" session stays hidden when its old event shows as working again (a larger staleMinutes); a sub-agent that writes after the hide brings it back', () => {
   const e = marks();
   const now = Date.now();

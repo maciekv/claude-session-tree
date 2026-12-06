@@ -136,8 +136,10 @@ export function foldAgents(session: Status, agents: readonly { status: 'running'
 
 /**
  * "Mark as Unread": does the mark still hold — the session shown as finished, not seen yet? Until it
- * is seen after the mark, or a hook event comes after it (`signalAt`: the latest event of the session
- * itself — not SessionStart / SessionEnd, which a reload fires too — or of one of its sub-agents).
+ * is seen after the mark, or it does something after it (`signalAt`, as for wokeSinceHidden: its
+ * latest event — not SessionStart / SessionEnd, which a reload fires too — or a sub-agent's, its last
+ * message of the conversation, a sub-agent's write). The message counts too: a session resumed in a
+ * terminal while no window read its events leaves only its SessionEnd in the state file.
  */
 export function unreadMarkHolds(markedAt: number | undefined, seenAt: number | undefined, signalAt: number): markedAt is number {
   return markedAt !== undefined && (seenAt === undefined || seenAt <= markedAt) && signalAt <= markedAt;

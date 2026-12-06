@@ -695,18 +695,20 @@ export class SessionStore implements vscode.Disposable {
         interruptedAt: interrupted ? activityAt : undefined,
         staleAfterMs,
       });
-      // "Mark as Unread": a quiet session shows as finished, not seen yet, while the mark holds (also
-      // without hooks). A published state of another version may lack the maps.
-      const eventAt = this.eventSignal(id);
-      const unreadAt = scope.tree.unread?.[id];
-      const markedUnread = own === 'idle' && unreadMarkHolds(unreadAt, seenAt, eventAt) ? unreadAt : undefined;
-      if (markedUnread !== undefined) own = 'done';
       const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent, scope.watch);
+      // When it last did something — a message of the conversation, a hook event, a sub-agent's write
+      // (its status alone is no new work). A session known only from its events has no message time:
+      // its time is its event's, maybe the SessionStart of a reload.
+      const did = Math.max(this.eventSignal(id), workAt ?? 0, ...agents.map((a) => a.lastAt));
+      // "Mark as Unread": a quiet session shows as finished, not seen yet, while the mark holds (also
+      // without hooks): until seen or until it does something — also what it did while no window read
+      // its events (a terminal session that then ended leaves only its SessionEnd). A published state
+      // of another version may lack the maps.
+      const unreadAt = scope.tree.unread?.[id];
+      const markedUnread = own === 'idle' && unreadMarkHolds(unreadAt, seenAt, did) ? unreadAt : undefined;
+      if (markedUnread !== undefined) own = 'done';
       const status = foldAgents(own, agents);
-      // "Hide Session": hidden until it does something — a message of the conversation, a hook event,
-      // a sub-agent's write (its status alone is no new work). A session known only from its events
-      // has no message time: its time is its event's, maybe the SessionStart of a reload.
-      const did = Math.max(eventAt, workAt ?? 0, ...agents.map((a) => a.lastAt));
+      // "Hide Session": hidden until it does something
       const hiddenAt = scope.tree.hidden?.[id];
       const hidden = hiddenAt !== undefined && !wokeSinceHidden(hiddenAt, did);
       const labelId = scope.tree.labels[id];
@@ -751,13 +753,14 @@ export class SessionStore implements vscode.Disposable {
       next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, undefined, path.dirname(ev.transcriptPath)));
     }
 
-    // A mark "unread" that no longer holds (a hook event after it) and a hidden session that did
-    // something since (build) are forgotten — only for sessions read now (a transcript folder that
-    // cannot be read for a moment loses nothing).
+    // A mark "unread" that no longer holds (seen since, or the session did something since) and a
+    // hidden session that did something since (build) are forgotten — only for sessions read now (a
+    // transcript folder that cannot be read for a moment loses nothing). Not a mark that holds while
+    // the session shows otherwise for a moment (an old event read as working again): it shows again.
     let marks = false;
     for (const id of Object.keys(this.state.unread)) {
       const v = next.get(id);
-      if (v && v.markedUnread === undefined) {
+      if (v && !unreadMarkHolds(this.state.unread[id], this.state.seen[id], v.workAt ?? 0)) {
         delete this.state.unread[id];
         marks = true;
       }
@@ -893,7 +896,8 @@ export class SessionStore implements vscode.Disposable {
     /**
      * A session marked as unread in its window that is still marked — not seen since, no hook event
      * since — and still here (its transcript, or an event naming this folder): as a finished one not
-     * seen yet, however old (eventShows). A mark of a session gone stops counting.
+     * seen yet, however old (eventShows). A mark of a session gone stops counting. Only whether the
+     * folder is read: the session's build decides, by its messages too.
      */
     const markShows = (dir: string, pub: PublishedView | undefined): boolean => {
       if (!pub) return false;
@@ -1183,8 +1187,9 @@ export class SessionStore implements vscode.Disposable {
     for (const id of ids) {
       const v = this.sessions.get(id);
       if (!v || v.hidden || v.status !== 'idle') continue;
-      // as of its latest event too: one stamped a moment ahead (a file time) does not end the mark at once
-      this.state.unread[id] = Math.max(now, this.eventSignal(id));
+      // as of its latest message, event and sub-agent write too: one stamped a moment ahead (a file
+      // time) does not end the mark at once
+      this.state.unread[id] = Math.max(now, v.workAt ?? 0, this.eventSignal(id));
       changed = true;
     }
     if (changed) this.commit();

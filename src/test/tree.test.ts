@@ -309,8 +309,13 @@ test('tree: a session marked as unread looks finished — the green check, out o
 test('tree: a mark that ends while the session stays finished (a new Stop) draws its row again — its tooltip no longer says "marked as unread"', () => {
   const { store, tree, item } = setup();
   const state = path.join(process.env.CLAUDE_CONFIG_DIR!, 'session-tree', 'state');
-  // in a 10-minute window before the session's last message: its time and place stay the same
+  // a whole 10-minute window in the past: its time stays in it, its place the same
   const base = (Math.floor(Date.now() / SORT_WINDOW_MS) - 1) * SORT_WINDOW_MS;
+  // its last message before the mark (a message after it would end the mark too)
+  const transcript = path.join(process.env.CLAUDE_CONFIG_DIR!, 'projects', encodeProjectPath(vscodeStub.workspace.workspaceFolders[0].uri.fsPath), `${IDLE}.jsonl`);
+  const ts = new Date(base + 1000).toISOString();
+  fs.writeFileSync(transcript, [{ type: 'user', timestamp: ts, message: { role: 'user', content: 'Work' } }, { type: 'ai-title', aiTitle: 'Quiet' }, { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Reply of Quiet' }] } }].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  fs.utimesSync(transcript, (base + 1000) / 1000, (base + 1000) / 1000);
   const stop = (at: number) => {
     const f = path.join(state, `${IDLE}.json`);
     fs.writeFileSync(f, JSON.stringify({ session_id: IDLE, hook_event_name: 'Stop' }));
