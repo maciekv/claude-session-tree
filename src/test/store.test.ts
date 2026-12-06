@@ -1229,6 +1229,40 @@ test('store: a mark "unread" ends with work done while no window read its events
   r.dispose();
 });
 
+test('store: Hide Session and Mark as Unread read what was written since the last refresh — a session that asks for permission or works now is not hidden or marked', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Asks now', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  e.transcript(SID2, 'Works now', now - 120_000);
+  e.hook(SID2, 'Stop', now - 110_000);
+  const s = e.store();
+  s.state.seen[SID] = now - 100_000;
+  s.state.seen[SID2] = now - 100_000;
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID2)?.status], ['idle', 'idle'], 'what the tree shows');
+  // a prompt, and Claude asks for permission at once (or starts a long tool call); no refresh yet (the
+  // watcher has not fired, or failed: only the 20 s tick runs)
+  const asked = Date.now() - 2000;
+  e.hook(SID, 'PermissionRequest', asked, { tool_name: 'Bash' });
+  e.hook(SID2, 'PreToolUse', asked, { tool_name: 'Bash' });
+  s.hide([SID, SID2]);
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden, s.state.hidden[SID]], ['waiting', undefined, undefined], 'waiting for you: not hidden');
+  assert.deepEqual([s.get(SID2)?.status, s.get(SID2)?.hidden, s.state.hidden[SID2]], ['running', undefined, undefined], 'working: not hidden');
+  assert.deepEqual(s.counts(), { running: 1, waiting: 1, done: 0 }, 'counted');
+  assert.deepEqual(attentionOrder(s.counted()), [SID], 'in the ⌥⌘J queue');
+  // the same for Mark as Unread
+  e.hook(SID, 'Stop', Date.now() - 1000);
+  e.hook(SID2, 'Stop', Date.now() - 1000);
+  s.refresh();
+  s.markSeen([SID, SID2]);
+  assert.deepEqual([s.get(SID)?.status, s.get(SID2)?.status], ['idle', 'idle']);
+  e.hook(SID, 'PermissionRequest', Date.now() - 500, { tool_name: 'Bash' });
+  s.markUnread([SID]);
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread, s.state.unread[SID]], ['waiting', undefined, undefined]);
+  s.dispose();
+});
+
 test('store: a hidden "no signal" session stays hidden when its old event shows as working again (a larger staleMinutes); a sub-agent that writes after the hide brings it back', () => {
   const e = marks();
   const now = Date.now();

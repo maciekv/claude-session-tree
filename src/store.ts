@@ -1180,8 +1180,13 @@ export class SessionStore implements vscode.Disposable {
     return at;
   }
 
-  /** "Mark as Unread": quiet sessions of this window show as finished, not seen yet (not hidden ones). */
+  /**
+   * "Mark as Unread": quiet sessions of this window show as finished, not seen yet (not hidden ones).
+   * As they are now: what was written since the last refresh (a prompt just sent, a permission
+   * request) is read first, or the mark would be stamped after it and outlast it.
+   */
   markUnread(ids: string[]): void {
+    this.refresh();
     const now = Date.now();
     let changed = false;
     for (const id of ids) {
@@ -1206,9 +1211,12 @@ export class SessionStore implements vscode.Disposable {
 
   /**
    * "Hide Session": sessions of this window that neither work nor wait go under "Hidden", their
-   * folder and label kept. Only this tree changes: nothing of Claude Code's is touched.
+   * folder and label kept. Only this tree changes: nothing of Claude Code's is touched. As they are
+   * now (markUnread): a session that started working or asks for permission since the last refresh
+   * is not hidden — stamped after that event, it would stay hidden and counted nowhere while it waits.
    */
   hide(ids: string[]): void {
+    this.refresh();
     const now = Date.now();
     let changed = false;
     for (const id of ids) {
