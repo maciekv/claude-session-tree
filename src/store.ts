@@ -8,7 +8,7 @@ import { findProjectDir, pathKey, projectsRoot, stateDir } from './core/paths';
 import { compareProjects, DirCandidate, displayNames, groupDirs, hashKey, nameFromPath, projectListed, shownElsewhere, WindowTarget, windowTarget } from './core/projects';
 import { ActivityKind, activityKind, AgentView, collectAgents, describeAction, EndCache, keepsRequestLine, MetaIndex, newMetaIndex, ParentSignals, sessionActivity, visibleAgents } from './core/agents';
 import { makePrivate } from './core/hooks';
-import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status, statusFromEvent } from './core/status';
+import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status, statusFromEvent, unreadMarkHolds, wokeSinceHidden } from './core/status';
 import { listTranscripts, Resume, SessionInfo, TranscriptCache } from './core/transcripts';
 import type { ProjectSource, PublishedView } from './projects';
 
@@ -76,6 +76,10 @@ export interface SessionView {
   action?: string;
   /** What kind of thing `action` is (a shell command, an edit, a question…) — for the icon of the second line. */
   actionKind?: ActivityKind;
+  /** "Mark as Unread": when it was marked — it shows as finished, not seen yet, because of that. */
+  markedUnread?: number;
+  /** "Hide Session": listed under "Hidden", counted nowhere (another project's hidden sessions are not shown at all). */
+  hidden?: true;
 }
 
 /** Another project in the tree (sessionTree.showAllProjects): read-only here. */
@@ -671,17 +675,31 @@ export class SessionStore implements vscode.Disposable {
     };
 
     const ownScope: Scope = { tree: this.state, seenAt: (id) => this.state.seen[id], watch: true };
-    /** activityAt = last conversation message (or file time when the transcript has none). */
+    /**
+     * activityAt = last conversation message (or file time when the transcript has none); `resume`
+     * comes with every session that has a transcript (not with one known only from its events).
+     */
     const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
       const event = this.events.get(id);
-      const own = effectiveStatus(event, {
+      const seenAt = scope.seenAt(id);
+      let own = effectiveStatus(event, {
         now,
-        seenAt: scope.seenAt(id),
+        seenAt,
         interruptedAt: interrupted ? activityAt : undefined,
         staleAfterMs,
       });
+      // "Mark as Unread": a quiet session shows as finished, not seen yet, while the mark holds (also
+      // without hooks). A published state of another version may lack the maps.
+      const eventAt = this.eventSignal(id);
+      const unreadAt = scope.tree.unread?.[id];
+      const markedUnread = own === 'idle' && unreadMarkHolds(unreadAt, seenAt, eventAt) ? unreadAt : undefined;
+      if (markedUnread !== undefined) own = 'done';
       const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent, scope.watch);
       const status = foldAgents(own, agents);
+      // "Hide Session": hidden until it does something. A session known only from its events has no
+      // message time: its time is its event's, maybe the SessionStart of a reload.
+      const hiddenAt = scope.tree.hidden?.[id];
+      const hidden = hiddenAt !== undefined && !wokeSinceHidden(hiddenAt, Math.max(eventAt, resume ? activityAt : 0), status);
       const labelId = scope.tree.labels[id];
       // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
       const act = showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id) : undefined;
@@ -699,6 +717,8 @@ export class SessionStore implements vscode.Disposable {
         viaAgents: status !== own || undefined,
         action: act?.line,
         actionKind: act?.kind,
+        markedUnread,
+        hidden: hidden || undefined,
       };
     };
 
@@ -721,6 +741,25 @@ export class SessionStore implements vscode.Disposable {
       next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, path.dirname(ev.transcriptPath)));
     }
 
+    // A mark "unread" that no longer holds (a hook event after it) and a hidden session that did
+    // something since (build) are forgotten — only for sessions read now (a transcript folder that
+    // cannot be read for a moment loses nothing).
+    let marks = false;
+    for (const id of Object.keys(this.state.unread)) {
+      const v = next.get(id);
+      if (v && v.markedUnread === undefined) {
+        delete this.state.unread[id];
+        marks = true;
+      }
+    }
+    for (const id of Object.keys(this.state.hidden)) {
+      const v = next.get(id);
+      if (v && !v.hidden) {
+        delete this.state.hidden[id];
+        marks = true;
+      }
+    }
+
     // "New Claude Session" on a folder → the next new session goes there.
     let placed = false;
     for (const id of next.keys()) {
@@ -734,7 +773,7 @@ export class SessionStore implements vscode.Disposable {
       }
     }
     this.initialized = true;
-    if (placed) this.persist();
+    if (placed || marks) this.persist();
 
     if (this.pruneCache) {
       this.pruneCache = false;
@@ -845,6 +884,8 @@ export class SessionStore implements vscode.Disposable {
     const candidate = (dir: string): boolean => {
       const k = pathKey(dir);
       if ((this.dirHints.get(k)?.latest ?? 0) >= cutoff) return true;
+      // a session marked as unread within recentDays (a mark of a session long gone stops counting)
+      if (Object.values(pubOf.get(k)?.state.unread ?? {}).some((at) => at >= cutoff)) return true;
       return (eventsIn.get(k) ?? []).some((ev) => eventShows(ev, pubOf.get(k)));
     };
     const candidates = this.rootDirs.filter(candidate);
@@ -859,7 +900,7 @@ export class SessionStore implements vscode.Disposable {
      * later than its file time and its latest event, its status comes from its events.
      */
     const mayShow = (id: string, mtime: number, tree: model.TreeState, pub: PublishedView | undefined): boolean => {
-      if (mtime >= writtenSince || tree.placement[id] || this.agentEvents.has(id)) return true;
+      if (mtime >= writtenSince || tree.placement[id] || tree.unread?.[id] !== undefined || this.agentEvents.has(id)) return true;
       const ev = this.events.get(id);
       return !!ev && eventShows(ev, pub);
     };
@@ -940,14 +981,16 @@ export class SessionStore implements vscode.Disposable {
           const info = infoOf(file);
           if (!info) continue;
           built.add(info.id);
-          sessions.set(info.id, build(info.id, info, dir, scope));
+          const v = build(info.id, info, dir, scope);
+          if (!v.hidden) sessions.set(info.id, v); // hidden in its own window: not shown here either
         }
         // sessions that already sent events but have no transcript yet (opened, nothing asked)
         for (const ev of eventsIn.get(pathKey(d)) ?? []) {
           if (sessions.has(ev.sessionId) || ownSessions.has(ev.sessionId) || built.has(ev.sessionId)) continue;
           if (now - ev.at > 24 * 3600 * 1000 || ev.event === 'SessionEnd') continue;
           built.add(ev.sessionId);
-          sessions.set(ev.sessionId, build(ev.sessionId, undefined, dir, scope));
+          const v = build(ev.sessionId, undefined, dir, scope);
+          if (!v.hidden) sessions.set(ev.sessionId, v);
         }
       }
       const all = [...sessions.values()];
@@ -1029,6 +1072,7 @@ export class SessionStore implements vscode.Disposable {
         v.viaAgents ? 'a' : '',
         secondLine && v.status !== 'running' && v.status !== 'waiting' ? `${v.resume?.lastReply ?? ''}\u0003${v.resume?.lastPrompt ?? ''}\u0003${v.resume?.gitBranch ?? ''}` : '',
         v.folderId ?? '',
+        v.hidden ? 'h' : '',
         v.label?.id ?? '',
         Math.floor(v.lastActivity / SORT_WINDOW_MS),
         v.lastActivity < cutoff ? 'o' : '',
@@ -1078,24 +1122,99 @@ export class SessionStore implements vscode.Disposable {
       const s = this.sessions.get(id);
       if (!s) continue;
       this.state.seen[id] = now;
+      delete this.state.unread[id]; // seen: a mark "unread" is over
       if (s.status === 'done') changed = true;
     }
     if (changed) this.commit();
     else this.persist();
   }
 
-  /** Marks finished sessions as seen when their Claude tab is the active one. */
-  markSeenByTabLabel(label: string): void {
+  /**
+   * Marks finished sessions as seen when their Claude tab is the active one. A session marked as
+   * unread only when its tab has just become active (`tabChanged`), not while it stays in front: it
+   * may have been marked while its tab was the active one.
+   */
+  markSeenByTabLabel(label: string, tabChanged = true): void {
     const ids = this.all()
-      .filter((s) => s.status === 'done' && model.tabShowsTitle(label, s.title))
+      .filter((s) => s.status === 'done' && (tabChanged || s.markedUnread === undefined) && model.tabShowsTitle(label, s.title))
       .map((s) => s.id);
     if (ids.length) this.markSeen(ids);
   }
 
-  /** What needs you, in the whole tree (with all projects on, the other projects too). */
+  /**
+   * When something last happened in a session by its hook events (0: never): an event of its own
+   * (not SessionStart / SessionEnd, which a reload fires too) or of one of its sub-agents.
+   */
+  private eventSignal(id: string): number {
+    const ev = this.events.get(id);
+    let at = ev && isActivityEvent(ev) ? ev.at : 0;
+    for (const a of this.agentEvents.get(id)?.values() ?? []) at = Math.max(at, a.at);
+    return at;
+  }
+
+  /** "Mark as Unread": quiet sessions of this window show as finished, not seen yet (not hidden ones). */
+  markUnread(ids: string[]): void {
+    const now = Date.now();
+    let changed = false;
+    for (const id of ids) {
+      const v = this.sessions.get(id);
+      if (!v || v.hidden || v.status !== 'idle') continue;
+      // as of its latest event too: one stamped a moment ahead (a file time) does not end the mark at once
+      this.state.unread[id] = Math.max(now, this.eventSignal(id));
+      changed = true;
+    }
+    if (changed) this.commit();
+  }
+
+  /** "Mark as Read": finished sessions of this window not seen yet count as seen, as when opened (not hidden ones). */
+  markRead(ids: string[]): void {
+    const done = ids.filter((id) => {
+      const v = this.sessions.get(id);
+      return !!v && !v.hidden && v.status === 'done';
+    });
+    if (done.length) this.markSeen(done);
+  }
+
+  /**
+   * "Hide Session": sessions of this window that neither work nor wait go under "Hidden", their
+   * folder and label kept. Only this tree changes: nothing of Claude Code's is touched.
+   */
+  hide(ids: string[]): void {
+    const now = Date.now();
+    let changed = false;
+    for (const id of ids) {
+      const v = this.sessions.get(id);
+      if (!v || v.hidden || v.status === 'running' || v.status === 'waiting') continue;
+      // as of its latest message and event too (see markUnread)
+      this.state.hidden[id] = Math.max(now, v.lastActivity, this.eventSignal(id));
+      changed = true;
+    }
+    if (changed) this.commit();
+  }
+
+  /** "Unhide Session": back where it was (its folder, else the top level or "Older"). */
+  unhide(ids: string[]): void {
+    let changed = false;
+    for (const id of ids) {
+      if (this.state.hidden[id] === undefined) continue;
+      delete this.state.hidden[id];
+      changed = true;
+    }
+    if (changed) this.commit();
+  }
+
+  /**
+   * The sessions that count — the badge, the status bar, ⌥⌘J: every session shown but this window's
+   * hidden ones (another project's hidden sessions are not shown at all).
+   */
+  counted(): SessionView[] {
+    return this.shown().filter((v) => !v.hidden);
+  }
+
+  /** What needs you, in the whole tree (with all projects on, the other projects too) — hidden sessions not counted. */
   counts(): { running: number; waiting: number; done: number } {
     const c = { running: 0, waiting: 0, done: 0 };
-    for (const s of this.shown()) {
+    for (const s of this.counted()) {
       if (s.status === 'running') c.running++;
       else if (s.status === 'waiting') c.waiting++;
       else if (s.status === 'done') c.done++;

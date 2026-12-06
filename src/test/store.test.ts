@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import * as model from '../core/model';
+import { attentionOrder } from '../core/attention';
 import { encodeProjectPath } from '../core/paths';
 
 class EventEmitter<T> {
@@ -629,7 +630,7 @@ function allProjects() {
     s.setAllProjects(true); // not started: only the flag
     return s;
   };
-  return { ...e, now, ownFolder, project, hook, published, store };
+  return { ...e, now, ownFolder, project, hook, published, source, store };
 }
 
 test('store, all projects: another project with a published file — its folders, labels, "seen"; no "Older"', () => {
@@ -820,5 +821,281 @@ test('store, all projects: a folder belongs to the window that has it open, not 
   assert.equal(s.lookup(OTHER(40))?.folderId, 'fn', 'its folders');
   assert.equal(s.lookup(OTHER(40))?.status, 'idle', 'seen there');
   assert.deepEqual(p.target, { uri: `file://${ws}` }, 'a click shows that window, not a new one on the folder');
+  s.dispose();
+});
+
+// ---------------------------------------------------------------------------------------------
+// Mark as Read / Unread and Hide Session
+
+const SID2 = '11111111-2222-4333-8444-666666666666';
+
+/** A session of this window: a transcript whose last message is at `at`, a title, nothing else. */
+function marks() {
+  const e = setup();
+  const transcript = (id: string, title: string, at: number, extra: unknown[] = []) => {
+    const f = path.join(e.proj, `${id}.jsonl`);
+    const ts = new Date(at).toISOString();
+    const rows = [{ type: 'user', timestamp: ts, message: { role: 'user', content: 'Work' } }, { type: 'ai-title', aiTitle: title }, { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } }, ...extra];
+    fs.writeFileSync(f, rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    e.touch(f, at);
+    return f;
+  };
+  /** The hook's state file of a session (its latest event), written at `at`. */
+  const hook = (id: string, event: string, at: number, extra: Record<string, unknown> = {}) => {
+    const f = path.join(e.state, `${id}.json`);
+    fs.writeFileSync(f, JSON.stringify({ session_id: id, transcript_path: path.join(e.proj, `${id}.jsonl`), cwd: '/x', hook_event_name: event, ...extra }));
+    e.touch(f, at);
+  };
+  /** A sub-agent's hook file (state/<session>.agents/<agent>.json). */
+  const agentHook = (id: string, agent: string, event: string, at: number) => {
+    const f = path.join(e.state, `${id}.agents`, `${agent}.json`);
+    fs.mkdirSync(path.dirname(f), { recursive: true });
+    fs.writeFileSync(f, JSON.stringify({ session_id: id, agent_id: agent, agent_type: 'Explore', hook_event_name: event }));
+    e.touch(f, at);
+  };
+  return { ...e, transcript, hook, agentHook };
+}
+
+test('store: Mark as Unread — a quiet session shows as finished, not seen yet, until it is seen', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Quiet one', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  const s = e.store();
+  s.state.seen[SID] = now - 100_000;
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'idle');
+  let fired = 0;
+  s.onDidChange(() => fired++);
+  s.markUnread([SID]);
+  const v = s.get(SID)!;
+  assert.equal(v.status, 'done', 'the green check, as a finished session not seen yet');
+  assert.ok(v.markedUnread && v.markedUnread >= now, 'when it was marked');
+  assert.equal(s.state.unread[SID], v.markedUnread, 'kept in the tree state');
+  assert.equal(fired, 1, 'the tree, the badge and the status bar follow');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 1 });
+  assert.deepEqual(attentionOrder(s.counted()), [SID], 'in the ⌥⌘J queue');
+  // its tab already in front when it was marked: a change of the tree does not make it seen
+  s.markSeenByTabLabel('Quiet one', false);
+  assert.equal(s.get(SID)?.status, 'done');
+  // its tab becoming active does
+  s.markSeenByTabLabel('Quiet one', true);
+  assert.equal(s.get(SID)?.status, 'idle');
+  assert.equal(s.state.unread[SID], undefined, 'seen: the mark is gone');
+  // Mark as Read, and opening it (markSeen)
+  s.markUnread([SID]);
+  assert.equal(s.get(SID)?.status, 'done');
+  s.markRead([SID]);
+  assert.deepEqual([s.get(SID)?.status, s.state.unread[SID]], ['idle', undefined]);
+  s.markUnread([SID]);
+  s.markSeen([SID]);
+  assert.deepEqual([s.get(SID)?.status, s.state.unread[SID]], ['idle', undefined]);
+  s.dispose();
+});
+
+test('store: Mark as Unread — a new hook event ends the mark (not the SessionStart of a reload); also a sub-agent\'s', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Quiet one', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  const s = e.store();
+  s.state.seen[SID] = now - 100_000;
+  s.refresh();
+  s.markUnread([SID]);
+  s.state.unread[SID] = now - 90_000; // marked a while ago
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'done');
+  // VS Code reloads, Claude Code restores the tab: SessionStart is no work
+  e.hook(SID, 'SessionStart', now - 80_000);
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'done', 'still marked');
+  assert.equal(s.state.unread[SID], now - 90_000);
+  // a prompt: the mark goes, the normal rules alone decide
+  e.hook(SID, 'UserPromptSubmit', now - 70_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.markedUnread, s.state.unread[SID]], ['running', undefined, undefined]);
+  e.hook(SID, 'Stop', now - 60_000);
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'done', 'a new finish is green anyway: not seen yet');
+  s.markSeen([SID]);
+  assert.equal(s.get(SID)?.status, 'idle');
+  // a sub-agent's event after the mark ends it too
+  s.state.seen[SID] = now - 55_000;
+  s.state.unread[SID] = now - 50_000;
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'done');
+  e.agentHook(SID, 'a1', 'SubagentStop', now - 40_000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.status, s.state.unread[SID]], ['idle', undefined]);
+  s.dispose();
+});
+
+test('store: Mark as Unread only on a quiet session; Mark as Read only on a finished one; without hooks every session can be marked', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'No hooks', now - 60_000);
+  e.transcript(SID2, 'Asks', now - 60_000);
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.get(SID)?.status, 'idle', 'no state file: idle');
+  s.markUnread([SID]);
+  assert.equal(s.get(SID)?.status, 'done', 'without hooks too');
+  s.markUnread([SID]); // already green: unchanged
+  e.hook(SID2, 'PermissionRequest', now - 10_000, { tool_name: 'Bash' });
+  s.refresh();
+  s.markUnread([SID2]);
+  assert.deepEqual([s.get(SID2)?.status, s.state.unread[SID2]], ['waiting', undefined], 'waiting: not marked');
+  s.markRead([SID2]);
+  assert.equal(s.state.seen[SID2], undefined, 'Mark as Read: only a finished one');
+  s.markRead([SID, SID2]);
+  assert.deepEqual([s.get(SID)?.status, s.get(SID2)?.status], ['idle', 'waiting'], 'several at once: each where it fits');
+  s.dispose();
+});
+
+test('store: Hide Session — counted nowhere, folder and label kept; Unhide brings it back where it was', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Finished', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  e.transcript(SID2, 'Asks', now - 60_000);
+  e.hook(SID2, 'PermissionRequest', now - 50_000, { tool_name: 'Bash' });
+  const s = e.store();
+  s.state.folders.fw = { name: 'Work', parent: null };
+  s.state.placement[SID] = 'fw';
+  model.setLabel(s.state, SID, 'review');
+  s.refresh();
+  assert.deepEqual(s.counts(), { running: 0, waiting: 1, done: 1 });
+  let fired = 0;
+  s.onDidChange(() => fired++);
+  s.hide([SID, SID2]);
+  assert.equal(fired, 1, 'the tree follows (the signature has it)');
+  assert.equal(s.get(SID)?.hidden, true);
+  assert.equal(s.get(SID2)?.hidden, undefined, 'waiting for you: not hidden');
+  assert.ok(s.state.hidden[SID] >= now);
+  assert.equal(s.get(SID)?.status, 'done', 'its status stays as it is');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 1, done: 0 }, 'counted nowhere');
+  assert.deepEqual(attentionOrder(s.counted()), [SID2], 'not in the ⌥⌘J queue');
+  assert.ok(s.shown().some((v) => v.id === SID), 'still shown (its row keeps its time badge)');
+  assert.equal(s.get(SID)?.folderId, 'fw', 'its folder is kept');
+  assert.equal(s.get(SID)?.label?.id, 'review', 'its label too');
+  assert.equal(model.hasContent(s.state), true);
+  s.refresh();
+  assert.equal(fired, 1, 'no change on a refresh');
+  s.unhide([SID2, SID]);
+  assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID], s.get(SID)?.folderId], [undefined, undefined, 'fw']);
+  assert.deepEqual(s.counts(), { running: 0, waiting: 1, done: 1 });
+  assert.equal(fired, 2);
+  // a folder deleted meanwhile: as for any session in it
+  s.hide([SID]);
+  model.deleteFolder(s.state, 'fw');
+  s.commit();
+  s.unhide([SID]);
+  assert.equal(s.get(SID)?.folderId, undefined, 'its folder is gone: the top level');
+  s.dispose();
+});
+
+test('store: a hidden session comes back with new work — a hook event, a message, a sub-agent — not with a reload', () => {
+  const e = marks();
+  const now = Date.now();
+  const f = e.transcript(SID, 'Quiet', now - 120_000);
+  e.hook(SID, 'Stop', now - 110_000);
+  const s = e.store();
+  s.state.seen[SID] = now - 100_000;
+  s.refresh();
+  s.hide([SID]);
+  assert.equal(s.get(SID)?.hidden, true);
+  e.hook(SID, 'SessionStart', Date.now() + 1000);
+  s.refresh();
+  assert.equal(s.get(SID)?.hidden, true, 'a reload is no work');
+  // a hook event of its own
+  e.hook(SID, 'UserPromptSubmit', Date.now() + 2000);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.hidden, s.state.hidden[SID], s.get(SID)?.status], [undefined, undefined, 'running']);
+  // a message in its transcript (no hooks in that session)
+  e.hook(SID, 'Stop', Date.now() + 3000);
+  s.refresh();
+  s.markSeen([SID]);
+  s.hide([SID]);
+  assert.equal(s.get(SID)?.hidden, true);
+  const later = Date.now() + 10_000;
+  fs.appendFileSync(f, JSON.stringify({ type: 'user', timestamp: new Date(later).toISOString(), message: { role: 'user', content: 'More' } }) + '\n');
+  e.touch(f, later);
+  s.refresh();
+  assert.equal(s.get(SID)?.hidden, undefined, 'a newer message');
+  assert.equal(s.state.hidden[SID], undefined);
+  // a sub-agent's event
+  s.hide([SID]);
+  assert.equal(s.get(SID)?.hidden, true);
+  e.agentHook(SID, 'a1', 'SubagentStop', Date.now() + 20_000);
+  s.refresh();
+  assert.equal(s.get(SID)?.hidden, undefined, "a sub-agent's event");
+  s.dispose();
+});
+
+test('store: a hidden session keeps its mark "unread", but counts nowhere while hidden', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Quiet', now - 120_000);
+  const s = e.store();
+  s.refresh();
+  s.markUnread([SID]);
+  s.hide([SID]);
+  assert.deepEqual([s.get(SID)?.status, s.get(SID)?.hidden], ['done', true]);
+  assert.ok(s.state.unread[SID], 'the mark stays');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 0 });
+  s.markUnread([SID]); // not offered on hidden rows: a mixed selection changes nothing here
+  s.markRead([SID]);
+  assert.ok(s.state.unread[SID]);
+  s.unhide([SID]);
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 1 }, 'back: green and counted');
+  s.dispose();
+});
+
+test('store, all projects: a session hidden in its window is not shown here, a project with only hidden sessions not listed; one marked unread there is finished here', () => {
+  const e = allProjects();
+  let published: model.TreeState | undefined;
+  e.source.publish = ((state: model.TreeState) => {
+    published = state;
+  }) as any;
+  const billing = path.join(e.root, 'billing-service');
+  const dir = e.project(billing, [
+    { n: 50, title: 'Marked unread there', ago: 60_000 },
+    { n: 51, title: 'Hidden there', ago: 60_000 },
+    { n: 52, title: 'Hidden, then worked', ago: 5_000 },
+    { n: 53, title: 'Old, marked unread there', ago: 30 * DAY },
+  ]);
+  e.hook(dir, 50, 'Stop', 50_000);
+  e.hook(dir, 53, 'Stop', 30 * DAY - 1000);
+  const state = model.emptyState();
+  state.seen[OTHER(50)] = e.now - 40_000;
+  state.unread[OTHER(50)] = e.now - 30_000;
+  state.seen[OTHER(53)] = e.now - 20 * DAY;
+  state.unread[OTHER(53)] = e.now - 20_000;
+  state.hidden[OTHER(51)] = e.now - 20_000;
+  state.hidden[OTHER(52)] = e.now - 20_000; // its message came 5 s ago: its window will unhide it
+  e.published.push({ v: 1, key: `f:${billing}`, name: 'billing-service', folders: [`file://${billing}`], paths: [billing], dirs: [path.basename(dir)], state, at: 1, open: true });
+  const quiet = path.join(e.root, 'only-hidden');
+  const qdir = e.project(quiet, [{ n: 54, title: 'Hidden alone', ago: 60_000 }]);
+  // a state of an older version: no "unread" or "hidden" maps at all
+  const old: any = model.emptyState();
+  delete old.unread;
+  old.hidden = { [OTHER(54)]: e.now - 10_000 };
+  e.published.push({ v: 1, key: `f:${quiet}`, name: 'only-hidden', folders: [`file://${quiet}`], paths: [quiet], dirs: [path.basename(qdir)], state: old, at: 1, open: true });
+  const s = e.store();
+  s.refresh();
+  assert.deepEqual(s.others().map((p) => p.name), ['billing-service'], 'a project with only hidden sessions is not listed');
+  const p = s.others()[0];
+  assert.deepEqual([...p.sessions.keys()].sort(), [OTHER(50), OTHER(52), OTHER(53)], 'hidden there: not here; one that woke up shows before its window says so');
+  assert.equal(s.lookup(OTHER(51)), undefined);
+  assert.equal(p.sessions.get(OTHER(50))?.status, 'done', 'marked unread in its window: finished, not seen yet, here too');
+  assert.equal(p.sessions.get(OTHER(53))?.status, 'done', 'also an old loose one (it leaves "Older" there)');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 2 });
+  s.markSeenElsewhere(OTHER(50));
+  assert.equal(s.lookup(OTHER(50))?.status, 'idle', 'opened from here: seen');
+  // this window publishes its hidden sessions and marks along with its folders
+  s.state.hidden[SID] = 1;
+  s.state.unread[SID2] = 2;
+  s.publish();
+  assert.deepEqual([published?.hidden, published?.unread], [{ [SID]: 1 }, { [SID2]: 2 }]);
   s.dispose();
 });
