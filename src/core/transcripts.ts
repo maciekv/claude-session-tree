@@ -36,7 +36,7 @@ export interface SessionInfo {
 
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 256 * 1024;
-/** How far back from the end a big transcript is read when its tail holds no message that tells whether it was interrupted. */
+/** How far back from the end a big transcript is read when its tail holds no message that tells whether it was interrupted or when it last worked. */
 const BACK_BYTES = 2 * 1024 * 1024;
 const MAX_TITLE = 120;
 const MAX_PREVIEW = 280;
@@ -354,16 +354,22 @@ export class TranscriptCache {
         const tailStart = Math.max(0, st.size - TAIL_BYTES);
         const tail = tailStart === 0 ? head : chunkLines(readRange(fd, tailStart, st.size - tailStart), true);
         if (!isSidechain(head)) {
+          // No message that tells in the tail (a large compaction, many lines Claude Code writes on its
+          // own): as read before when all that was added since is in the tail, else read back further
+          // (once for both).
+          const grew = prev ? st.size - prev.size : -1;
+          const before = prev && grew >= 0 && grew <= TAIL_BYTES / 2 ? prev : undefined;
+          const backFrom = Math.max(0, st.size - BACK_BYTES);
+          let back: string[] | undefined;
+          const backLines = (): string[] => (back ??= chunkLines(readRange(fd, backFrom, st.size - backFrom), backFrom > 0));
           let interrupted = interruptedIn(tail);
-          if (interrupted === undefined && tailStart > 0) {
-            // no message that tells in the tail (a large compaction, many lines Claude Code writes on its
-            // own): as read before when all that was added since is in the tail, else read back further
-            const grew = prev ? st.size - prev.size : -1;
-            if (prev && grew >= 0 && grew <= TAIL_BYTES / 2) interrupted = prev.interrupted;
-            else {
-              const from = Math.max(0, st.size - BACK_BYTES);
-              interrupted = interruptedIn(chunkLines(readRange(fd, from, st.size - from), from > 0));
-            }
+          if (interrupted === undefined && tailStart > 0) interrupted = before ? before.interrupted : interruptedIn(backLines());
+          // The same for the last work: a session resumed in a terminal, then compacted in the background
+          // while no window read it, worked at its end, not at the start of the file. The head only when
+          // even the lines read back hold no message of the conversation.
+          let lastWorkAt = lastWorkTime(tail);
+          if (lastWorkAt === undefined && tailStart > 0) {
+            lastWorkAt = before ? before.lastWorkAt : (lastWorkTime(backLines()) ?? (backFrom > 0 ? lastWorkTime(head) : undefined));
           }
           info = {
             id: path.basename(file, '.jsonl'),
@@ -373,7 +379,7 @@ export class TranscriptCache {
             title: extractTitle(head, tail) ?? 'Untitled session',
             interrupted: interrupted ?? false,
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
-            lastWorkAt: lastWorkTime(tail) ?? (tailStart === 0 ? undefined : lastWorkTime(head)),
+            lastWorkAt,
             ...extractResume(tail),
             agentSignals: extractAgentSignals(tail),
             cwd: firstCwd(head) ?? firstCwd(tail),

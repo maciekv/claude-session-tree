@@ -240,12 +240,37 @@ test('last work = last message of the conversation itself: not a compaction summ
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tw-'));
   const file = path.join(dir, `${SID}.jsonl`);
-  // a big file: the conversation's last message is out of the tail, only the summary is in it
-  const filler = msg('assistant', '2026-11-14T08:00:00.000Z', { message: { content: [{ type: 'text', text: 'y'.repeat(1000) }] } });
-  fs.writeFileSync(file, [msg('user', '2026-11-14T07:59:00.000Z'), ...Array.from({ length: 300 }, () => filler), msg('user', '2026-11-14T09:00:01.000Z', { isCompactSummary: true, message: { content: 'z'.repeat(250 * 1024) } })].join('\n') + '\n');
-  const info = new TranscriptCache().read(file)!;
-  assert.equal(info.lastMessageAt, Date.parse('2026-11-14T09:00:01.000Z'));
-  assert.equal(info.lastWorkAt, Date.parse('2026-11-14T08:00:00.000Z'), 'from the head when the tail has only the summary');
+  // a big file: the conversation's last message is out of the tail, only a compaction is in it — the
+  // start of the conversation (the head) at 08:00, the last work long after it (resumed in a terminal
+  // while no window read it), then the compaction in the background: a summary, files attached again
+  const filler = (ts: string) => msg('assistant', ts, { message: { content: [{ type: 'text', text: 'y'.repeat(1000) }] } });
+  const meta = (size: number) => msg('user', '2026-11-14T09:00:02.000Z', { isMeta: true, message: { content: `<system-reminder>${'m'.repeat(size)}</system-reminder>` } });
+  const compaction = (files: number) => [
+    line({ type: 'system', subtype: 'compact_boundary', timestamp: '2026-11-14T09:00:00.000Z' }),
+    msg('user', '2026-11-14T09:00:01.000Z', { isCompactSummary: true, isVisibleInTranscriptOnly: true }),
+    ...Array.from({ length: files }, () => meta(120 * 1024)),
+  ];
+  const conversation = [msg('user', '2026-11-14T07:59:00.000Z'), ...Array.from({ length: 300 }, () => filler('2026-11-14T08:00:00.000Z')), filler('2026-11-14T08:40:00.000Z')];
+  assert.ok(Buffer.byteLength(compaction(3).join('\n')) > 256 * 1024, 'the last work is out of the tail');
+  fs.writeFileSync(file, [...conversation, ...compaction(3)].join('\n') + '\n');
+  const cache = new TranscriptCache();
+  const info = cache.read(file)!;
+  assert.equal(info.lastMessageAt, Date.parse('2026-11-14T09:00:02.000Z'));
+  assert.equal(info.lastWorkAt, Date.parse('2026-11-14T08:40:00.000Z'), 'read back further, not the start of the file');
+  // a meta line more: all that was added is in the tail, nothing of the conversation — as read before
+  fs.appendFileSync(file, meta(10) + '\n');
+  assert.equal(cache.read(file)?.lastWorkAt, Date.parse('2026-11-14T08:40:00.000Z'));
+  // more files attached again, more than half the tail: read back again
+  fs.appendFileSync(file, meta(200 * 1024) + '\n');
+  assert.equal(cache.read(file)?.lastWorkAt, Date.parse('2026-11-14T08:40:00.000Z'));
+  assert.equal(new TranscriptCache().read(file)?.lastWorkAt, Date.parse('2026-11-14T08:40:00.000Z'), 'also on a first read (a reload)');
+  // a prompt of yours after it
+  fs.appendFileSync(file, msg('user', '2026-11-14T09:30:00.000Z') + '\n');
+  assert.equal(cache.read(file)?.lastWorkAt, Date.parse('2026-11-14T09:30:00.000Z'));
+  // a compaction larger than what is read back: the start of the conversation, as the best there is
+  fs.writeFileSync(file, [...conversation, ...compaction(18)].join('\n') + '\n');
+  assert.ok(Buffer.byteLength(compaction(18).join('\n')) > 2 * 1024 * 1024);
+  assert.equal(new TranscriptCache().read(file)?.lastWorkAt, Date.parse('2026-11-14T08:00:00.000Z'), 'from the head when even the lines read back hold only the compaction');
 });
 
 test('encodeProjectPath matches Claude Code directory names', () => {

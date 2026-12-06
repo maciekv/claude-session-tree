@@ -1270,6 +1270,52 @@ test('store: Hide Session and Mark as Unread read what was written since the las
   s.dispose();
 });
 
+test('store: a hidden or marked session comes back with work done in a terminal while no window read it, also after Claude Code compacted it in the background (a long summary, files attached again)', () => {
+  const e = marks();
+  const now = Date.now();
+  const iso = (at: number) => new Date(at).toISOString();
+  const start = now - 4 * 3600_000;
+  // long sessions: the start of the conversation alone fills more than the head and the tail read
+  const filler = { type: 'assistant', timestamp: iso(start), message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(1000) }] } };
+  const files = [SID, SID2].map((id) => e.transcript(id, 'Long one', start, Array.from({ length: 300 }, () => filler)));
+  e.hook(SID, 'Stop', start + 1000);
+  e.hook(SID2, 'Stop', start + 1000);
+  const at = now - 3 * 3600_000; // SID hidden, SID2 marked as unread, then the window was closed
+  const state = (s: InstanceType<typeof SessionStore>) => {
+    s.state.seen[SID] = s.state.seen[SID2] = start + 2000;
+    s.state.hidden[SID] = at;
+    s.state.unread[SID2] = at;
+  };
+  const s = e.store();
+  state(s);
+  s.refresh();
+  assert.deepEqual([s.get(SID)?.hidden, s.get(SID2)?.status], [true, 'done']);
+  s.dispose();
+  // claude --resume in a terminal: an hour of work; an hour later the compaction in the background
+  // (no hook event); then the exit — each hook event replaces the state file: only SessionEnd is left
+  for (const [i, f] of files.entries()) {
+    const id = [SID, SID2][i];
+    const compaction = [
+      { type: 'user', timestamp: iso(now - 2 * 3600_000), message: { role: 'user', content: 'Go on' } },
+      { type: 'assistant', timestamp: iso(now - 3600_000 - 60_000), message: { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } },
+      { type: 'system', subtype: 'compact_boundary', timestamp: iso(now - 600_000) },
+      { type: 'user', timestamp: iso(now - 600_000), isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: 'This session is being continued from a previous conversation.' } },
+      ...Array.from({ length: 3 }, () => ({ type: 'user', timestamp: iso(now - 600_000), isMeta: true, message: { role: 'user', content: `<system-reminder>${'z'.repeat(120 * 1024)}</system-reminder>` } })),
+    ];
+    fs.appendFileSync(f, compaction.map((r) => JSON.stringify(r)).join('\n') + '\n');
+    e.touch(f, now - 600_000);
+    e.hook(id, 'SessionEnd', now - 300_000);
+  }
+  // the window opens again
+  const r = e.store();
+  state(r);
+  r.refresh();
+  assert.deepEqual([r.get(SID)?.hidden, r.state.hidden[SID]], [undefined, undefined], 'the work in the terminal brings it back');
+  assert.deepEqual([r.get(SID2)?.status, r.get(SID2)?.markedUnread, r.state.unread[SID2]], ['idle', undefined, undefined], 'and ends the mark');
+  assert.ok(r.get(SID)!.workAt! >= now - 3600_000 - 60_000, 'its last work: the end of the terminal session, not the start of the file');
+  r.dispose();
+});
+
 test('store: a hidden "no signal" session stays hidden when its old event shows as working again (a larger staleMinutes); a sub-agent that writes after the hide brings it back', () => {
   const e = marks();
   const now = Date.now();
