@@ -1167,7 +1167,8 @@ export async function run(): Promise<void> {
       billingState.folders.fbugs = { name: 'Bugs', parent: null, color: 'red' };
       billingState.placement[xid(1)] = 'fbugs';
       billingState.placement[xid(4)] = 'fbugs';
-      model.setLabel(billingState, xid(1), 'review');
+      model.addLabel(billingState, 'In review', 'pink');
+      model.setLabel(billingState, xid(1), billingState.labelDefs[0].id);
       writePrivate(
         path.join(hub.projectsDir!, `${hashKey(billingKey)}.json`),
         JSON.stringify({ v: 1, key: billingKey, name: 'billing-service', folders: [vscode.Uri.file(billing.cwd).toString()], paths: [billing.cwd], dirs: [path.basename(billing.dir)], state: billingState, at: now }),
@@ -1311,7 +1312,7 @@ export async function run(): Promise<void> {
         const changed = model.normalize(JSON.parse(original).state);
         changed.folders.fdocs = { name: 'Docs', parent: null };
         changed.collapsed.fbugs = true;
-        model.setLabel(changed, xid(3), 'testing');
+        model.setLabel(changed, xid(3), model.addLabel(changed, 'Testing', 'yellow').id);
         changed.hidden[xid(4)] = Date.now(); // "Archived plan" (in Bugs) hidden in its window
         writePrivate(billingFile, JSON.stringify({ ...JSON.parse(original), state: changed, at: Date.now() }));
         await until(() => provider.getChildren(billingNode).some((n) => n.kind === 'xfolder' && n.id === 'fdocs'), "its window's new folder in the tree", 5000);
@@ -1531,6 +1532,66 @@ export async function run(): Promise<void> {
         step('Mark as Unread: its Claude tab in front keeps the mark, until the mark ends (also with a Stop alone); the tab becoming active again makes it seen');
       } else step('(Mark as Unread and the Claude tab: skipped, the window is not in front)');
     }
+
+    // The tree follows the Claude tab you switch to (sessionTree.revealActiveSession): its session's
+    // row is selected — in a folder still collapsed too — and the tab keeps the focus; not on a change
+    // of the tree with the same tab, not with the setting off, not for a tab whose title no session has.
+    // (Tab events need the window in front, as "seen" does.)
+    if (vscode.window.state.focused) {
+      const view = api.view;
+      const iId = byTitle('Session I')!.id;
+      const [iNode, bNode, cNode] = [iId, b.id, c.id].map((x) => provider.sessionNode(x));
+      const selected = (n: Node) => view.selection.length === 1 && view.selection[0] === n;
+      const reveal = model.addFolder(store.state, 'Reveal', null);
+      store.state.collapsed[reveal] = true; // drawn collapsed: VS Code applies it to a new row
+      model.placeSession(store.state, iId, reveal);
+      store.commit();
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await until(() => view.visible, 'view visible');
+      await revealAfterRedraw(view, cNode, { select: true, focus: false });
+      await until(() => selected(cNode), 'another row selected first', 5000);
+      const panels: vscode.WebviewPanel[] = [];
+      const open = async (title: string) => {
+        const p = vscode.window.createWebviewPanel('claudeVSCodePanel', title, vscode.ViewColumn.One, {});
+        panels.push(p);
+        await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === title, `its tab in front: ${title}`, 5000);
+        return p;
+      };
+      try {
+        const pI = await open('Session I');
+        await until(() => selected(iNode), 'Session I selected, its collapsed folder opened', 5000);
+        await until(() => !model.isCollapsed(store.state, reveal), 'the folder opened by the reveal', 3000);
+        assert.equal(vscode.window.tabGroups.activeTabGroup.activeTab?.label, 'Session I', 'the tab stays in front');
+        // a change of the tree with the same tab in front: the row picked meanwhile stays
+        await revealAfterRedraw(view, cNode, { select: true, focus: false });
+        await until(() => selected(cNode), 'Session C picked', 5000);
+        model.setFolderColor(store.state, reveal, 'green');
+        store.commit();
+        await sleep(800);
+        assert.ok(selected(cNode), 'not selected again on a change of the tree');
+        const pB = await open('Session B');
+        await until(() => selected(bNode), 'Session B selected', 5000);
+        pI.reveal(vscode.ViewColumn.One);
+        await until(() => selected(iNode), 'Session I selected again: its tab came to the front', 5000);
+        // the setting off: nothing
+        await vscode.workspace.getConfiguration('sessionTree').update('revealActiveSession', false, vscode.ConfigurationTarget.Global);
+        pB.reveal(vscode.ViewColumn.One);
+        await until(() => vscode.window.tabGroups.activeTabGroup.activeTab?.label === 'Session B', 'Session B in front', 5000);
+        await sleep(800);
+        assert.ok(selected(iNode), 'setting off: the selection stays');
+        await vscode.workspace.getConfiguration('sessionTree').update('revealActiveSession', undefined, vscode.ConfigurationTarget.Global);
+        // a tab of no session here
+        await open('Session Nowhere');
+        await sleep(800);
+        assert.ok(selected(iNode), 'no session of that title: the selection stays');
+      } finally {
+        for (const p of panels) p.dispose();
+        model.placeSession(store.state, iId, null);
+        model.deleteFolder(store.state, reveal);
+        store.commit();
+      }
+      step('the tree follows the Claude tab you switch to: its session selected (its folder opened), the tab keeps the focus; not on a change of the tree, with the setting off or for an unknown title');
+    } else step('(the tree following the Claude tab: skipped, the window is not in front)');
 
     // Hide Session: under "Hidden" at the very bottom (a folder icon, collapsed), counted nowhere;
     // Unhide puts it back where it was; a hidden session that does something comes back by itself

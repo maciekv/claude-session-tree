@@ -244,10 +244,10 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   };
   syncOpenTabs();
 
-  /** The label of the active tab when it is a Claude tab. */
-  const activeClaudeLabel = (): string | undefined => {
+  /** The active tab when it is a Claude tab. */
+  const activeClaude = (): vscode.Tab | undefined => {
     const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-    return tab && tab.input instanceof vscode.TabInputWebview && tab.input.viewType.includes('claudeVSCodePanel') ? tab.label : undefined;
+    return tab && tab.input instanceof vscode.TabInputWebview && tab.input.viewType.includes('claudeVSCodePanel') ? tab : undefined;
   };
   /**
    * The active Claude tab as last looked at: a session marked as unread counts as seen only when its
@@ -255,13 +255,40 @@ export function activate(ctx: vscode.ExtensionContext): Api {
    * comes to the front again) — it may have been marked while its tab was in front. Taken at start,
    * so a tab VS Code restores in front does not count either.
    */
-  let activeClaudeTab = activeClaudeLabel();
-  /** The Claude tab you are looking at counts as "seen". */
+  let activeClaudeTab = activeClaude()?.label;
+  /** The same tab as an object: VS Code keeps a tab's object while it is open, so a tab that only got a new title is not another tab. */
+  let activeClaudeTabRef = activeClaude();
+
+  /**
+   * The tree follows the Claude tab you switch to (sessionTree.revealActiveSession), as the Explorer
+   * follows the editor: its session's row is selected — its folder, "Older" or its project opened
+   * when needed — and the focus stays in the tab. Only a session of this window's project, the only
+   * one with that title and not a hidden one; nothing while the view is not visible, nor when the
+   * row is selected already (also among other rows).
+   */
+  const revealTabSession = (label: string): void => {
+    if (!view.visible || !vscode.workspace.getConfiguration('sessionTree').get<boolean>('revealActiveSession', true)) return;
+    const id = model.sessionShownInTab(label, store.all());
+    if (!id || view.selection.some((n) => isSessionRow(n, id))) return;
+    // as for ⌥⌘J: a redraw on its way brings this row back, not the one selected before
+    reselect.selected(id, Date.now());
+    selectSession(id);
+  };
+
+  /**
+   * The Claude tab you are looking at counts as "seen"; when another Claude tab came to the front,
+   * the tree selects its session. Not on a change of the tree, nor when the window comes to the front
+   * again with the same tab, nor when the tab in front only got a new title.
+   */
   const markActiveTabSeen = (): void => {
-    const label = activeClaudeLabel();
+    const tab = activeClaude();
+    const label = tab?.label;
     const changed = label !== activeClaudeTab;
+    const switched = changed && tab !== activeClaudeTabRef;
     activeClaudeTab = label;
+    activeClaudeTabRef = tab;
     if (label !== undefined && vscode.window.state.focused) store.markSeenByTabLabel(label, changed);
+    if (label !== undefined && switched) revealTabSession(label);
   };
 
   ctx.subscriptions.push(

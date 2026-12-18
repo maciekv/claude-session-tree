@@ -355,6 +355,24 @@ test('labels: a new tree starts without any; new ones get the free colours in or
   assert.equal(s.labels.S2, undefined);
 });
 
+test('tabs: the session a Claude tab shows, for the tree to select — the only one with its title, not a hidden one', () => {
+  const sessions = [
+    { id: 'a', title: 'Fix the login' },
+    { id: 'b', title: 'Fix the login' },
+    { id: 'c', title: 'Make the checkout work offline when the network drops' },
+    { id: 'd', title: 'Old idea', hidden: true },
+    { id: 'e', title: 'Docs' },
+  ];
+  assert.equal(model.tabShowsTitle('  Docs ', 'Docs'), true);
+  assert.equal(model.sessionShownInTab('Docs', sessions), 'e');
+  assert.equal(model.sessionShownInTab('Make the checkout work…', sessions), 'c', 'a title Claude Code shortened');
+  assert.equal(model.sessionShownInTab('Fix the login', sessions), undefined, 'two sessions of that title: the tab may show either');
+  assert.equal(model.sessionShownInTab('Old idea', sessions), undefined, 'a hidden session stays under "Hidden"');
+  assert.equal(model.sessionShownInTab('Docs', [...sessions, { id: 'f', title: 'Docs', hidden: true }]), undefined, 'a hidden one of the same title: either');
+  assert.equal(model.sessionShownInTab('Something else', sessions), undefined);
+  assert.equal(model.sessionShownInTab('…', sessions), undefined);
+});
+
 test('labels: a state of an earlier version loses its default labels nobody used or changed — once', () => {
   const defaults = () => model.DEFAULT_LABELS.map((l) => ({ ...l }));
   // as 0.14 stored it: the five defaults, "In review" renamed, "Testing" recoloured, "Done" on a session

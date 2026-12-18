@@ -369,3 +369,13 @@ export function tabShowsTitle(tabLabel: string, title: string): boolean {
   const label = tabLabel.replace(/\s+/g, ' ').trim();
   return label === title || (label.length > 1 && label.endsWith('…') && title.startsWith(label.slice(0, -1)));
 }
+
+/**
+ * The session a Claude Code tab shows, for the tree to select when you switch to the tab
+ * (sessionTree.revealActiveSession): only the one session with that title, and not a hidden one.
+ * Two sessions of one title — a hidden one among them — leave it open which one the tab shows: none.
+ */
+export function sessionShownInTab(tabLabel: string, sessions: readonly { id: string; title: string; hidden?: boolean }[]): string | undefined {
+  const shown = sessions.filter((s) => tabShowsTitle(tabLabel, s.title));
+  return shown.length === 1 && !shown[0].hidden ? shown[0].id : undefined;
+}

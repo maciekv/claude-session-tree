@@ -673,6 +673,11 @@
           "default": false,
           "description": "Show the sessions of every project in one tree: this window's project first, as always, then every other project with a session active within \"sessionTree.recentDays\" or with something going on (working, waiting for you, finished, no signal), each with its folders and labels as its own window has them. Other projects are read-only here; a session of another project opens in that project's window. Uses only this computer's Claude Code data and VS Code windows."
         },
+        "sessionTree.revealActiveSession": {
+          "type": "boolean",
+          "default": true,
+          "description": "When you switch to a Claude Code tab, select its session in the tree, like the Explorer's \"Auto Reveal\": its folder, \"Older\" or project opens when needed, and the focus stays in the tab. Only a session of this window's project whose title no other session has, and not a hidden one."
+        },
         "sessionTree.animateWorkingTitle": {
           "type": "boolean",
           "default": false,
