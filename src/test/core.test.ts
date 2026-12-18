@@ -198,6 +198,22 @@ test('TranscriptCache reads head + tail of a big file and skips sub-agent transc
   assert.equal(cache.read(path.join(dir, 'missing.jsonl')), undefined);
 });
 
+test('TranscriptCache: a file that is gone for a moment and comes back with the same time and size is read again', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tg-'));
+  const file = path.join(dir, `${SID}.jsonl`);
+  const text = [line({ type: 'user', message: { content: 'Hello' } }), line({ type: 'ai-title', aiTitle: 'Back again' })].join('\n') + '\n';
+  fs.writeFileSync(file, text);
+  const mtime = new Date('2026-12-01T10:00:00.000Z');
+  fs.utimesSync(file, mtime, mtime);
+  const cache = new TranscriptCache();
+  assert.equal(cache.read(file)?.title, 'Back again');
+  fs.renameSync(file, `${file}.away`);
+  assert.equal(cache.read(file), undefined, 'gone');
+  fs.renameSync(`${file}.away`, file);
+  fs.utimesSync(file, mtime, mtime);
+  assert.equal(cache.read(file)?.title, 'Back again', 'back: the same time and size, read again');
+});
+
 test('last activity = last message, not the file time (Claude Code appends metadata when it restores a session)', () => {
   const msg = (type: string, ts: string) => line({ type, timestamp: ts, message: { content: 'x' } });
   const lines = [

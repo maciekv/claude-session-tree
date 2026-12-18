@@ -339,7 +339,9 @@ export class TranscriptCache {
     try {
       st = fs.statSync(file);
     } catch {
+      // the stamp goes too: a file that comes back with the same time and size is read again
       this.cache.delete(file);
+      this.stamps.delete(file);
       return undefined;
     }
     const stamp = `${st.mtimeMs}:${st.size}`;
