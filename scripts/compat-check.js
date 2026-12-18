@@ -331,6 +331,7 @@ function check(dir) {
     ['transcript markers `isApiErrorMessage`, `toolEndsTurn`, `is_error`', 'last reply, sub-agent ended', sub.endMarkers()],
     ['final tools `StructuredOutput`, `SubagentHandback` end the turn', 'sub-agent ended', sub.finalTools()],
     ['background agents: `async_launched`, task notifications, `stoppedByUser`, workflow run file', 'sub-agent ended, moved to the background', sub.backgroundSignals()],
+    ['background tasks: `backgroundTaskId`, `<tool-use-id>` in task notifications, `TaskStop`, the registry of processes (`procStart`)', 'tasks in the background under the session', inCli('backgroundTaskId', '<tool-use-id>', 'TaskStop', 'procStart')],
   ];
   if (!cliRel) results.push(['bundled `claude` binary', 'transcript / hook checks', ['resources/native-binary/claude']]);
   return { version: pkg.version, results };

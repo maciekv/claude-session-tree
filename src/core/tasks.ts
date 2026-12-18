@@ -1,0 +1,273 @@
+/**
+ * Tasks a session started in the background that still run — a shell command, an agent, a
+ * workflow, a monitor: Claude Code may end its turn while they go on. Read from the session's
+ * transcript, only what was added since the last look. Whether the process of the session still
+ * lives (they die with it) is core/registry.ts's part. Pure Node, no VS Code imports, unit-tested.
+ *
+ * The lines (Claude Code 2.1):
+ * - a start: the assistant's tool call (Bash or Agent with input.run_in_background, Workflow,
+ *   Monitor — a call moved to the background later has no such input) and its tool result, whose
+ *   top-level toolUseResult says it went to the background: backgroundTaskId (Bash), taskId
+ *   (Monitor), status "async_launched" with agentId (Agent) or taskId (Workflow). An error is no start;
+ * - an end: a user line with origin.kind "task-notification" whose text holds <task-notification>
+ *   with <tool-use-id> and / or <task-id> and a <status> (completed, failed, stopped, killed) — a
+ *   monitor's events come the same way, without a status: it goes on; or a TaskStop call (input
+ *   task_id) whose result is no error.
+ * When its process ends, Claude Code writes nothing: see core/registry.ts.
+ */
+import * as fs from 'fs';
+import { program } from './agents';
+
+export type TaskTool = 'Bash' | 'Agent' | 'Workflow' | 'Monitor';
+
+export interface BackgroundTask {
+  /** The tool call that started it (its tool_use id). */
+  id: string;
+  /** Claude Code's id of the task (backgroundTaskId, taskId, agentId): TaskStop and notifications name it. */
+  taskId: string;
+  tool: TaskTool;
+  /** What the call said it does (Bash, Agent, Monitor): free text Claude wrote. */
+  description?: string;
+  /** A shell command or a monitor without a description: its program (core/agents.ts program), never the command. */
+  program?: string;
+  /** When it went to the background (its tool result). */
+  startedAt: number;
+}
+
+/** What is known about one transcript, read up to `offset`. */
+export interface TaskScan {
+  /** Bytes read (up to the end of the last whole line). */
+  offset: number;
+  /** `offset` is inside a line (a look that started back in the file): the rest of that line is skipped. */
+  midLine: boolean;
+  /** Tool calls whose result has not come yet (a few: most results follow their call at once). */
+  calls: Map<string, Call>;
+  /** Started in the background and not ended, by tool call id. */
+  running: Map<string, BackgroundTask>;
+}
+
+interface Call {
+  tool: TaskTool | 'TaskStop';
+  description?: string;
+  program?: string;
+  /** TaskStop: the task it stops. */
+  stops?: string;
+  at: number;
+}
+
+export const newTaskScan = (): TaskScan => ({ offset: 0, midLine: false, calls: new Map(), running: new Map() });
+
+/** Bounds (a long session makes many calls; a runaway one could start many tasks). */
+const MAX_CALLS = 200;
+const MAX_RUNNING = 50;
+/** Ids as they go into row ids and URIs (tool_use ids, task ids, agent ids). */
+const ID = /^[0-9A-Za-z_-]{1,100}$/;
+const TOOLS = new Set<string>(['Bash', 'Agent', 'Workflow', 'Monitor']);
+/** An assistant line worth parsing: a call of one of these (Task: the Agent tool's earlier name). */
+const CALL = /"name":"(Bash|Agent|Task|Workflow|Monitor|TaskStop)"/;
+
+const isObj = (x: unknown): x is Record<string, any> => typeof x === 'object' && x !== null && !Array.isArray(x);
+const clip = (s: string, n: number): string => {
+  const one = s.replace(/\s+/g, ' ').trim();
+  return one.length > n ? `${one.slice(0, n - 1)}…` : one;
+};
+const text = (x: unknown, n: number): string | undefined => (typeof x === 'string' && x.trim() ? clip(x, n) : undefined);
+
+/** The task's id in the tool result when it went to the background (undefined: it ran in the foreground). */
+function backgroundId(tool: TaskTool, r: Record<string, any>): string | undefined {
+  const id = tool === 'Bash' ? r.backgroundTaskId : tool === 'Monitor' ? r.taskId : r.status === 'async_launched' || r.isAsync === true ? (tool === 'Agent' ? r.agentId : r.taskId) : undefined;
+  return typeof id === 'string' && ID.test(id) ? id : undefined;
+}
+
+/** The text of a user line: a string, or its text blocks. */
+function textOf(o: any): string {
+  const c = o?.message?.content;
+  if (typeof c === 'string') return c;
+  return Array.isArray(c) ? c.filter((b: any) => b && b.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('\n') : '';
+}
+
+function end(scan: TaskScan, by: { id?: string; taskId?: string }): void {
+  if (by.id) scan.running.delete(by.id);
+  if (by.taskId) for (const [k, t] of scan.running) if (t.taskId === by.taskId) scan.running.delete(k);
+}
+
+/**
+ * Takes in whole lines of a transcript, in order. Only lines that can be a start or an end are
+ * parsed: a call of one of those tools, the result of a call waiting for one, a task notification.
+ * `now`: the start of a task whose lines carry no time.
+ */
+export function scanTaskLines(lines: Iterable<string>, scan: TaskScan, now = Date.now()): void {
+  for (const l of lines) {
+    const call = l.includes('"tool_use"') && CALL.test(l);
+    const notified = l.includes('<task-notification>');
+    let result = false;
+    if (!call && !notified && scan.calls.size && l.includes('"tool_result"')) for (const id of scan.calls.keys()) if (l.includes(id)) result = true;
+    if (!call && !notified && !result) continue;
+    let o: any;
+    try {
+      o = JSON.parse(l);
+    } catch {
+      continue;
+    }
+    if (!isObj(o)) continue;
+    const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN;
+    const blocks: any[] = Array.isArray(o.message?.content) ? o.message.content.filter(isObj) : [];
+    if (o.type === 'assistant') {
+      for (const b of blocks) {
+        if (b.type !== 'tool_use' || typeof b.id !== 'string' || !ID.test(b.id)) continue;
+        const name = b.name === 'Task' ? 'Agent' : b.name;
+        const input = isObj(b.input) ? b.input : {};
+        let c: Call | undefined;
+        if (name === 'TaskStop') c = typeof input.task_id === 'string' ? { tool: 'TaskStop', stops: input.task_id, at } : undefined;
+        else if (TOOLS.has(name)) {
+          const shell = name === 'Bash' || name === 'Monitor';
+          c = { tool: name as TaskTool, description: text(input.description, 120), program: shell && typeof input.command === 'string' ? program(input.command) : undefined, at };
+        }
+        if (!c) continue;
+        scan.calls.set(b.id, c);
+        if (scan.calls.size > MAX_CALLS) scan.calls.delete(scan.calls.keys().next().value!);
+      }
+      continue;
+    }
+    if (o.type !== 'user') continue;
+    if (notified && o.origin?.kind === 'task-notification') {
+      // one line may hold more than one; a monitor's event has no status: it goes on
+      for (const m of textOf(o).matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+        const body = m[1];
+        if (!/<status>[a-z_]{1,20}<\/status>/.test(body)) continue;
+        end(scan, { id: /<tool-use-id>([0-9A-Za-z_-]{1,100})<\/tool-use-id>/.exec(body)?.[1], taskId: /<task-id>([0-9A-Za-z_-]{1,100})<\/task-id>/.exec(body)?.[1] });
+      }
+      continue;
+    }
+    const results = blocks.filter((b) => b.type === 'tool_result' && typeof b.tool_use_id === 'string');
+    for (const r of results) {
+      const c = scan.calls.get(r.tool_use_id);
+      if (!c) continue;
+      scan.calls.delete(r.tool_use_id);
+      if (r.is_error === true) continue;
+      if (c.tool === 'TaskStop') {
+        end(scan, { taskId: c.stops });
+        continue;
+      }
+      // the line's toolUseResult belongs to its one result
+      const res = results.length === 1 && isObj(o.toolUseResult) ? o.toolUseResult : undefined;
+      const taskId = res && backgroundId(c.tool, res);
+      if (!taskId) continue;
+      scan.running.set(r.tool_use_id, {
+        id: r.tool_use_id,
+        taskId,
+        tool: c.tool,
+        ...(c.description ? { description: c.description } : {}),
+        ...(c.program ? { program: c.program } : {}),
+        startedAt: at > 0 ? at : c.at > 0 ? c.at : now,
+      });
+      if (scan.running.size > MAX_RUNNING) scan.running.delete(scan.running.keys().next().value!);
+    }
+  }
+}
+
+/**
+ * What a task's row says — by the rules of a session's activity (core/agents.ts sessionActivity): a
+ * shell command or a monitor by its description alone, else its program, never the command line; an
+ * agent by its description; a workflow only as "Workflow" (its name comes from its script). Without
+ * sessionTree.showSessionActivity nothing of it: "Task".
+ */
+export function taskLabel(t: BackgroundTask, showActivity: boolean): string {
+  if (!showActivity) return 'Task';
+  const said = t.description ? clip(t.description, 48) : undefined;
+  switch (t.tool) {
+    case 'Bash':
+      return said ?? t.program ?? 'Shell command';
+    case 'Monitor':
+      return said ?? t.program ?? 'Monitor';
+    case 'Agent':
+      return said ?? 'Sub-agent';
+    default:
+      return 'Workflow';
+  }
+}
+
+/** A first look reads this much of the end of a transcript (a start further back is not found). */
+export const TASK_WINDOW_BYTES = 2 * 1024 * 1024;
+/** More than this added since the last look: the end is read as on a first look, not all that was added. */
+const MAX_APPEND_BYTES = 16 * 1024 * 1024;
+const CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The background tasks of transcripts, read as they grow: only what was added since the last look —
+ * the end of the file (TASK_WINDOW_BYTES) on a first look, when it shrank or when much more was
+ * added. A partial last line is read again next time.
+ */
+export class TaskTracker {
+  private scans = new Map<string, TaskScan>();
+
+  /** The tasks still running by what the transcript says (undefined: it cannot be read). */
+  read(file: string, now = Date.now()): BackgroundTask[] | undefined {
+    let size: number;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      this.scans.delete(file);
+      return undefined;
+    }
+    let s = this.scans.get(file);
+    if (!s || size < s.offset || size - s.offset > MAX_APPEND_BYTES) {
+      s = newTaskScan();
+      s.offset = Math.max(0, size - TASK_WINDOW_BYTES);
+      s.midLine = s.offset > 0;
+      if (this.scans.size > 500) this.scans.clear();
+      this.scans.set(file, s);
+    }
+    if (size > s.offset) readAdded(file, s, size, now);
+    return [...s.running.values()];
+  }
+
+  /** Forgets every file not in `keep` (sessions whose process is gone). */
+  retain(keep: ReadonlySet<string>): void {
+    for (const f of [...this.scans.keys()]) if (!keep.has(f)) this.scans.delete(f);
+  }
+
+  get size(): number {
+    return this.scans.size;
+  }
+}
+
+function readAdded(file: string, s: TaskScan, size: number, now: number): void {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, 'r');
+    // inside a line: one byte back, then up to its end (a line that starts right at `offset` is whole)
+    let at = s.midLine ? s.offset - 1 : s.offset;
+    let rest = Buffer.alloc(0);
+    while (at < size) {
+      const buf = Buffer.alloc(Math.min(CHUNK_BYTES, size - at));
+      const n = fs.readSync(fd, buf, 0, buf.length, at);
+      if (n <= 0) break;
+      at += n;
+      let data = rest.length ? Buffer.concat([rest, buf.subarray(0, n)]) : buf.subarray(0, n);
+      if (s.midLine) {
+        const nl = data.indexOf(0x0a);
+        if (nl < 0) {
+          rest = Buffer.alloc(0);
+          s.offset = at;
+          continue;
+        }
+        data = data.subarray(nl + 1);
+        s.midLine = false;
+        s.offset = at - data.length;
+      }
+      const cut = data.lastIndexOf(0x0a);
+      if (cut < 0) {
+        rest = data;
+        continue;
+      }
+      rest = data.subarray(cut + 1);
+      scanTaskLines(data.toString('utf8', 0, cut).split('\n'), s, now);
+      s.offset = at - rest.length;
+    }
+  } catch {
+    /* read again next time */
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}

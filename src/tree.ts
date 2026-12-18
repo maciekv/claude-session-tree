@@ -3,7 +3,7 @@ import { agentCounts, type AgentView } from './core/agents';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { hashKey } from './core/projects';
-import { agentLine, lineKey, SecondLine, secondLine, SecondLineOptions } from './core/secondline';
+import { agentLine, lineKey, SecondLine, secondLine, SecondLineOptions, tasksText } from './core/secondline';
 import { Status } from './core/status';
 import { ago, agoText, compactAgo } from './core/time';
 import { otherSessionRowKey, projectRowKey, sessionRowKey, ViewStateStore } from './core/viewstate';
@@ -355,10 +355,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   /**
    * Does a session in this state get the second line? Not a quiet one (idle: finished and seen) —
-   * there the line would say nothing, and a row on every quiet session buries the ones going on.
+   * there the line would say nothing, and a row on every quiet session buries the ones going on —
+   * unless tasks it started in the background still run: the line says so.
    */
   private activeLine(v: SessionView): boolean {
-    return this.lineOn && v.status !== 'idle';
+    return this.lineOn && (v.status !== 'idle' || !!v.backgroundTasks);
   }
 
   /** A session of another project, by its project and id (all projects shown). */
@@ -637,7 +638,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   private agentLineKeys(entries = this.sessionEntries()): Map<Node, string> {
     const options = this.lineOptions();
     const out = new Map<Node, string>();
-    for (const e of entries) if (this.agentHasLine(e)) for (const a of e.v.agents) out.set(this.alineNodeOf(e, a.id), lineKey(agentLine(a, options)));
+    for (const e of entries) if (this.agentHasLine(e)) for (const a of e.v.agents) if (!a.task) out.set(this.alineNodeOf(e, a.id), lineKey(agentLine(a, options)));
     return out;
   }
 
@@ -679,14 +680,16 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     for (const e of entries) {
       const v = e.v;
       // a mark "unread" that ends while the session stays finished: its tooltip says so no more
-      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.markedUnread !== undefined ? 'u' : ''}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}`);
+      // (the tooltip counts the tasks in the background)
+      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.markedUnread !== undefined ? 'u' : ''}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}\u0001${v.backgroundTasks ?? 0}`);
       if (e.line) lines.set(this.lineNodeOf(e), lineKey(secondLine(v, options)));
       agentSets.set(e.node, v.agents.map((a) => a.id).join(','));
       // with its own line, what a sub-agent does is shown there, not on its row
       const aline = this.agentHasLine(e);
       for (const a of v.agents) {
         agentRows.set(this.agentNodeOf(e, a.id), `${a.status}\u0001${aline ? '' : a.action ?? ''}\u0001${a.description}\u0001${a.phase ?? ''}`);
-        if (aline) alines.set(this.alineNodeOf(e, a.id), lineKey(agentLine(a, options)));
+        // a task in the background has no line of its own
+        if (aline && !a.task) alines.set(this.alineNodeOf(e, a.id), lineKey(agentLine(a, options)));
       }
     }
     const folders = this.folderKeys();
@@ -938,11 +941,11 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       return v && this.activeLine(v) ? [this.xlineNode(node.project, node.id), ...agents] : agents;
     }
     if (node.kind === 'agent') {
-      const has = this.hasLine(node.sessionId) && this.agentLineSet && this.agentView(node.sessionId, node.id);
-      return has ? [this.alineNode(node.sessionId, node.id)] : [];
+      const a = this.hasLine(node.sessionId) && this.agentLineSet ? this.agentView(node.sessionId, node.id) : undefined;
+      return a && !a.task ? [this.alineNode(node.sessionId, node.id)] : [];
     }
     if (node.kind === 'xagent') {
-      const has = this.otherAgentHasLine(node.project, node.sessionId) && this.otherSession(node.project, node.sessionId)?.agents.some((a) => a.id === node.id);
+      const has = this.otherAgentHasLine(node.project, node.sessionId) && this.otherSession(node.project, node.sessionId)?.agents.some((a) => a.id === node.id && !a.task);
       return has ? [this.xalineNode(node.project, node.sessionId, node.id)] : [];
     }
     if (node.kind === 'folder') {
@@ -1178,8 +1181,15 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
 
   /** A sub-agent's line, of this window's project or another one. */
   private agentLineView(node: { kind: 'aline' | 'xaline'; sessionId: string; id: string; project?: string }): AgentView | undefined {
-    if (node.kind === 'aline') return this.hasLine(node.sessionId) && this.agentLineSet ? this.agentView(node.sessionId, node.id) : undefined;
-    return node.project && this.otherAgentHasLine(node.project, node.sessionId) ? this.otherSession(node.project, node.sessionId)?.agents.find((a) => a.id === node.id) : undefined;
+    const a =
+      node.kind === 'aline'
+        ? this.hasLine(node.sessionId) && this.agentLineSet
+          ? this.agentView(node.sessionId, node.id)
+          : undefined
+        : node.project && this.otherAgentHasLine(node.project, node.sessionId)
+          ? this.otherSession(node.project, node.sessionId)?.agents.find((x) => x.id === node.id)
+          : undefined;
+    return a && !a.task ? a : undefined;
   }
 
   /**
@@ -1194,16 +1204,26 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     line = false,
   ): vscode.TreeItem {
     const a = v?.agents.find((x) => x.id === node.id);
+    if (a?.task) line = false; // a task in the background: no line of its own
     const item = new vscode.TreeItem(a?.description ?? 'Sub-agent', line && a ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
     item.id = line ? `${rowId}:line` : rowId;
     item.contextValue = contextValue;
     if (!a) return item;
+    const session = node.project ? this.xsessionNode(node.project, node.sessionId) : this.sessionNode(node.sessionId);
+    if (a.task) {
+      // what it is (its row says that by the privacy rules of the session's activity), that it runs in
+      // the background; the icon of a working agent, how long it runs as the badge (SessionDecorations)
+      item.description = 'in the background';
+      item.iconPath = this.agentIcon(node.id, 'running');
+      item.resourceUri = agentUri(node.sessionId, node.id);
+      item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [session] };
+      return item;
+    }
     const kind = a.type === 'workflow-subagent' ? a.phase ?? 'workflow' : a.type;
     item.description = line ? kind : [kind, a.status === 'done' ? undefined : a.action].filter(Boolean).join(' · ');
     item.iconPath =
       a.status === 'done' ? new vscode.ThemeIcon('check', new vscode.ThemeColor('disabledForeground')) : this.agentIcon(node.id, a.status);
     item.resourceUri = agentUri(node.sessionId, node.id);
-    const session = node.project ? this.xsessionNode(node.project, node.sessionId) : this.sessionNode(node.sessionId);
     item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [session] };
     return item;
   }
@@ -1214,6 +1234,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
    */
   private agentTooltip(item: vscode.TreeItem, a: AgentView | undefined, line: boolean, project?: OtherProject): vscode.TreeItem {
     if (!a) return item;
+    if (a.task) return this.taskTooltip(item, a, project);
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(a.description)}**\n\n`);
     const state =
@@ -1227,6 +1248,22 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     facts.push(a.background ? 'in the background' : 'the session waits for it');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
     if (a.action && !line) md.appendMarkdown(`${a.status === 'done' ? 'Last' : 'Now'}: ${escapeMd(a.action)}\n\n`);
+    md.appendMarkdown(project ? `Click to open the session in the window of ${escapeMd(project.name)}.` : `Click to open the session.`);
+    item.tooltip = md;
+    return item;
+  }
+
+  /**
+   * A task the session started in the background: what it is (as on its row), for how long it runs,
+   * its tool only with sessionTree.showSessionActivity (as the session's tooltip names a tool).
+   */
+  private taskTooltip(item: vscode.TreeItem, a: AgentView, project?: OtherProject): vscode.TreeItem {
+    const md = new vscode.MarkdownString(undefined, true);
+    md.appendMarkdown(`**${escapeMd(a.description)}**\n\n`);
+    md.appendMarkdown(`$(server-process) Running in the background — ${ago(a.startedAt) === 'now' ? 'started just now' : `for ${ago(a.startedAt)}`}\n\n`);
+    const showActivity = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showSessionActivity', true);
+    const kind = a.task === 'Bash' ? 'Shell command' : a.task;
+    md.appendMarkdown(`${showActivity ? `${kind} · started` : 'Started'} by the session, which does not wait for it\n\n`);
     md.appendMarkdown(project ? `Click to open the session in the window of ${escapeMd(project.name)}.` : `Click to open the session.`);
     item.tooltip = md;
     return item;
@@ -1284,7 +1321,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (project) facts.push(`$(root-folder) ${escapeMd(project.name)}`);
     if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);
     if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);
-    if (v.agents.length) facts.push(`$(type-hierarchy-sub) Sub-agent${v.agents.length > 1 ? 's' : ''}: ${agentCounts(v.agents)}`);
+    const agents = v.agents.filter((a) => !a.task);
+    if (agents.length) facts.push(`$(type-hierarchy-sub) Sub-agent${agents.length > 1 ? 's' : ''}: ${agentCounts(agents)}`);
+    if (v.backgroundTasks) facts.push(`$(server-process) ${tasksText(v.backgroundTasks)}`);
     if (!project) facts.push(this.isOpenInTab(v.title) ? '$(window) Open in a tab' : '$(history) Not open in a tab');
     if (v.hidden) facts.push('$(eye-closed) Hidden — counted nowhere until you unhide it or it does something');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);

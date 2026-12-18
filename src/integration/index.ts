@@ -1593,6 +1593,58 @@ export async function run(): Promise<void> {
       step('the tree follows the Claude tab you switch to: its session selected (its folder opened), the tab keeps the focus; not on a change of the tree, with the setting off or for an unknown title');
     } else step('(the tree following the Claude tab: skipped, the window is not in front)');
 
+    // A task a session started in the background that still runs: a row under the quiet session (its
+    // status as it was), while Claude Code's process of the session runs; gone with that process, and
+    // when the task's notification comes
+    {
+      const cNode = provider.sessionNode(c.id);
+      assert.equal(store.get(c.id)?.status, 'idle');
+      const transcript = path.join(path.dirname(byTitle('Session A')!.event!.transcriptPath!), `${c.id}.jsonl`);
+      const registry = path.join(process.env.CLAUDE_CONFIG_DIR!, 'sessions');
+      fs.mkdirSync(registry, { recursive: true });
+      const entry = path.join(registry, `${process.pid}.json`);
+      const proc = (pid: number) => JSON.stringify({ pid, sessionId: c.id, cwd: '/x', startedAt: Date.now() - 60_000, procStart: 'x', status: 'idle', updatedAt: Date.now() });
+      fs.writeFileSync(entry, proc(process.pid));
+      const at = new Date().toISOString();
+      const counts = store.counts();
+      fs.appendFileSync(
+        transcript,
+        [
+          { type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bgint1', name: 'Bash', input: { command: 'npm run dev', description: 'Start the dev server', run_in_background: true } }] } },
+          { type: 'user', timestamp: at, toolUseResult: { stdout: '', stderr: '', interrupted: false, isImage: false, backgroundTaskId: 'bint1' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bgint1', content: 'Running in the background' }] } },
+        ]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+      );
+      await until(() => store.get(c.id)?.backgroundTasks === 1, 'the task in the background (the transcript watcher)', 5000);
+      assert.equal(store.get(c.id)?.status, 'idle', 'the session stays quiet');
+      assert.deepEqual(store.counts(), counts, 'counted nowhere');
+      const taskRow = () => provider.getChildren(cNode).find((n) => n.kind === 'agent');
+      const row = await until(taskRow, 'its row', 3000);
+      const item = provider.getTreeItem(row);
+      assert.deepEqual([item.label, item.description], ['Start the dev server', 'in the background']);
+      assert.equal(decorations.provideFileDecoration(agentUri(c.id, 'toolu_bgint1'))?.badge, '1m', 'how long it runs');
+      const tip = provider.resolveTreeItem(provider.getTreeItem(cNode), cNode).tooltip as vscode.MarkdownString;
+      assert.match(tip.value, /1 task in the background/);
+      // the process is gone (a file left behind by a killed one)
+      fs.writeFileSync(entry, proc(2_147_483_000));
+      store.refresh();
+      await until(() => !taskRow() && store.get(c.id)?.backgroundTasks === undefined, 'no task: its process is gone', 3000);
+      fs.writeFileSync(entry, proc(process.pid));
+      store.refresh();
+      await until(taskRow, 'its process runs again', 3000);
+      // Claude Code's notification that it ended
+      fs.appendFileSync(
+        transcript,
+        JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), origin: { kind: 'task-notification', producer: 'session-task' }, message: { role: 'user', content: '<task-notification><task-id>bint1</task-id><tool-use-id>toolu_bgint1</tool-use-id><status>completed</status></task-notification>' } }) + '\n',
+      );
+      await until(() => !taskRow() && store.get(c.id)?.backgroundTasks === undefined, 'gone with its notification', 5000);
+      assert.equal(store.get(c.id)?.status, 'idle');
+      await rmTree(registry);
+      store.refresh();
+      step('a task started in the background: a row under its quiet session while its process runs, its status as it was; gone with its process or its notification');
+    }
+
     // Hide Session: under "Hidden" at the very bottom (a folder icon, collapsed), counted nowhere;
     // Unhide puts it back where it was; a hidden session that does something comes back by itself
     {

@@ -1501,3 +1501,133 @@ test('store, all projects: a session marked as unread in a quiet project shows a
     s.dispose();
   }
 });
+
+/** Lines of a task the session started in the background (a shell command), `at` ms. */
+function backgroundStart(id: string, taskId: string, at: number, input: Record<string, unknown> = { command: 'npm run dev', description: 'Start the dev server', run_in_background: true }) {
+  const ts = new Date(at).toISOString();
+  return [
+    { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input }] } },
+    { type: 'user', timestamp: ts, toolUseResult: { stdout: '', stderr: '', interrupted: false, isImage: false, backgroundTaskId: taskId }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'Running in the background' }] } },
+  ];
+}
+/** Claude Code's registry entry of a process of the session (<config dir>/sessions/<pid>.json). */
+function registryEntry(sessionId: string, pid: number, startedAt: number): string {
+  const dir = path.join(process.env.CLAUDE_CONFIG_DIR!, 'sessions');
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, `${pid}.json`);
+  fs.writeFileSync(f, JSON.stringify({ pid, sessionId, cwd: '/x', startedAt, procStart: 'x', status: 'idle', updatedAt: startedAt }));
+  return f;
+}
+/** A pid no process has (above every system's limit, still a 32-bit number). */
+const GONE_PID = 2_147_483_000;
+
+test('store: a task started in the background — a row after the agents while the process of the session runs; the session itself as it was', () => {
+  const e = marks();
+  const now = Date.now();
+  const f = e.transcript(SID, 'Dev server', now - 60_000, backgroundStart('toolu_bg1', 'bdev', now - 50_000));
+  e.hook(SID, 'Stop', now - 40_000);
+  const entry = registryEntry(SID, process.pid, now - 120_000);
+  const s = e.store();
+  s.refresh();
+  const v = () => s.get(SID)!;
+  assert.equal(v().status, 'done', 'finished, not seen yet: the task does not make it work');
+  assert.deepEqual(s.counts(), { running: 0, waiting: 0, done: 1 });
+  assert.equal(v().backgroundTasks, 1);
+  assert.deepEqual(v().agents.map((a) => [a.id, a.task, a.description, a.status, a.background, a.startedAt]), [['toolu_bg1', 'Bash', 'Start the dev server', 'running', true, Date.parse(new Date(now - 50_000).toISOString())]]);
+  s.markSeen([SID]);
+  assert.equal(v().status, 'idle', 'quiet, with its task');
+  assert.equal(v().backgroundTasks, 1);
+  // by the privacy rules of the session's activity
+  settings.showSessionActivity = false;
+  s.refresh();
+  assert.equal(v().agents[0].description, 'Task');
+  delete settings.showSessionActivity;
+  // rows with the sub-agents' switch; the count stays (the tooltip, the second line)
+  settings.showSubagents = false;
+  s.refresh();
+  assert.deepEqual([v().agents, v().backgroundTasks], [[], 1]);
+  delete settings.showSubagents;
+  // a hidden session: none
+  s.hide([SID]);
+  assert.deepEqual([v().hidden, v().agents, v().backgroundTasks], [true, [], undefined]);
+  s.unhide([SID]);
+  assert.equal(v().backgroundTasks, 1);
+  // the session was resumed: its process started after the task — the task died with the earlier one
+  fs.writeFileSync(entry, JSON.stringify({ pid: process.pid, sessionId: SID, startedAt: now - 10_000 }));
+  s.refresh();
+  assert.equal(v().backgroundTasks, undefined);
+  // its process is gone (killed: its file is left behind)
+  fs.writeFileSync(entry, JSON.stringify({ pid: GONE_PID, sessionId: SID, startedAt: now - 120_000 }));
+  s.refresh();
+  assert.deepEqual([v().agents, v().backgroundTasks], [[], undefined]);
+  // running again: a notification ends it
+  fs.writeFileSync(entry, JSON.stringify({ pid: process.pid, sessionId: SID, startedAt: now - 120_000 }));
+  s.refresh();
+  assert.equal(v().backgroundTasks, 1);
+  const ts = new Date(now - 1000).toISOString();
+  fs.appendFileSync(f, JSON.stringify({ type: 'user', timestamp: ts, origin: { kind: 'task-notification', producer: 'session-task' }, message: { role: 'user', content: '<task-notification><task-id>bdev</task-id><tool-use-id>toolu_bg1</tool-use-id><status>completed</status></task-notification>' } }) + '\n');
+  s.refresh();
+  assert.deepEqual([v().agents, v().backgroundTasks], [[], undefined]);
+  s.dispose();
+});
+
+test('store: background tasks without the registry of processes (older Claude Code) — until a SessionEnd of the session', () => {
+  const e = marks();
+  const now = Date.now();
+  e.transcript(SID, 'Dev server', now - 60_000, backgroundStart('toolu_bg1', 'bdev', now - 50_000));
+  e.hook(SID, 'Stop', now - 40_000);
+  const s = e.store();
+  s.refresh();
+  assert.equal(s.get(SID)?.backgroundTasks, 1, 'no registry folder: no process known to be gone');
+  e.hook(SID, 'SessionEnd', now - 1000);
+  s.refresh();
+  assert.equal(s.get(SID)?.backgroundTasks, undefined, 'the session ended after the task started');
+  // an empty registry: no process of the session runs
+  e.hook(SID, 'Stop', now - 500);
+  const t = e.store();
+  t.refresh();
+  assert.equal(t.get(SID)?.backgroundTasks, 1);
+  fs.mkdirSync(path.join(process.env.CLAUDE_CONFIG_DIR!, 'sessions'));
+  t.refresh();
+  assert.equal(t.get(SID)?.backgroundTasks, undefined);
+  s.dispose();
+  t.dispose();
+});
+
+test('store: a background agent shown as a sub-agent is not listed again as a task', () => {
+  const e = marks();
+  const now = Date.now();
+  const ts = new Date(now - 50_000).toISOString();
+  e.transcript(SID, 'Review', now - 60_000, [
+    { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ag', name: 'Agent', input: { description: 'Review the change', prompt: 'p', run_in_background: true } }] } },
+    { type: 'user', timestamp: ts, toolUseResult: { status: 'async_launched', agentId: 'a12f', isAsync: true }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ag', content: 'launched' }] } },
+    ...backgroundStart('toolu_bg1', 'bdev', now - 45_000),
+  ]);
+  e.hook(SID, 'Stop', now - 40_000);
+  registryEntry(SID, process.pid, now - 120_000);
+  const s = e.store();
+  s.refresh();
+  assert.deepEqual(s.get(SID)!.agents.map((a) => [a.id, a.task]), [['toolu_ag', 'Agent'], ['toolu_bg1', 'Bash']], 'no agent files: the agent as a task');
+  e.agent(e.sub, 'a12f', { agentType: 'general-purpose', description: 'Review the change', requestShape: 'background' }, now - 5000);
+  s.refresh();
+  assert.deepEqual(s.get(SID)!.agents.map((a) => [a.id, a.task]), [['a12f', undefined], ['toolu_bg1', 'Bash']], 'its sub-agent row only');
+  assert.equal(s.get(SID)!.backgroundTasks, 1);
+  assert.equal(s.get(SID)!.status, 'running', 'the agent works: the session through it (as before)');
+  s.dispose();
+});
+
+test('store, all projects: a session of another project shows its background tasks the same way', () => {
+  const e = allProjects();
+  const cwd = path.join(e.root, 'billing-service');
+  const dir = e.project(cwd, [{ n: 1, title: 'Dev server', ago: 60_000 }]);
+  fs.appendFileSync(path.join(dir, `${OTHER(1)}.jsonl`), backgroundStart('toolu_x', 'bx', e.now - 50_000).map((r) => JSON.stringify(r)).join('\n') + '\n');
+  e.hook(dir, 1, 'Stop', 40_000);
+  registryEntry(OTHER(1), process.pid, e.now - 120_000);
+  const s = e.store();
+  s.refresh();
+  const v = s.lookup(OTHER(1));
+  assert.ok(v, 'listed');
+  assert.equal(v.backgroundTasks, 1);
+  assert.deepEqual(v.agents.map((a) => [a.id, a.description]), [['toolu_x', 'Start the dev server']]);
+  s.dispose();
+});

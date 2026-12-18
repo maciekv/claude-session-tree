@@ -1,0 +1,187 @@
+/**
+ * Background tasks of a session (core/tasks.ts) and Claude Code's registry of processes
+ * (core/registry.ts), on synthetic transcripts and registry files.
+ */
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { test } from 'node:test';
+import { pidAlive, ProcessRegistry } from '../core/registry';
+import { newTaskScan, scanTaskLines, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
+
+const T0 = Date.parse('2026-12-18T10:00:00.000Z');
+const ts = (at: number) => new Date(at).toISOString();
+const call = (id: string, name: string, input: Record<string, unknown>, at = T0) =>
+  JSON.stringify({ type: 'assistant', timestamp: ts(at), message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+const result = (id: string, toolUseResult: unknown, at = T0 + 1000, isError = false) =>
+  JSON.stringify({ type: 'user', timestamp: ts(at), toolUseResult, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x', ...(isError ? { is_error: true } : {}) }] } });
+const notification = (body: string, at = T0 + 60_000) =>
+  JSON.stringify({ type: 'user', timestamp: ts(at), origin: { kind: 'task-notification', producer: 'session-task', runId: 'r1' }, message: { role: 'user', content: `<task-notification>${body}</task-notification>` } });
+const bashStarted = (id: string, taskId: string, input: Record<string, unknown> = { command: 'npm run dev', description: 'Start the dev server', run_in_background: true }) => [
+  call(id, 'Bash', input),
+  result(id, { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: taskId }),
+];
+const scan = (lines: string[]) => {
+  const s = newTaskScan();
+  scanTaskLines(lines, s, T0 + 999_999);
+  return [...s.running.values()];
+};
+const ids = (tasks: BackgroundTask[]) => tasks.map((t) => t.id);
+
+test('tasks: a shell command started in the background runs until a notification, a TaskStop or nothing at all', () => {
+  const started = scan(bashStarted('toolu_1', 'b1'));
+  assert.deepEqual(started, [{ id: 'toolu_1', taskId: 'b1', tool: 'Bash', description: 'Start the dev server', program: 'npm', startedAt: T0 + 1000 }]);
+  // ended by a notification: by the tool call, or by the task id alone
+  assert.deepEqual(scan([...bashStarted('toolu_1', 'b1'), notification('<task-id>b1</task-id><tool-use-id>toolu_1</tool-use-id><status>completed</status>')]), []);
+  assert.deepEqual(scan([...bashStarted('toolu_1', 'b1'), notification('<task-id>b1</task-id><status>stopped</status>')]), []);
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), notification('<task-id>b9</task-id><status>failed</status>')])), ['toolu_1'], 'another task');
+  // a monitor's event: no status, it goes on; a notification quoted in your prompt is none
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), notification('<task-id>b1</task-id><event>line</event>')])), ['toolu_1']);
+  const quoted = JSON.stringify({ type: 'user', timestamp: ts(T0 + 5000), message: { role: 'user', content: '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>' } });
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), quoted])), ['toolu_1']);
+  // TaskStop: ended once its result is no error
+  const stop = (id: string, isError = false) => [call(id, 'TaskStop', { task_id: 'b1' }, T0 + 2000), result(id, isError ? 'Error: no such task' : { task_id: 'b1', task_type: 'local_bash' }, T0 + 2500, isError)];
+  assert.deepEqual(scan([...bashStarted('toolu_1', 'b1'), ...stop('toolu_s')]), []);
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), ...stop('toolu_s', true)])), ['toolu_1'], 'TaskStop failed');
+  // several at once; the order of lines decides
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), ...bashStarted('toolu_2', 'b2'), notification('<task-id>b1</task-id><status>completed</status>')])), ['toolu_2']);
+});
+
+test('tasks: only what the tool result says went to the background — not an error, not a command run in front', () => {
+  assert.deepEqual(scan([call('toolu_1', 'Bash', { command: 'npm run dev', run_in_background: true }), result('toolu_1', 'Error: command not allowed', T0 + 1000, true)]), [], 'an error');
+  assert.deepEqual(scan([call('toolu_1', 'Bash', { command: 'ls', description: 'List' }), result('toolu_1', { stdout: 'a', stderr: '', interrupted: false })]), [], 'in front');
+  assert.deepEqual(scan([call('toolu_1', 'Bash', { command: 'npm run dev', run_in_background: true })]), [], 'no result yet');
+  // moved to the background while it ran: no run_in_background in its input
+  assert.deepEqual(ids(scan(bashStarted('toolu_1', 'b1', { command: 'npm test', description: 'Run the tests' }))), ['toolu_1']);
+  // a result line of another call, or one with several results: its toolUseResult is not this one's
+  const two = JSON.stringify({ type: 'user', timestamp: ts(T0), toolUseResult: { backgroundTaskId: 'b1' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1' }, { type: 'tool_result', tool_use_id: 'toolu_x' }] } });
+  assert.deepEqual(scan([call('toolu_1', 'Bash', { command: 'x', run_in_background: true }), two]), []);
+  assert.deepEqual(scan([result('toolu_1', { backgroundTaskId: 'b1' })]), [], 'no call seen');
+  // an id that cannot go into a row id or a URI
+  assert.deepEqual(scan([call('toolu/1', 'Bash', { command: 'x', run_in_background: true }), result('toolu/1', { backgroundTaskId: 'b1' })]), []);
+});
+
+test('tasks: agents, workflows and monitors in the background', () => {
+  const agent = scan([
+    call('toolu_a', 'Agent', { description: 'Review the change', prompt: 'p', run_in_background: true }),
+    result('toolu_a', { status: 'async_launched', agentId: 'a12f', isAsync: true, description: 'Review the change', outputFile: '/x' }),
+  ]);
+  assert.deepEqual(agent.map((t) => [t.tool, t.taskId, t.description]), [['Agent', 'a12f', 'Review the change']]);
+  assert.deepEqual(scan([call('toolu_a', 'Agent', { description: 'Find it', prompt: 'p' }), result('toolu_a', { status: 'completed', agentId: 'a12f' })]), [], 'an agent the session waited for');
+  assert.deepEqual(scan([call('toolu_a', 'Task', { description: 'Old name', prompt: 'p' }), result('toolu_a', { status: 'async_launched', agentId: 'a1' })]).map((t) => t.tool), ['Agent']);
+  const wf = scan([call('toolu_w', 'Workflow', { script: 'x' }), result('toolu_w', { status: 'async_launched', taskId: 'w1', runId: 'r1', workflowName: 'review' })]);
+  assert.deepEqual(wf.map((t) => [t.tool, t.taskId]), [['Workflow', 'w1']]);
+  assert.deepEqual(scan([call('toolu_w', 'Workflow', { script: 'x' }), result('toolu_w', 'Error: bad script', T0 + 1000, true)]), []);
+  const mon = scan([call('toolu_m', 'Monitor', { command: 'tail -f log', description: 'Watch the log', timeout_ms: 1000 }), result('toolu_m', { taskId: 'm1', persistent: false, timeoutMs: 1000 })]);
+  assert.deepEqual(mon.map((t) => [t.tool, t.taskId, t.description]), [['Monitor', 'm1', 'Watch the log']]);
+});
+
+test('tasks: what a row says — a description, else the program, never the command; nothing of it without showSessionActivity', () => {
+  const t = (tool: BackgroundTask['tool'], more: Partial<BackgroundTask> = {}): BackgroundTask => ({ id: 'x', taskId: 'y', tool, startedAt: 1, ...more });
+  assert.equal(taskLabel(t('Bash', { description: 'Start the dev server', program: 'npm' }), true), 'Start the dev server');
+  const [noDesc] = scan(bashStarted('toolu_1', 'b1', { command: 'API_KEY=secret ./serve --port 8080', run_in_background: true }));
+  assert.equal(noDesc.program, 'serve');
+  assert.equal(taskLabel(noDesc, true), 'serve', 'the program only');
+  assert.equal(taskLabel(t('Bash'), true), 'Shell command', 'no program to tell for sure');
+  assert.equal(taskLabel(t('Monitor', { program: 'tail' }), true), 'tail');
+  assert.equal(taskLabel(t('Agent', { description: 'Review the change' }), true), 'Review the change');
+  assert.equal(taskLabel(t('Agent'), true), 'Sub-agent');
+  assert.equal(taskLabel(t('Workflow', { description: 'release notes' }), true), 'Workflow', 'a workflow by a word');
+  assert.equal(taskLabel(t('Bash', { description: 'x'.repeat(100) }), true).length, 48);
+  for (const tool of ['Bash', 'Agent', 'Workflow', 'Monitor'] as const) assert.equal(taskLabel(t(tool, { description: 'Start the dev server' }), false), 'Task');
+});
+
+test('tasks: TaskTracker reads only what was added; a start far back stays known; a first look reads the end', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tasks-'));
+  const file = path.join(dir, 's.jsonl');
+  const filler = JSON.stringify({ type: 'assistant', timestamp: ts(T0), message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(100 * 1024) }] } });
+  fs.writeFileSync(file, [JSON.stringify({ type: 'user', message: { content: 'hi' } }), ...bashStarted('toolu_1', 'b1')].join('\n') + '\n');
+  const tracker = new TaskTracker();
+  assert.deepEqual(ids(tracker.read(file)!), ['toolu_1']);
+  // the session goes on: more than the window is added, a little at a time — the start stays known
+  for (let i = 0; i < 25; i++) {
+    fs.appendFileSync(file, `${filler}\n`);
+    assert.deepEqual(ids(tracker.read(file)!), ['toolu_1']);
+  }
+  assert.ok(fs.statSync(file).size > TASK_WINDOW_BYTES, 'the start is out of what a first look reads');
+  assert.deepEqual(new TaskTracker().read(file), [], 'a first look (a reload) reads the end only');
+  // a partial last line: taken once it is whole
+  const end = notification('<task-id>b1</task-id><status>completed</status>');
+  fs.appendFileSync(file, end.slice(0, 40));
+  assert.deepEqual(ids(tracker.read(file)!), ['toolu_1']);
+  fs.appendFileSync(file, `${end.slice(40)}\n`);
+  assert.deepEqual(tracker.read(file), []);
+  // a start right after a big jump, a look that starts inside a line
+  fs.appendFileSync(file, [...bashStarted('toolu_2', 'b2')].join('\n') + '\n');
+  assert.deepEqual(ids(new TaskTracker().read(file)!), ['toolu_2']);
+  // shrunk (written anew): read again from the end
+  fs.writeFileSync(file, bashStarted('toolu_3', 'b3').join('\n') + '\n');
+  assert.deepEqual(ids(tracker.read(file)!), ['toolu_3']);
+  // gone
+  fs.rmSync(file);
+  assert.equal(tracker.read(file), undefined);
+  assert.equal(tracker.size, 0);
+  // forgotten when not kept
+  fs.writeFileSync(file, bashStarted('toolu_4', 'b4').join('\n') + '\n');
+  tracker.read(file);
+  tracker.retain(new Set());
+  assert.equal(tracker.size, 0);
+});
+
+test('tasks: a first look that starts right at a line keeps that line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tasks-'));
+  const file = path.join(dir, 's.jsonl');
+  const head = JSON.stringify({ type: 'user', message: { content: 'x' } });
+  const res = result('toolu_1', { backgroundTaskId: 'b1' });
+  // the call takes the whole window but its result: the window starts right at the call's line
+  const callOf = (n: number) => call('toolu_1', 'Bash', { command: 'x'.repeat(n), run_in_background: true });
+  const target = TASK_WINDOW_BYTES - Buffer.byteLength(res) - 2;
+  const callLine = callOf(target - Buffer.byteLength(callOf(0)));
+  assert.equal(Buffer.byteLength(callLine), target);
+  fs.writeFileSync(file, `${head}\n${callLine}\n${res}\n`);
+  assert.equal(fs.statSync(file).size - TASK_WINDOW_BYTES, Buffer.byteLength(head) + 1);
+  assert.deepEqual(ids(new TaskTracker().read(file)!), ['toolu_1']);
+  // one byte more at the front: the window starts inside the call's line, which is skipped
+  fs.writeFileSync(file, `${head}\n${callOf(target + 1 - Buffer.byteLength(callOf(0)))}\n${res}\n`);
+  assert.deepEqual(new TaskTracker().read(file), []);
+});
+
+test('registry: live processes by session — a pid that runs, not one that is gone; no folder: none at all', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-reg-'));
+  const reg = path.join(dir, 'sessions');
+  let asked = 0;
+  const alive = new Set<number>([111, process.pid]);
+  const registry = new ProcessRegistry(
+    () => reg,
+    (pid) => (asked++, alive.has(pid)),
+  );
+  assert.equal(registry.read(), undefined, 'Claude Code before the registry');
+  fs.mkdirSync(reg);
+  assert.deepEqual(registry.read(), new Map(), 'none running');
+  const entry = (pid: number, sessionId: string, startedAt = T0) => fs.writeFileSync(path.join(reg, `${pid}.json`), JSON.stringify({ pid, sessionId, cwd: '/x', startedAt, procStart: 'x', status: 'idle' }));
+  entry(111, 'S1');
+  entry(222, 'S2');
+  fs.writeFileSync(path.join(reg, '333.json'), '{"pid":');
+  fs.writeFileSync(path.join(reg, '444.1234abcd.key'), 'x');
+  fs.writeFileSync(path.join(reg, '0.json'), JSON.stringify({ pid: 0, sessionId: 'S0' }));
+  const live = registry.read()!;
+  assert.deepEqual([...live.keys()], ['S1'], 'S2: its process is gone; a half-written file and others are skipped');
+  assert.deepEqual(live.get('S1'), [{ pid: 111, sessionId: 'S1', startedAt: T0 }]);
+  // the files are read again only when they change; the pids are asked every time
+  asked = 0;
+  registry.read();
+  assert.equal(asked, 2);
+  alive.delete(111);
+  assert.deepEqual([...registry.read()!.keys()], [], 'its process ended');
+  alive.add(222);
+  entry(222, 'S3', T0 + 1);
+  assert.deepEqual([...registry.read()!.keys()], ['S3'], 'its file changed: read again');
+  fs.rmSync(reg, { recursive: true });
+  assert.equal(registry.read(), undefined);
+});
+
+test('registry: pidAlive — this process runs; 0, negative and odd numbers are no process', () => {
+  assert.equal(pidAlive(process.pid), true);
+  for (const pid of [0, -1, 1.5, NaN, 2 ** 31]) assert.equal(pidAlive(pid), false, String(pid));
+});

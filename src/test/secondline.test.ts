@@ -151,6 +151,18 @@ test('second line: finished, not seen — the beginning of the reply, else your 
   assert.equal(secondLine({ status: 'done', action: 'Edit tree.ts', actionKind: 'edit', resume }, ALL).text, 'Done: the form now checks the e-mail.');
 });
 
+test('second line: a quiet session with tasks in the background says how many — a number only, whatever the privacy settings', () => {
+  const none: SecondLineOptions = { showActivity: false, showConversation: false, reduceMotion: true };
+  for (const o of [ALL, none]) {
+    assert.deepEqual(secondLine({ status: 'idle', backgroundTasks: 1 }, o), { text: '1 task in the background', icon: 'server-process' });
+    assert.deepEqual(secondLine({ status: 'idle', backgroundTasks: 3 }, o).text, '3 tasks in the background');
+  }
+  // otherwise the line says what it said before
+  assert.equal(secondLine({ status: 'done', backgroundTasks: 1, resume: { lastReply: 'Done.' } }, ALL).text, 'Done.');
+  assert.equal(secondLine({ status: 'running', backgroundTasks: 1, action: 'Edit tree.ts', actionKind: 'edit' }, ALL).text, 'Edit tree.ts');
+  assert.equal(secondLine({ status: 'idle', backgroundTasks: 0 }, ALL).text, 'Idle');
+});
+
 test('second line: privacy — no action without showSessionActivity, no conversation without showConversationInTooltip', () => {
   const resume = { lastPrompt: 'Ask about the contract', lastReply: 'The contract says…', gitBranch: 'fix/billing' };
   const noActivity = { ...ALL, showActivity: false };

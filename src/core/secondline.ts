@@ -15,6 +15,8 @@ export interface SecondLineInput {
   /** The status comes from a sub-agent, not from the session itself. */
   viaAgents?: boolean;
   resume?: { lastPrompt?: string; lastReply?: string; gitBranch?: string };
+  /** Tasks it started in the background that still run (core/tasks.ts). */
+  backgroundTasks?: number;
 }
 
 export interface SecondLineOptions {
@@ -57,6 +59,9 @@ export const KIND_ICONS: Record<ActivityKind, string> = {
 
 const ASKS: ReadonlySet<ActivityKind> = new Set(['permission', 'question', 'plan', 'input']);
 
+/** "1 task in the background", "2 tasks in the background". */
+export const tasksText = (n: number): string => `${n} task${n === 1 ? '' : 's'} in the background`;
+
 /** Markdown previews are already one line; prompts and branch names may still hold line breaks. */
 const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
 
@@ -69,7 +74,9 @@ const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' '
  *   last prompt (the news of a finished session);
  * - no signal without an action → "No signal";
  * - idle (finished and seen) → the tree shows no line at all (SessionTreeProvider.activeLine): a
- *   line on every quiet session buries the ones going on; "Idle" only if asked.
+ *   line on every quiet session buries the ones going on; "Idle" only if asked — unless tasks it
+ *   started in the background still run: "1 task in the background" (a number only, whatever the
+ *   privacy settings).
  * The privacy settings hold here too: no action without showActivity, no conversation text
  * without showConversation.
  */
@@ -96,6 +103,7 @@ export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine
     if (prompt) return { text: `You: ${prompt}`, icon: 'comment', color: DIM };
   }
   if (v.status === 'done') return { text: 'Finished', icon: 'check', color: DIM };
+  if (v.backgroundTasks) return { text: tasksText(v.backgroundTasks), icon: 'server-process' };
   return { text: 'Idle', icon: 'blank', color: DIM };
 }
 

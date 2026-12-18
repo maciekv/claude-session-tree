@@ -9,6 +9,8 @@ import { compareProjects, DirCandidate, displayNames, groupDirs, hashKey, nameFr
 import { ActivityKind, activityKind, AgentView, collectAgents, describeAction, EndCache, keepsRequestLine, MetaIndex, newMetaIndex, ParentSignals, sessionActivity, visibleAgents } from './core/agents';
 import { makePrivate } from './core/hooks';
 import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status, statusFromEvent, unreadMarkHolds, wokeSinceHidden } from './core/status';
+import { LiveProcess, ProcessRegistry } from './core/registry';
+import { BackgroundTask, taskLabel, TaskTracker } from './core/tasks';
 import { listTranscripts, Resume, SessionInfo, TranscriptCache } from './core/transcripts';
 import type { ProjectSource, PublishedView } from './projects';
 
@@ -42,6 +44,10 @@ const OTHERS_LIST_MS = 19_000;
 const HINT_RESCAN_MS = 5 * 60 * 1000;
 /** A session of another project opened from here counts as seen at once; the mark is kept this long. */
 const LOCAL_SEEN_MS = 24 * 3600 * 1000;
+/** A background task whose start is this much before its process started was started by an earlier process of the session. */
+const PROCESS_START_SLACK_MS = 5000;
+/** Without Claude Code's registry of processes, background tasks are looked for in sessions active this recently. */
+const TASK_FALLBACK_MS = 24 * 3600 * 1000;
 
 /** Temp files of hooks that were killed between writing and renaming (<name>.<pid>.tmp). */
 function removeOldTemps(dir: string, names: readonly string[], now: number): void {
@@ -68,8 +74,16 @@ export interface SessionView {
   label?: model.LabelDef;
   /** Last prompt, start of the last reply, git branch — for the tooltip. */
   resume?: Resume;
-  /** Sub-agents shown under the session: working ones and the ones that finished a moment ago. */
+  /**
+   * Sub-agents shown under the session: working ones and the ones that finished a moment ago — and
+   * after them the tasks it started in the background that still run (AgentView.task).
+   */
   agents: AgentView[];
+  /**
+   * How many tasks it started in the background still run (core/tasks.ts) — counted also when their
+   * rows are not shown (sessionTree.showSubagents); none for a hidden session. Its status leaves them out.
+   */
+  backgroundTasks?: number;
   /** The status comes from a sub-agent (waiting for you / working), not from the session itself. */
   viaAgents?: boolean;
   /** What the session itself is doing or asks you ("Bash: Run the tests", "Allow? Edit tree.ts") — while it works or waits. */
@@ -145,6 +159,9 @@ export class SessionStore implements vscode.Disposable {
   /** File → mtime at which it could not be parsed (read once more, then left until it changes). */
   private unreadable = new Map<string, number>();
   private transcripts = new TranscriptCache();
+  /** The background tasks of sessions whose process runs, read from their transcripts as they grow. */
+  private tasks = new TaskTracker();
+  private registry = new ProcessRegistry();
   private projectDirs: string[] = [];
   private watchers = new Map<string, fs.FSWatcher>();
   /** Watched sub-agent folder → its inode: removed by another window and made again, it needs a new watcher. */
@@ -641,6 +658,9 @@ export class SessionStore implements vscode.Disposable {
     this.watch(stateDir(), 150);
     this.touched.clear();
     this.readEvents();
+    // Claude Code's processes (once a refresh), and the transcripts read for background tasks
+    const live = this.registry.read();
+    const tracked = new Set<string>();
 
     const cfg = vscode.workspace.getConfiguration('sessionTree');
     const staleAfterMs = Math.max(1, cfg.get<number>('staleMinutes', 15)) * 60_000;
@@ -684,6 +704,19 @@ export class SessionStore implements vscode.Disposable {
       return visibleAgents(all, now);
     };
 
+    /** A background task's row under its session, like a working agent's (by the privacy rules of the session's activity). */
+    const taskRow = (sessionId: string, t: BackgroundTask): AgentView => ({
+      id: t.id,
+      sessionId,
+      description: taskLabel(t, showActivity),
+      type: t.tool,
+      background: true,
+      status: 'running',
+      startedAt: t.startedAt,
+      lastAt: t.startedAt,
+      task: t.tool,
+    });
+
     const ownScope: Scope = { tree: this.state, seenAt: (id) => this.state.seen[id], watch: true };
     /**
      * activityAt = last conversation message (or file time when the transcript has none); `resume`
@@ -719,6 +752,9 @@ export class SessionStore implements vscode.Disposable {
       // (staleMinutes turns only "no signal" into working), and hide() takes no session that waits.
       const hiddenAt = scope.tree.hidden?.[id];
       const hidden = hiddenAt !== undefined && status !== 'waiting' && !wokeSinceHidden(hiddenAt, did);
+      // Tasks it started in the background that still run: rows after its agents', not its status (a
+      // dev server left running is no work) — and none for a hidden session.
+      const tasks = hidden ? [] : this.runningTasks(id, projectDir, activityAt, agents, live, tracked, now);
       const labelId = scope.tree.labels[id];
       // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
       const act = showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id) : undefined;
@@ -732,7 +768,8 @@ export class SessionStore implements vscode.Disposable {
         folderId: scope.tree.placement[id],
         label: labelId ? scope.tree.labelDefs.find((l) => l.id === labelId) : undefined,
         resume,
-        agents: showAgents ? agents : [],
+        agents: showAgents ? [...agents, ...tasks.map((t) => taskRow(id, t))] : [],
+        backgroundTasks: tasks.length || undefined,
         viaAgents: status !== own || undefined,
         action: act?.line,
         actionKind: act?.kind,
@@ -817,6 +854,7 @@ export class SessionStore implements vscode.Disposable {
     for (const dir of [...this.agentWatched]) if (!wantedDirs.has(dir)) this.unwatch(dir);
     this.agentWatched = wantedDirs;
     for (const id of [...this.agentIndex.keys()]) if (!next.has(id) && !foreign.has(id)) this.agentIndex.delete(id);
+    this.tasks.retain(tracked);
 
     this.sessions = next;
     const sig = this.computeSignature(now);
@@ -1059,6 +1097,39 @@ export class SessionStore implements vscode.Disposable {
     return built;
   }
 
+  /**
+   * The tasks a session started in the background that still run (core/tasks.ts). They die with
+   * Claude Code's process of the session, and nothing is written then: they count only while that
+   * process runs (core/registry.ts), and only those it started — one started by an earlier process
+   * of a resumed session is gone. Without the registry (Claude Code before it), until a SessionEnd of
+   * the session, looked for only in sessions active within the last day (`activityAt`: its last
+   * message, else its file time). A background agent shown as a sub-agent row is not listed twice.
+   * Only these transcripts are read for tasks (`tracked`).
+   */
+  private runningTasks(
+    id: string,
+    projectDir: string | undefined,
+    activityAt: number,
+    agents: readonly AgentView[],
+    live: ReadonlyMap<string, LiveProcess[]> | undefined,
+    tracked: Set<string>,
+    now: number,
+  ): BackgroundTask[] {
+    if (!projectDir) return [];
+    const file = path.join(projectDir, `${id}.jsonl`);
+    let since: number;
+    if (live) {
+      const procs = live.get(id);
+      if (!procs?.length) return [];
+      since = Math.min(...procs.map((p) => p.startedAt ?? 0)) - PROCESS_START_SLACK_MS;
+    } else {
+      if (now - activityAt > TASK_FALLBACK_MS) return [];
+      since = this.sessionEnds.get(id) ?? 0;
+    }
+    tracked.add(file);
+    return (this.tasks.read(file, now) ?? []).filter((t) => t.startedAt > since && !(t.tool === 'Agent' && agents.some((a) => a.id === t.taskId)));
+  }
+
   /** When each transcript folder was last written (its newest file): read again when the folder changed or every few minutes. */
   private updateHints(root: string, now: number): void {
     const present = new Set<string>();
@@ -1110,6 +1181,7 @@ export class SessionStore implements vscode.Disposable {
         // a mark that ends while the session stays finished (a new Stop): its tab in front makes it seen now
         v.markedUnread !== undefined ? 'u' : '',
         v.label?.id ?? '',
+        v.backgroundTasks ?? '',
         Math.floor(v.lastActivity / SORT_WINDOW_MS),
         v.lastActivity < cutoff ? 'o' : '',
         v.agents.map((a) => `${a.id}:${a.status}:${a.action ?? ''}:${a.line ?? ''}:${a.lineKind ?? ''}:${a.description}`).join(','),

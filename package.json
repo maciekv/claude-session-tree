@@ -651,17 +651,17 @@
         "sessionTree.showSessionActivity": {
           "type": "boolean",
           "default": true,
-          "description": "Next to a working session, show what it is doing now (the tool, the name of the file or a shell command's description); next to a waiting one, what it asks. Turn off if you share your screen."
+          "description": "Next to a working session, show what it is doing now (the tool, the name of the file or a shell command's description); next to a waiting one, what it asks; on the row of a task it started in the background, what the task is (otherwise just \"Task\"). Turn off if you share your screen."
         },
         "sessionTree.showSubagents": {
           "type": "boolean",
           "default": true,
-          "description": "Show sub-agents (Agent tool, workflows) under their session while they work, and for a few minutes after they finish."
+          "description": "Show sub-agents (Agent tool, workflows) under their session while they work, and for a few minutes after they finish — and the tasks a session started in the background (a dev server, a test run, an agent) while they run."
         },
         "sessionTree.showSecondLine": {
           "type": "boolean",
           "default": false,
-          "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), for a finished one not seen yet the beginning of Claude's last reply — or your last prompt — (only with \"sessionTree.showConversationInTooltip\"). A quiet session (finished and seen) has none. Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
+          "description": "A second line under each session, in the whole width of the view: what a working session is doing now, what a waiting one asks (both only with \"sessionTree.showSessionActivity\"), for a finished one not seen yet the beginning of Claude's last reply — or your last prompt — (only with \"sessionTree.showConversationInTooltip\"). A quiet session (finished and seen) has none, unless tasks it started in the background still run: then it says how many. Not for sessions under \"Older\". It shows conversation text in the tree: turn off if you share your screen."
         },
         "sessionTree.showSubagentSecondLine": {
           "type": "boolean",

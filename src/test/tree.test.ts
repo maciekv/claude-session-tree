@@ -390,3 +390,52 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   assert.deepEqual([group('open'), group('markRead'), group('markUnread'), group('hideSession'), group('unhideSession')], ['1_open@1', '1_open@2', '1_open@2', '4_hide@1', '4_hide@1']);
   for (const cmd of added) assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === `sessionTree.${cmd}`)?.when, 'false', `${cmd}: needs a row`);
 });
+
+test('tree: a task started in the background — a row under its quiet session (no line of its own), the tooltip and the second line count it', () => {
+  const { store, tree, item } = setup();
+  const now = Date.now();
+  const ts = new Date(now - 30_000).toISOString();
+  fs.appendFileSync(
+    path.join(store.transcriptDirs[0], `${IDLE}.jsonl`),
+    [
+      { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bg1', name: 'Bash', input: { command: 'npm run dev', description: 'Start the dev server', run_in_background: true } }] } },
+      { type: 'user', timestamp: ts, toolUseResult: { stdout: '', stderr: '', backgroundTaskId: 'bdev' }, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bg1', content: 'started' }] } },
+    ]
+      .map((r) => JSON.stringify(r))
+      .join('\n') + '\n',
+  );
+  const reg = path.join(process.env.CLAUDE_CONFIG_DIR!, 'sessions');
+  fs.mkdirSync(reg, { recursive: true });
+  fs.writeFileSync(path.join(reg, `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: IDLE, startedAt: now - 120_000 }));
+  store.refresh();
+  const row = tree.sessionNode(IDLE);
+  assert.equal(store.get(IDLE)?.status, 'idle');
+  const kids = tree.getChildren(row);
+  assert.deepEqual(kids.map((n) => n.kind), ['agent']);
+  const it = item(kids[0]);
+  assert.deepEqual([it.label, it.description, it.collapsibleState], ['Start the dev server', 'in the background', TreeItemCollapsibleState.None]);
+  assert.match(path.basename((it.iconPath as { dark: { path: string } }).dark.path), /^r\d-dark\.svg$/, 'the icon of a working agent');
+  assert.equal(it.command?.command, 'sessionTree.open');
+  assert.equal(item(row).collapsibleState, TreeItemCollapsibleState.Expanded, 'the session row opens with it');
+  const tip = (n: Node) => String((tree.resolveTreeItem(tree.getTreeItem(n), n).tooltip as MarkdownString).value);
+  assert.match(tip(row), /1 task in the background/);
+  assert.doesNotMatch(tip(row), /Sub-agent/, 'not counted as a sub-agent');
+  assert.match(tip(kids[0]), /Running in the background/);
+  assert.match(tip(kids[0]), /Shell command/);
+  settings.showSessionActivity = false;
+  assert.doesNotMatch(tip(kids[0]), /Shell command/, 'its tool only with showSessionActivity');
+  delete settings.showSessionActivity;
+  // the second line: a quiet session with a task gets one; the task none (also with agent lines)
+  tree.setSecondLine(true);
+  const lined = tree.getChildren(row);
+  assert.deepEqual(lined.map((n) => n.kind), ['line', 'agent']);
+  assert.deepEqual([item(lined[0]).label, (item(lined[0]).iconPath as ThemeIcon).id], ['1 task in the background', 'server-process']);
+  assert.deepEqual(tree.getChildren(lined[1]), [], 'no line under the task');
+  assert.equal(item(lined[1]).collapsibleState, TreeItemCollapsibleState.None);
+  assert.equal(tree.getChildren(tree.sessionNode(IN_FOLDER))[0]?.kind, undefined, 'a quiet session without one: no line, as before');
+  // its process is gone: no row, no line
+  fs.writeFileSync(path.join(reg, `${process.pid}.json`), JSON.stringify({ pid: 2_147_483_000, sessionId: IDLE, startedAt: now - 120_000 }));
+  store.refresh();
+  assert.deepEqual(tree.getChildren(row), []);
+  assert.doesNotMatch(tip(row), /in the background/);
+});

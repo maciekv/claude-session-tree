@@ -15,6 +15,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { field, HookEvent, statusFromEvent } from './status';
+import type { TaskTool } from './tasks';
 import { extractAgentSignals } from './transcripts';
 
 export type AgentStatus = 'running' | 'waiting' | 'stale' | 'done';
@@ -40,6 +41,11 @@ export interface AgentView {
   /** The same for its second line (sessionTree.showSubagentSecondLine): as a session's line says it ("Run tests", "Allow? Edit tree.ts"), and its kind (the icon). */
   line?: string;
   lineKind?: ActivityKind;
+  /**
+   * Not a sub-agent: a task the session started in the background that still runs (core/tasks.ts),
+   * shown as a row like an agent's — its tool. Always "running"; no second line of its own.
+   */
+  task?: TaskTool;
 }
 
 /** Finished agents stay under the session this long, then the list folds away. */
