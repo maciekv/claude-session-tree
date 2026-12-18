@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { pidAlive, ProcessRegistry } from '../core/registry';
+import { bootTime, pidAlive, ProcessRegistry } from '../core/registry';
 import { MONITOR_GRACE_MS, newTaskScan, scanTaskLines, TASK_FORGET_MS, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
 
 const T0 = Date.parse('2026-12-18T10:00:00.000Z');
@@ -246,6 +246,46 @@ test('registry: live processes by session — a pid that runs, not one that is g
   assert.deepEqual([...registry.read()!.keys()], ['S3'], 'its file changed: read again');
   fs.rmSync(reg, { recursive: true });
   assert.equal(registry.read(), undefined);
+});
+
+test('registry: a file rewritten in place, read empty or cut for a moment, keeps its process', () => {
+  const reg = fs.mkdtempSync(path.join(os.tmpdir(), 'st-reg-'));
+  const registry = new ProcessRegistry(
+    () => reg,
+    () => true,
+  );
+  const f = path.join(reg, '111.json');
+  const entry = JSON.stringify({ pid: 111, sessionId: 'S1', startedAt: Date.now() - 60_000, status: 'idle' });
+  fs.writeFileSync(f, entry);
+  assert.deepEqual([...registry.read()!.keys()], ['S1']);
+  fs.writeFileSync(f, '');
+  assert.deepEqual([...registry.read()!.keys()], ['S1'], 'empty for a moment');
+  fs.writeFileSync(f, entry.slice(0, 20));
+  assert.deepEqual([...registry.read()!.keys()], ['S1'], 'cut');
+  // written again: read again, not taken as read when it was cut
+  fs.writeFileSync(f, entry.replace('"S1"', '"S2"'));
+  fs.utimesSync(f, new Date(Date.now() + 5000), new Date(Date.now() + 5000)); // a new time also where the file system counts in seconds
+  assert.deepEqual([...registry.read()!.keys()], ['S2']);
+  // a file never read whole: nothing
+  fs.writeFileSync(path.join(reg, '222.json'), '{"pid":2');
+  assert.deepEqual([...registry.read()!.keys()], ['S2']);
+});
+
+test('registry: a file left by a process of before the system started is left out (its pid may be another program\'s)', () => {
+  const reg = fs.mkdtempSync(path.join(os.tmpdir(), 'st-reg-'));
+  const boot = Date.now() - 3600_000;
+  const registry = new ProcessRegistry(
+    () => reg,
+    () => true,
+    () => boot,
+  );
+  const entry = (pid: number, sessionId: string, startedAt?: number) => fs.writeFileSync(path.join(reg, `${pid}.json`), JSON.stringify({ pid, sessionId, ...(startedAt ? { startedAt } : {}) }));
+  entry(111, 'before', boot - 24 * 3600_000);
+  entry(222, 'at boot', boot - 30_000); // the clock and the uptime's rounding
+  entry(333, 'after', boot + 600_000);
+  entry(444, 'no time');
+  assert.deepEqual([...registry.read()!.keys()].sort(), ['after', 'at boot', 'no time']);
+  assert.ok(Math.abs(bootTime() - (Date.now() - os.uptime() * 1000)) < 2000);
 });
 
 test('registry: pidAlive — this process runs; 0, negative and odd numbers are no process', () => {
