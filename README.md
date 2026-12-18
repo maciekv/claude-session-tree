@@ -17,13 +17,13 @@ Every session shows its state as it changes:
 - **Finished**: a green check, until you open the session.
 - **No signal**: a dashed outline when Claude Code has gone quiet for a while.
 
-A collapsed folder shows the most urgent state inside it. The status bar counts the sessions that are working, waiting and finished. Click the counter or press <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) to go to the next session that is waiting for you.
+A collapsed folder shows the most urgent state inside it. The status bar counts the sessions that are working, waiting and finished. Click the counter or press <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) to go to the next session that is waiting for you. When you switch to a Claude tab, the tree selects its session, like the Explorer does for files.
 
 ### Folders and labels
 
 Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels you make (In progress, Blocked, Testing, whatever fits your work) colour the session's name. A new tree starts without labels: right-click a session → **Label** → **New Label…** makes the first one, and **Choose Label…** sets one. This works on several selected sessions at once.
 
-<img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Mark as Read, Label, Move to Folder…, Copy Session ID, Hide Session; the Label submenu: To do, In progress, In review, Testing, Done, No Label, New Label…, Manage Labels…">
+<img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Mark as Read, Label, Move to Folder…, Copy Session ID, Hide Session; the Label submenu: Choose Label…, No Label, New Label…, Manage Labels…">
 
 Right-click a session to **Mark as Unread** (it gets the green check again, so you come back to it) or **Mark as Read**, or to **Hide** it: it moves to **Hidden** at the bottom of the tree and counts nowhere until you unhide it or it does something. Hidden only in this tree: it stays in Claude Code's history (`/resume`).
 
@@ -36,6 +36,8 @@ Optional: **… → View → Show Second Line**. Each session gets a row of its 
 ### Sub-agents
 
 When Claude starts agents (with the Agent tool or a workflow), they appear under their session. For each agent you see what it is for, what it is doing now and for how long. Finished agents fold away after a few minutes.
+
+A task Claude started in the background (a dev server, a long test run) shows under its session too, for as long as it runs, also when the session itself is quiet.
 
 ### All projects
 
@@ -71,7 +73,7 @@ gh attestation verify session-tree-for-claude-code-<version>.vsix --repo maciekv
 ## Privacy
 
 - Nothing leaves your computer. There is no telemetry.
-- Sessions are read from Claude Code's own transcripts on disk (`~/.claude/projects`). The extension reads only what the tree and the tooltip need: the title, the time of the last message, the git branch, your last prompt and the beginning of Claude's last reply.
+- Sessions are read from Claude Code's own transcripts on disk (`~/.claude/projects`). The extension reads only what the tree and the tooltip need: the title, the time of the last message, the git branch, your last prompt and the beginning of Claude's last reply, and which tasks a session started in the background. Whether Claude Code is still running comes from its own list of running sessions (`~/.claude/sessions`).
 - Live status comes from [Claude Code hooks](https://code.claude.com/docs/en/hooks). On first start the extension offers to add them to `~/.claude/settings.json`. It saves a backup first and keeps your existing hooks. Each hook only records the latest event of a session in `~/.claude/session-tree/state/`. It prints nothing and never stops Claude. To remove them, use **… → Remove Claude Code Hooks**.
 - When you share your screen, turn off `sessionTree.showConversationInTooltip`, `sessionTree.showSessionActivity` and `sessionTree.showSubagents`. Also turn off the second line and All Projects, which show conversation text and the titles of every project's sessions.
 
@@ -86,10 +88,11 @@ What is read and written, in full: [details](docs/details.md#how-it-works).
 | `sessionTree.idleIcon` | conversation | Icon of idle sessions: `conversation`, `dot` or `none`. |
 | `sessionTree.showConversationInTooltip` | true | Your last prompt and Claude's reply in the tooltip and on the second line. |
 | `sessionTree.showSessionActivity` | true | What a session is doing or asking, next to its title or on the second line. |
-| `sessionTree.showSubagents` | true | Sub-agents under their session. |
+| `sessionTree.showSubagents` | true | Sub-agents under their session, and the tasks it started in the background. |
 | `sessionTree.showSecondLine` | false | A second line under each session. |
 | `sessionTree.showSubagentSecondLine` | true | With the second line on, a second line under each sub-agent too. |
 | `sessionTree.showAllProjects` | false | The sessions of every project in one tree. |
+| `sessionTree.revealActiveSession` | true | When you switch to a Claude tab, select its session in the tree. |
 | `sessionTree.animateWorkingTitle` | false | The title of a working session blinks in changing colours. |
 | `sessionTree.showStatusBar` | true | Counters in the status bar. |
 
@@ -102,7 +105,7 @@ Run **Session Tree: Check Setup** from the Command Palette, or from **…** in t
 ## Limitations
 
 - Sessions that were already running when the hooks were installed may need to be reopened.
-- A session counts as "seen" when its tab is active. The tab is matched by the session's title.
+- A session counts as "seen" when its tab is active. The tab is matched by the session's title: two sessions with the same title are not selected when you switch to their tab.
 - A session started in a different folder (for example a separately opened git worktree) appears in that folder's window. With All Projects on, it appears as a project of its own.
 - Remote windows (SSH, WSL, containers) are not included in All Projects.
 
