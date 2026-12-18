@@ -124,6 +124,8 @@ function end(scan: TaskScan, by: { id?: string; taskId?: string }): void {
  */
 export function scanTaskLines(lines: Iterable<string>, scan: TaskScan, now = Date.now()): void {
   for (const l of lines) {
+    // copies of what was sent to the API (big, and they quote calls and notifications): never one
+    if (l.startsWith('{"type":"api-request')) continue;
     const call = l.includes('"tool_use"') && CALL.test(l);
     const notified = l.includes('<task-notification>');
     let result = false;

@@ -59,6 +59,9 @@ test('tasks: the notification as Claude Code queues it, and as it hands it over 
   assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), queued('enqueue', `Look at this: ${body}`)])), ['toolu_1']);
   assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), attached(undefined)])), ['toolu_1']);
   assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), queued('remove', '<task-notification><task-id>b9</task-id><status>completed</status></task-notification>')])), ['toolu_1'], 'only an enqueue');
+  // a copy of what was sent to the API quotes calls and notifications: none of them counts
+  const blob = (content: unknown) => JSON.stringify({ type: 'api-request-blob', sessionId: 's', hash: 'h', message: { role: 'user', content } });
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), blob(body)])), ['toolu_1']);
   // a task that ends at once: its notification may be queued before the result that started it
   const [callLine, resultLine] = bashStarted('toolu_1', 'b1');
   assert.deepEqual(scan([callLine, queued('enqueue', body), resultLine]), []);
