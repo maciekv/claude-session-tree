@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { pidAlive, ProcessRegistry } from '../core/registry';
-import { MONITOR_GRACE_MS, newTaskScan, scanTaskLines, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
+import { MONITOR_GRACE_MS, newTaskScan, scanTaskLines, TASK_FORGET_MS, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
 
 const T0 = Date.parse('2026-12-18T10:00:00.000Z');
 const ts = (at: number) => new Date(at).toISOString();
@@ -166,11 +166,34 @@ test('tasks: TaskTracker reads only what was added; a start far back stays known
   fs.rmSync(file);
   assert.equal(tracker.read(file), undefined);
   assert.equal(tracker.size, 0);
-  // forgotten when not kept
+  // not asked about for a refresh or two (its process read as gone for a moment): kept; forgotten later
+  const now = Date.now();
   fs.writeFileSync(file, bashStarted('toolu_4', 'b4').join('\n') + '\n');
-  tracker.read(file);
-  tracker.retain(new Set());
-  assert.equal(tracker.size, 0);
+  tracker.read(file, now);
+  tracker.retain(new Set(), now + 60_000);
+  assert.equal(tracker.size, 1, 'kept for a while');
+  tracker.retain(new Set([file]), now + 2 * TASK_FORGET_MS);
+  assert.equal(tracker.size, 1, 'kept while asked about');
+  tracker.retain(new Set(), now + TASK_FORGET_MS);
+  assert.equal(tracker.size, 0, 'forgotten');
+});
+
+test('tasks: a start far back stays known through a short gap, and when much more is added at once', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tasks-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, bashStarted('toolu_1', 'b1').join('\n') + '\n');
+  const tracker = new TaskTracker();
+  const now = Date.now();
+  assert.deepEqual(ids(tracker.read(file, now)!), ['toolu_1']);
+  // a gap: the session not looked at for a refresh, meanwhile the transcript grew past the window
+  tracker.retain(new Set(), now + 20_000);
+  fs.appendFileSync(file, `${JSON.stringify({ type: 'assistant', timestamp: ts(T0), message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(TASK_WINDOW_BYTES + 1000) }] } })}\n`);
+  assert.deepEqual(ids(tracker.read(file, now + 40_000)!), ['toolu_1'], 'what was read before stays');
+  // more than 16 MB added at once: only its end is read, the task stays
+  fs.appendFileSync(file, `${'z'.repeat(17 * 1024 * 1024)}\n`);
+  assert.deepEqual(ids(tracker.read(file, now + 60_000)!), ['toolu_1']);
+  fs.appendFileSync(file, notification('<task-id>b1</task-id><status>completed</status>') + '\n');
+  assert.deepEqual(tracker.read(file, now + 80_000), [], 'and its end after it is read');
 });
 
 test('tasks: a first look that starts right at a line keeps that line', () => {

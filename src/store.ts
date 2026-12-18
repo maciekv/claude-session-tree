@@ -753,8 +753,10 @@ export class SessionStore implements vscode.Disposable {
       const hiddenAt = scope.tree.hidden?.[id];
       const hidden = hiddenAt !== undefined && status !== 'waiting' && !wokeSinceHidden(hiddenAt, did);
       // Tasks it started in the background that still run: rows after its agents', not its status (a
-      // dev server left running is no work) — and none for a hidden session.
-      const tasks = hidden ? [] : this.runningTasks(id, projectDir, activityAt, agents, live, tracked, now);
+      // dev server left running is no work) — and none for a hidden session (read all the same: when it
+      // comes back, a task started long before is still known).
+      const running = this.runningTasks(id, projectDir, activityAt, agents, live, tracked, now);
+      const tasks = hidden ? [] : running;
       const labelId = scope.tree.labels[id];
       // only while the session itself works or waits: a finished, seen or interrupted one shows nothing
       const act = showActivity && (own === 'running' || own === 'waiting' || own === 'stale') ? this.actions.get(id) : undefined;
@@ -854,7 +856,7 @@ export class SessionStore implements vscode.Disposable {
     for (const dir of [...this.agentWatched]) if (!wantedDirs.has(dir)) this.unwatch(dir);
     this.agentWatched = wantedDirs;
     for (const id of [...this.agentIndex.keys()]) if (!next.has(id) && !foreign.has(id)) this.agentIndex.delete(id);
-    this.tasks.retain(tracked);
+    this.tasks.retain(tracked, now);
 
     this.sessions = next;
     const sig = this.computeSignature(now);

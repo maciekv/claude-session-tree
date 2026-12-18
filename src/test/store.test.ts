@@ -1521,7 +1521,7 @@ function registryEntry(sessionId: string, pid: number, startedAt: number): strin
 /** A pid no process has (above every system's limit, still a 32-bit number). */
 const GONE_PID = 2_147_483_000;
 
-test('store: a task started in the background — a row after the agents while the process of the session runs; the session itself as it was', () => {
+test('store: a task started in the background — a row after the agents while the process of the session runs; the session itself as it was', async () => {
   const e = marks();
   const now = Date.now();
   const f = e.transcript(SID, 'Dev server', now - 60_000, backgroundStart('toolu_bg1', 'bdev', now - 50_000));
@@ -1547,9 +1547,15 @@ test('store: a task started in the background — a row after the agents while t
   s.refresh();
   assert.deepEqual([v().agents, v().backgroundTasks], [[], 1]);
   delete settings.showSubagents;
-  // a hidden session: none
+  // a hidden session: none — but its transcript is read all the same, so a task started long before
+  // is still known when it comes back (a first look reads only the end of a transcript)
   s.hide([SID]);
   assert.deepEqual([v().hidden, v().agents, v().backgroundTasks], [true, [], undefined]);
+  const asked = () => (s as any).tasks.asked.get(f) as number;
+  const before = asked();
+  await new Promise((r) => setTimeout(r, 5));
+  s.refresh();
+  assert.ok(asked() > before, 'read while hidden');
   s.unhide([SID]);
   assert.equal(v().backgroundTasks, 1);
   // the session was resumed: its process started after the task — the task died with the earlier one

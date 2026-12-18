@@ -230,17 +230,24 @@ export function taskLabel(t: BackgroundTask, showActivity: boolean): string {
 
 /** A first look reads this much of the end of a transcript (a start further back is not found). */
 export const TASK_WINDOW_BYTES = 2 * 1024 * 1024;
-/** More than this added since the last look: the end is read as on a first look, not all that was added. */
+/** More than this added since the last look: only its end is read (what was known stays). */
 const MAX_APPEND_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 4 * 1024 * 1024;
+/**
+ * A transcript not asked about for this long is forgotten: a session not looked at for a refresh or
+ * two (its process read as gone for a moment) keeps what was read, also of a start far back.
+ */
+export const TASK_FORGET_MS = 10 * 60 * 1000;
 
 /**
  * The background tasks of transcripts, read as they grow: only what was added since the last look —
- * the end of the file (TASK_WINDOW_BYTES) on a first look, when it shrank or when much more was
- * added. A partial last line is read again next time.
+ * the end of the file (TASK_WINDOW_BYTES) on a first look or when it shrank; when much more was
+ * added, only its end, keeping what was known. A partial last line is read again next time.
  */
 export class TaskTracker {
   private scans = new Map<string, TaskScan>();
+  /** When each file was last asked about. */
+  private asked = new Map<string, number>();
 
   /** The tasks still running by what the transcript says (undefined: it cannot be read). */
   read(file: string, now = Date.now()): BackgroundTask[] | undefined {
@@ -249,15 +256,22 @@ export class TaskTracker {
       size = fs.statSync(file).size;
     } catch {
       this.scans.delete(file);
+      this.asked.delete(file);
       return undefined;
     }
+    this.asked.set(file, now);
     let s = this.scans.get(file);
-    if (!s || size < s.offset || size - s.offset > MAX_APPEND_BYTES) {
+    if (!s || size < s.offset) {
+      // first look, or written anew: its end
       s = newTaskScan();
       s.offset = Math.max(0, size - TASK_WINDOW_BYTES);
       s.midLine = s.offset > 0;
       if (this.scans.size > 500) this.scans.clear();
       this.scans.set(file, s);
+    } else if (size - s.offset > MAX_APPEND_BYTES) {
+      // much more added: its end only — the tasks known (and calls waiting for a result) stay
+      s.offset = size - TASK_WINDOW_BYTES;
+      s.midLine = true;
     }
     if (size > s.offset) readAdded(file, s, size, now);
     // a monitor past its timeout: Claude Code ended it (also when its notice was missed)
@@ -265,9 +279,17 @@ export class TaskTracker {
     return [...s.running.values()];
   }
 
-  /** Forgets every file not in `keep` (sessions whose process is gone). */
-  retain(keep: ReadonlySet<string>): void {
-    for (const f of [...this.scans.keys()]) if (!keep.has(f)) this.scans.delete(f);
+  /**
+   * Forgets the files not in `keep` that were not asked about for TASK_FORGET_MS (a first look at
+   * them reads only their end again).
+   */
+  retain(keep: ReadonlySet<string>, now = Date.now()): void {
+    for (const f of [...this.scans.keys()]) {
+      if (keep.has(f) || now - (this.asked.get(f) ?? 0) < TASK_FORGET_MS) continue;
+      this.scans.delete(f);
+      this.asked.delete(f);
+    }
+    for (const f of [...this.asked.keys()]) if (!this.scans.has(f)) this.asked.delete(f);
   }
 
   get size(): number {
