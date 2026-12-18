@@ -196,8 +196,9 @@ export function activate(ctx: vscode.ExtensionContext): Api {
 
   /**
    * The "Label" menu of a session row: VS Code takes menu items from package.json only (no names
-   * made at run time, no check marks for extensions), so it lists the five default labels while
-   * they keep their names; any other label is under "Other Label…".
+   * made at run time, no check marks for extensions), so it lists in one click the default labels
+   * of earlier versions a tree still has under their names (a tree starts without labels now); any
+   * other label is under "Other Label…" — or "Choose Label…" when there is none of those.
    */
   let labelMenuKey = '';
   const updateLabelMenu = (): void => {
@@ -207,6 +208,7 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     labelMenuKey = key;
     for (const [id, on] of Object.entries(m.shown)) void vscode.commands.executeCommand('setContext', `sessionTree.label.${id}`, on);
     void vscode.commands.executeCommand('setContext', 'sessionTree.label.other', m.other);
+    void vscode.commands.executeCommand('setContext', 'sessionTree.label.choose', m.choose);
   };
 
   const updateChrome = (): void => {
@@ -619,16 +621,19 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const current = ids.length === 1 ? s.labels[ids[0]] : undefined;
     const inMenu = (l: model.LabelDef) => model.labelMenu([l]).shown[l.id] === true;
     type Item = vscode.QuickPickItem & { action: 'set' | 'clear' | 'new' | 'manage'; id?: string };
+    const labels = s.labelDefs
+      .filter((l) => !onlyOthers || !inMenu(l))
+      .map((l): Item => ({ label: l.name, description: l.id === current ? 'current' : undefined, iconPath: labelIcon(l), action: 'set', id: l.id }));
     const items: Item[] = [
-      ...s.labelDefs
-        .filter((l) => !onlyOthers || !inMenu(l))
-        .map((l): Item => ({ label: l.name, description: l.id === current ? 'current' : undefined, iconPath: labelIcon(l), action: 'set', id: l.id })),
-      { label: '', kind: vscode.QuickPickItemKind.Separator, action: 'set' },
+      ...labels,
+      // (no line above the rest when there is no label to pick: a tree starts without labels)
+      ...(labels.length ? [{ label: '', kind: vscode.QuickPickItemKind.Separator, action: 'set' } as Item] : []),
       { label: 'No label', iconPath: new vscode.ThemeIcon('close'), action: 'clear' },
       { label: 'New label…', iconPath: new vscode.ThemeIcon('add'), action: 'new' },
       { label: 'Manage labels…', iconPath: new vscode.ThemeIcon('edit'), action: 'manage' },
     ];
-    const pick = await vscode.window.showQuickPick(items, { placeHolder: ids.length > 1 ? `Label for ${ids.length} sessions` : 'Label' });
+    const placeHolder = !labels.length ? 'No labels yet — New label… makes one' : ids.length > 1 ? `Label for ${ids.length} sessions` : 'Label';
+    const pick = await vscode.window.showQuickPick(items, { placeHolder });
     if (!pick) return;
     if (pick.action === 'manage') return void vscode.commands.executeCommand('sessionTree.manageLabels');
     if (pick.action === 'new') return newLabelFor(ids);
@@ -645,6 +650,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   // the row menu's "Label" submenu (package.json): the default labels, then the rest
   for (const d of model.DEFAULT_LABELS) reg(`sessionTree.label.${d.id}`, (node?: Node, nodes?: Node[]) => applyLabel(sessionIds(node, nodes), d.id));
   reg('sessionTree.label.other', (node?: Node, nodes?: Node[]) => pickLabel(sessionIds(node, nodes), true));
+  // the menu without any of those one-click items: the whole list under a name that fits it
+  reg('sessionTree.label.choose', (node?: Node, nodes?: Node[]) => pickLabel(sessionIds(node, nodes), false));
   reg('sessionTree.label.clear', (node?: Node, nodes?: Node[]) => applyLabel(sessionIds(node, nodes), null));
   reg('sessionTree.label.new', (node?: Node, nodes?: Node[]) => newLabelFor(sessionIds(node, nodes)));
 
@@ -658,10 +665,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
           const n = labelUse(l.id);
           return { label: l.name, description: n ? `${n} session${n > 1 ? 's' : ''}` : undefined, iconPath: labelIcon(l), id: l.id };
         }),
-        { label: '', kind: vscode.QuickPickItemKind.Separator },
+        ...(s.labelDefs.length ? [{ label: '', kind: vscode.QuickPickItemKind.Separator } as Item] : []),
         { label: 'New label…', iconPath: new vscode.ThemeIcon('add') },
       ];
-      const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Labels — pick one to rename, recolour or delete' });
+      const pick = await vscode.window.showQuickPick(items, {
+        placeHolder: s.labelDefs.length ? 'Labels — pick one to rename, recolour or delete' : 'No labels yet — New label… makes one',
+      });
       if (!pick) return;
       if (!pick.id) {
         if (await createLabel()) store.commit();

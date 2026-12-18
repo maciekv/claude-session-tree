@@ -25,6 +25,8 @@ export interface DemoLayout {
   folders: { id: string; name: string; parent: string | null; color?: ColorName }[];
   /** session title → folder id */
   place: Record<string, string>;
+  /** the labels of the tree (a new tree starts without any) */
+  labelDefs: { id: string; name: string; color: ColorName | null }[];
   /** session title → label id */
   labels: Record<string, string>;
   /** titles of finished sessions already looked at (quiet, not "finished — not seen yet") */
@@ -49,6 +51,7 @@ export async function run(): Promise<void> {
     };
     for (const f of layout.folders) store.state.folders[f.id] = { name: f.name, parent: f.parent, ...(f.color ? { color: f.color } : {}) };
     for (const [title, folder] of Object.entries(layout.place)) store.state.placement[idOf(title)] = folder;
+    store.state.labelDefs = layout.labelDefs.map((l) => ({ ...l }));
     for (const [title, label] of Object.entries(layout.labels)) store.state.labels[idOf(title)] = label;
     for (const title of layout.seen ?? []) store.state.seen[idOf(title)] = Date.now();
     store.commit();

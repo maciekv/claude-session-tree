@@ -336,20 +336,65 @@ test('folders: add, nest, refuse cycles, delete moves content up', () => {
   assert.deepEqual(model.childFolders(s, null), [c]);
 });
 
-test('labels: defaults, custom, invalid ids ignored', () => {
+test('labels: a new tree starts without any; new ones get the free colours in order; invalid ids ignored', () => {
   const s = model.emptyState();
-  assert.deepEqual(s.labelDefs.map((l) => l.name), ['To do', 'In progress', 'In review', 'Testing', 'Done']);
-  assert.deepEqual(s.labelDefs.map((l) => l.color), [null, 'blue', 'pink', 'yellow', 'gray'], 'no orange / green — status colours');
+  assert.deepEqual(s.labelDefs, [], 'no default labels');
+  // the default labels of earlier versions, kept for trees that still have them
+  assert.deepEqual(model.DEFAULT_LABELS.map((l) => l.name), ['To do', 'In progress', 'In review', 'Testing', 'Done']);
+  assert.deepEqual(model.DEFAULT_LABELS.map((l) => l.color), [null, 'blue', 'pink', 'yellow', 'gray'], 'no orange / green — status colours');
   model.setLabel(s, 'S1', 'testing');
-  assert.equal(s.labels.S1, 'testing');
-  model.setLabel(s, 'S1', 'nope');
-  assert.equal(s.labels.S1, undefined);
+  assert.equal(s.labels.S1, undefined, 'no such label here');
   const blocked = model.addLabel(s, 'Blocked');
   assert.equal(blocked.color, 'red', 'first free colour suggested');
   assert.equal(model.addLabel(s, ' blocked ').id, blocked.id, 'same name → same label');
-  assert.equal(model.addLabel(s, 'Waiting', null).color, null);
+  assert.deepEqual(['Waiting', 'Design', 'Docs'].map((n) => model.addLabel(s, n).color), ['purple', 'blue', 'pink'], 'the next free ones, status hues last');
+  assert.equal(model.addLabel(s, 'Later', null).color, null);
   model.setLabel(s, 'S2', blocked.id);
   assert.equal(s.labels.S2, blocked.id);
+  model.setLabel(s, 'S2', 'nope');
+  assert.equal(s.labels.S2, undefined);
+});
+
+test('labels: a state of an earlier version loses its default labels nobody used or changed — once', () => {
+  const defaults = () => model.DEFAULT_LABELS.map((l) => ({ ...l }));
+  // as 0.14 stored it: the five defaults, "In review" renamed, "Testing" recoloured, "Done" on a session
+  const old = { v: 2, labels: { S1: 'done', S2: 'l1' }, labelDefs: [...defaults(), { id: 'l1', name: 'Blocked', color: 'red' }] };
+  old.labelDefs[2].name = 'Code review';
+  old.labelDefs[3].color = 'purple';
+  assert.equal(model.prunesDefaultLabels(old), true);
+  const s = model.normalize(JSON.parse(JSON.stringify(old)));
+  assert.deepEqual(
+    s.labelDefs.map((l) => [l.id, l.name, l.color]),
+    [
+      ['review', 'Code review', 'pink'],
+      ['testing', 'Testing', 'purple'],
+      ['done', 'Done', 'gray'],
+      ['l1', 'Blocked', 'red'],
+    ],
+    'renamed, recoloured, used and own ones stay; "To do" and "In progress" go',
+  );
+  assert.deepEqual(s.labels, { S1: 'done', S2: 'l1' });
+  assert.equal(s.defaultLabelsPruned, true);
+  assert.equal(model.prunesDefaultLabels(JSON.parse(JSON.stringify(s))), false, 'marked: done');
+  // once: "Done" kept because a session had it stays when that session's label goes
+  model.setLabel(s, 'S1', null);
+  const again = model.normalize(JSON.parse(JSON.stringify(s)));
+  assert.ok(again.labelDefs.some((l) => l.id === 'done'), 'not removed on a later load');
+  assert.deepEqual(model.normalize(JSON.parse(JSON.stringify(model.emptyState()))).labelDefs, [], 'a list left empty stays empty');
+  // only untouched defaults: nothing the user made counts
+  const fresh = model.normalize({ v: 2, labelDefs: defaults() });
+  assert.deepEqual(fresh.labelDefs, []);
+  assert.equal(model.hasContent(fresh), false, 'the defaults alone are nothing the user made');
+  // 0.14 put the defaults back into an empty list (none stored, or all deleted): a session may have one
+  assert.deepEqual(model.normalize({ v: 2, labels: { S1: 'todo' }, labelDefs: [] }).labelDefs.map((l) => l.id), ['todo']);
+  assert.deepEqual(model.normalize({ v: 2, labels: { S1: 'progress' } }).labels, { S1: 'progress' });
+  // written back by an earlier version (another window, a downgrade): the mark is lost with what it
+  // did not know — pruned again; what it put back and nobody used goes, a label used by then stays
+  const back = model.normalize({ v: 2, labels: { S3: 'todo' }, labelDefs: defaults() });
+  assert.deepEqual(back.labelDefs.map((l) => l.id), ['todo']);
+  // nothing stored, or not an object: nothing to prune
+  assert.equal(model.prunesDefaultLabels(undefined), false);
+  assert.equal(model.prunesDefaultLabels('x'), false);
 });
 
 test('normalize survives garbage and dangling references', () => {
@@ -717,6 +762,7 @@ test('folders: colour and collapsed state are kept, checked and cleaned up', () 
 
 test('labels: rename, recolour, delete (also from sessions)', () => {
   const s = model.emptyState();
+  s.labelDefs = model.DEFAULT_LABELS.map((l) => ({ ...l })); // a tree that kept the defaults of earlier versions
   model.setLabel(s, 'S1', 'review');
   model.setLabel(s, 'S2', 'review');
   model.setLabel(s, 'S3', 'done');
@@ -735,6 +781,10 @@ test('labels: rename, recolour, delete (also from sessions)', () => {
   assert.ok(!s.labelDefs.some((l) => l.id === 'review'));
   const back = model.normalize(JSON.parse(JSON.stringify(s)));
   assert.ok(!back.labelDefs.some((l) => l.id === 'review'), 'a deleted default does not come back');
+  assert.deepEqual(back.labelDefs.map((l) => l.id), ['todo', 'progress', 'testing', 'done'], 'and the others stay as they are');
+  // all deleted: the list stays empty (before 0.16 the defaults came back on load)
+  for (const l of [...s.labelDefs]) model.deleteLabel(s, l.id);
+  assert.deepEqual(model.normalize(JSON.parse(JSON.stringify(s))).labelDefs, []);
 });
 
 test('labels: state of 0.1–0.4 (git colours) is migrated once', () => {
@@ -761,13 +811,17 @@ test('labels: state of 0.1–0.4 (git colours) is migrated once', () => {
       ['done', 'Done', 'gray'],
       ['l1', 'Blocked', 'red'],
       ['l2', 'Odd', null],
-    ],
+    ].filter(([id]) => id !== 'todo' && id !== 'progress' && id !== 'review'),
+    'converted to the defaults of their time, then (0.16) those nobody used are gone',
   );
   assert.deepEqual(s.labels, { S1: 'done', S2: 'l1', S3: 'testing' }, 'sessions keep their labels');
   assert.equal(s.v, 2);
+  // a renamed "TODO" of 0.1–0.4 is no default any more: it stays
+  assert.deepEqual(model.normalize({ ...v1, labelDefs: [{ id: 'todo', name: 'Backlog', color: 'gitDecoration.submoduleResourceForeground' }] }).labelDefs, [{ id: 'todo', name: 'Backlog', color: 'blue' }]);
   // once migrated, a v2 state is taken as it is
-  s.labelDefs = s.labelDefs.filter((l) => l.id !== 'review');
-  assert.ok(!model.normalize(JSON.parse(JSON.stringify(s))).labelDefs.some((l) => l.id === 'review'));
+  s.labelDefs.push({ id: 'progress', name: 'In progress', color: 'blue' });
+  assert.ok(model.normalize(JSON.parse(JSON.stringify(s))).labelDefs.some((l) => l.id === 'progress'), 'nothing removed again');
+  assert.ok(!model.normalize(JSON.parse(JSON.stringify(s))).labelDefs.some((l) => l.id === 'review'), 'nothing added');
 });
 
 /** Payload of a sub-agent's event: agent_id stands before hook_event_name, as Claude Code sends it. */
@@ -1484,17 +1538,23 @@ test('time: agoText reads as a sentence — never "now ago"', () => {
   assert.equal(agoText(now - 3 * 3600_000, now), '3h ago');
 });
 
-test('labels: the row menu lists the default labels while they keep their names; any other one is under "Other"', () => {
+test('labels: the row menu lists the default labels a tree still has under their names; the others under "Other Label…", or "Choose Label…" without those', () => {
+  const shown = (o: boolean) => ({ todo: o, progress: o, review: o, testing: o, done: o });
   const s = model.emptyState();
-  const all = (o: boolean) => ({ shown: { todo: o, progress: o, review: o, testing: o, done: o }, other: false });
-  assert.deepEqual(model.labelMenu(s.labelDefs), all(true));
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: shown(false), other: false, choose: false }, 'no labels: nothing to choose from');
   const blocked = model.addLabel(s, 'Blocked', 'red');
-  assert.equal(model.labelMenu(s.labelDefs).other, true, 'a new label');
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: shown(false), other: false, choose: true }, 'own labels only: "Choose Label…"');
+  // a tree that kept the defaults of earlier versions
+  s.labelDefs = model.DEFAULT_LABELS.map((l) => ({ ...l }));
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: shown(true), other: false, choose: false });
+  s.labelDefs.push(blocked);
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: shown(true), other: true, choose: false }, 'and one of its own: "Other Label…"');
   model.deleteLabel(s, blocked.id);
-  assert.deepEqual(model.labelMenu(s.labelDefs), all(true));
   model.renameLabel(s, 'testing', 'QA');
-  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: { ...all(true).shown, testing: false }, other: true }, 'renamed: not under its old name');
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: { ...shown(true), testing: false }, other: true, choose: false }, 'renamed: not under its old name');
   model.deleteLabel(s, 'done');
   assert.equal(model.labelMenu(s.labelDefs).shown.done, false, 'deleted');
-  assert.deepEqual(model.labelMenu([]), all(false));
+  for (const id of ['todo', 'progress', 'review']) model.deleteLabel(s, id);
+  assert.deepEqual(model.labelMenu(s.labelDefs), { shown: shown(false), other: false, choose: true }, 'only "QA" left');
+  assert.deepEqual(model.labelMenu([]), { shown: shown(false), other: false, choose: false });
 });

@@ -138,6 +138,11 @@
         "category": "Session Tree"
       },
       {
+        "command": "sessionTree.label.choose",
+        "title": "Choose Label…",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.label.clear",
         "title": "No Label",
         "category": "Session Tree"
@@ -504,6 +509,10 @@
           "when": "false"
         },
         {
+          "command": "sessionTree.label.choose",
+          "when": "false"
+        },
+        {
           "command": "sessionTree.label.clear",
           "when": "false"
         },
@@ -584,6 +593,11 @@
           "command": "sessionTree.label.other",
           "when": "sessionTree.label.other",
           "group": "2_other@1"
+        },
+        {
+          "command": "sessionTree.label.choose",
+          "when": "sessionTree.label.choose",
+          "group": "2_other@2"
         },
         {
           "command": "sessionTree.label.clear",

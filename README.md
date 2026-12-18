@@ -21,7 +21,7 @@ A collapsed folder shows the most urgent state inside it. The status bar counts 
 
 ### Folders and labels
 
-Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels (To do, In progress, In review, Testing, Done, or your own) colour the session's name. To set one, right-click → **Label**. This works on several selected sessions at once.
+Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels you make (In progress, Blocked, Testing, whatever fits your work) colour the session's name. A new tree starts without labels: right-click a session → **Label** → **New Label…** makes the first one, and **Choose Label…** sets one. This works on several selected sessions at once.
 
 <img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Mark as Read, Label, Move to Folder…, Copy Session ID, Hide Session; the Label submenu: To do, In progress, In review, Testing, Done, No Label, New Label…, Manage Labels…">
 

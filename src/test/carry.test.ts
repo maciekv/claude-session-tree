@@ -55,7 +55,7 @@ test('carry: a failed write leaves the old copy and no temp file', () => {
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dir(OLD), carry.COPY_FILE), 'utf8')), { n: 1 });
 });
 
-test('model: hasContent — folders, placements, labels, hidden sessions or changed label definitions; not "seen", "unread" or collapsed rows', () => {
+test('model: hasContent — folders, placements, labels, hidden sessions or label definitions; not "seen", "unread" or collapsed rows', () => {
   const s = model.emptyState();
   assert.equal(model.hasContent(s), false);
   s.seen.x = 1;
@@ -67,8 +67,12 @@ test('model: hasContent — folders, placements, labels, hidden sessions or chan
   assert.equal(model.hasContent({ ...model.emptyState(), folders: { f: { name: 'F', parent: null } } }), true);
   assert.equal(model.hasContent({ ...model.emptyState(), placement: { s: 'f' } }), true);
   assert.equal(model.hasContent({ ...model.emptyState(), labels: { s: 'todo' } }), true);
-  const renamed = model.emptyState();
-  renamed.labelDefs[0].name = 'Backlog';
+  const own = model.emptyState();
+  model.addLabel(own, 'Backlog');
+  assert.equal(model.hasContent(own), true, 'a label made here');
+  assert.equal(model.hasContent(model.normalize({ v: 2, labelDefs: model.DEFAULT_LABELS })), false, 'the default labels of an earlier version nobody used: nothing made');
+  const renamed = model.normalize({ v: 2, labelDefs: model.DEFAULT_LABELS.map((l) => ({ ...l, name: l.id === 'todo' ? 'Backlog' : l.name })) });
+  assert.deepEqual(renamed.labelDefs.map((l) => l.name), ['Backlog'], 'one of them renamed: kept');
   assert.equal(model.hasContent(renamed), true);
   assert.equal(model.hasContent(model.normalize(JSON.parse(JSON.stringify(model.emptyState())))), false, 'a stored empty state stays empty');
 });

@@ -61,13 +61,20 @@ export interface TreeState {
   labelDefs: LabelDef[];
   /** folderId (or OLDER_KEY, HIDDEN_KEY) → collapsed in the tree; missing = folders open, "Older" and "Hidden" closed */
   collapsed: Record<string, boolean>;
+  /**
+   * The default labels this state had untouched and unused were removed (0.16, once — see
+   * normalize). A state made since then starts without any.
+   */
+  defaultLabelsPruned: true;
 }
 
 /**
- * Board columns. Only the stages where something is happening get a colour: "To do" keeps the
- * normal text colour and "Done" is dimmed (like a struck-through card), so they do not compete with
- * the status icons — orange (waiting for you) and green (finished, not seen) are left out on purpose.
- * src/test/icons.test.ts checks that these colours stay apart, also for colour blindness.
+ * The board columns every tree started with before 0.16 (now it starts without labels): kept to
+ * remove them where nobody used or changed them (normalize), and for the row menu's one-click items
+ * of those a tree still has. Only the stages where something is happening got a colour: "To do"
+ * keeps the normal text colour and "Done" is dimmed (like a struck-through card), so they do not
+ * compete with the status icons — orange (waiting for you) and green (finished, not seen) are left
+ * out on purpose. src/test/icons.test.ts checks that these colours stay apart, also for colour blindness.
  */
 export const DEFAULT_LABELS: LabelDef[] = [
   { id: 'todo', name: 'To do', color: null },
@@ -79,13 +86,21 @@ export const DEFAULT_LABELS: LabelDef[] = [
 
 /**
  * The row menu's "Label" submenu (package.json, fixed when the extension is built): which default
- * labels it lists — those that still exist under their default name — and whether any other label
- * is there for "Other Label…".
+ * labels it lists in one click — those a tree still has under their default name — and how it
+ * offers the others: "Other Label…" below those items, "Choose Label…" (the whole list) when none
+ * of them is there; neither when there is no label at all.
  */
-export function labelMenu(defs: readonly LabelDef[]): { shown: Record<string, boolean>; other: boolean } {
+export function labelMenu(defs: readonly LabelDef[]): { shown: Record<string, boolean>; other: boolean; choose: boolean } {
   const isDefault = (l: LabelDef) => DEFAULT_LABELS.some((d) => d.id === l.id && d.name === l.name);
   const shown = Object.fromEntries(DEFAULT_LABELS.map((d) => [d.id, defs.some((l) => l.id === d.id && l.name === d.name)]));
-  return { shown, other: defs.some((l) => !isDefault(l)) };
+  const anyShown = Object.values(shown).some(Boolean);
+  const others = defs.some((l) => !isDefault(l));
+  return { shown, other: anyShown && others, choose: !anyShown && others };
+}
+
+/** A default label as every tree got it: its id, name and colour unchanged. */
+function untouchedDefault(l: LabelDef): boolean {
+  return DEFAULT_LABELS.some((d) => d.id === l.id && d.name === l.name && d.color === l.color);
 }
 
 /** New labels get the first free colour in this order — status hues (orange, green) last. */
@@ -110,12 +125,14 @@ const V1_DEFAULTS: Record<string, [string, string]> = {
 };
 
 export function emptyState(): TreeState {
-  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, unread: {}, hidden: {}, labelDefs: DEFAULT_LABELS.map((l) => ({ ...l })), collapsed: {} };
+  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, unread: {}, hidden: {}, labelDefs: [], collapsed: {}, defaultLabelsPruned: true };
 }
 
 /**
- * Whether the user made anything here: folders, sessions placed, labelled or hidden, labels changed
- * ("seen", "unread" and collapsed rows do not count).
+ * Whether the user made anything here: folders, sessions placed, labelled or hidden, labels
+ * ("seen", "unread" and collapsed rows do not count). A tree starts without labels, and normalize
+ * removes the defaults of older versions that nobody used or changed: any label left was made,
+ * changed or used here.
  */
 export function hasContent(s: TreeState): boolean {
   return (
@@ -123,11 +140,20 @@ export function hasContent(s: TreeState): boolean {
     Object.keys(s.placement).length > 0 ||
     Object.keys(s.labels).length > 0 ||
     Object.keys(s.hidden).length > 0 ||
-    JSON.stringify(s.labelDefs) !== JSON.stringify(DEFAULT_LABELS)
+    s.labelDefs.length > 0
   );
 }
 
 const isObj = (x: unknown): x is Record<string, any> => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+/**
+ * Was this stored before 0.16, so normalize removes its untouched, unused default labels? The store
+ * writes it back at once then: the removal happens once, not on each load — a default label kept
+ * because a session had it stays when that session gets another label later.
+ */
+export function prunesDefaultLabels(raw: unknown): boolean {
+  return isObj(raw) && raw.defaultLabelsPruned !== true;
+}
 
 /** Defensive load of whatever was stored before. */
 export function normalize(raw: unknown): TreeState {
@@ -172,13 +198,31 @@ export function normalize(raw: unknown): TreeState {
     // 0.1–0.4 had no "In review" column
     const progress = defs.findIndex((d) => d.id === 'progress');
     if (v1 && progress >= 0 && !defs.some((d) => d.id === 'review')) defs.splice(progress + 1, 0, { ...DEFAULT_LABELS.find((d) => d.id === 'review')! });
-    if (defs.length) s.labelDefs = defs;
+    s.labelDefs = defs;
   }
+  // Before 0.16 a state without labels (none stored, or all deleted) got the defaults back on load:
+  // its sessions may still have one of them.
+  const pruning = prunesDefaultLabels(raw);
+  if (pruning && !s.labelDefs.length) s.labelDefs = DEFAULT_LABELS.map((l) => ({ ...l }));
   if (isObj(raw.collapsed)) {
     for (const [k, v] of Object.entries(raw.collapsed)) if (typeof v === 'boolean' && (k === OLDER_KEY || k === HIDDEN_KEY || s.folders[k])) s.collapsed[k] = v;
   }
   for (const [sid, fid] of Object.entries(s.placement)) if (!s.folders[fid]) delete s.placement[sid];
   for (const [sid, lid] of Object.entries(s.labels)) if (!s.labelDefs.some((l) => l.id === lid)) delete s.labels[sid];
+  // 0.16: a tree starts without labels. A state of an earlier version loses the default labels it has
+  // untouched (id, name and colour as they came, also those converted from 0.1–0.4 above) and unused
+  // (no session has one); one in use, renamed or recoloured stays. Once: the result is marked.
+  //
+  // A field of its own marks it, not v: 3. Versions before 0.16 take any v other than 2 for a state
+  // of 0.1–0.4 (they would put "In review" back and read colours as git ones), while they drop a field
+  // they do not know when they write a state back — in a downgrade, in the copy an earlier id keeps
+  // for a later one (core/carry), in the state another window publishes (core/projects). Such a state
+  // comes back here unmarked and is pruned again: what that version did is read as it is, and the
+  // defaults it puts back into a list left empty (as it always did) go again unless used by then.
+  if (pruning) {
+    const used = new Set(Object.values(s.labels));
+    s.labelDefs = s.labelDefs.filter((l) => used.has(l.id) || !untouchedDefault(l));
+  }
   return s;
 }
 

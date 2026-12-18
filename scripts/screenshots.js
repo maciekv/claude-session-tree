@@ -175,13 +175,21 @@ const layout = {
     'Speed up product search': 'search',
     'Reindex job retries': 'indexing',
   },
+  // labels made by the user (a new tree starts without any)
+  labelDefs: [
+    { id: 'l-todo', name: 'To do', color: null },
+    { id: 'l-progress', name: 'In progress', color: 'blue' },
+    { id: 'l-review', name: 'In review', color: 'pink' },
+    { id: 'l-testing', name: 'Testing', color: 'yellow' },
+    { id: 'l-done', name: 'Done', color: 'gray' },
+  ],
   labels: {
-    'Add Apple Pay to checkout': 'progress',
-    'Fix rounding in order totals': 'review',
-    'Speed up product search': 'testing',
-    'Reindex job retries': 'progress',
-    'Upgrade to Node 22': 'todo',
-    'Update the API docs': 'done',
+    'Add Apple Pay to checkout': 'l-progress',
+    'Fix rounding in order totals': 'l-review',
+    'Speed up product search': 'l-testing',
+    'Reindex job retries': 'l-progress',
+    'Upgrade to Node 22': 'l-todo',
+    'Update the API docs': 'l-done',
   },
   seen: ['Update the API docs'],
   sessions: sessions.length,
@@ -501,7 +509,7 @@ async function main() {
     })()`);
     const item = await until(() => box(page, '.monaco-menu .action-item', 'Label'), 'the context menu', 10_000);
     for (let i = 0; i < 3; i++) await mouse('mouseMoved', item.x + 30 + i * 3, item.y + item.height / 2);
-    await until(() => box(page, '.monaco-menu .action-item', 'In progress'), 'the Label submenu', 10_000);
+    await until(() => box(page, '.monaco-menu .action-item', 'Choose Label'), 'the Label submenu', 10_000);
     await sleep(700);
     {
       const menus = await page.evaluate(`(() => {

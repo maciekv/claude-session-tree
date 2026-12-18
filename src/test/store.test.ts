@@ -357,6 +357,7 @@ test('store: folders and labels move from the .vsix id to the Marketplace id', (
   const work = 'f-work';
   a.state.folders[work] = { name: 'Work', parent: null };
   a.state.placement[SID] = work;
+  a.state.labelDefs.push({ id: 'progress', name: 'In progress', color: 'blue' }); // a default label of 0.14 it kept
   a.state.labels[SID] = 'progress';
   a.persist();
   a.dispose(); // a pending copy is written when the window closes
@@ -425,6 +426,30 @@ test('store: a tree of its own is never replaced, and an empty one waits for the
   assert.deepEqual(Object.keys(c.state.folders), ['m']);
   assert.equal(mine.mem.get('sessionTree.carried.v1'), 'own');
   c.dispose();
+});
+
+test('store: a tree stored before 0.16 loses its unused default labels once — written back at once', () => {
+  setup();
+  const hash = fs.mkdtempSync(path.join(os.tmpdir(), 'st-ws-'));
+  const mem = new Map<string, unknown>([['sessionTree.state.v1', { v: 2, labels: { [SID]: 'done' }, labelDefs: model.DEFAULT_LABELS }]]);
+  const s = new SessionStore(carryCtx(hash, NEW_ID, mem).ctx as any);
+  assert.deepEqual(s.state.labelDefs.map((l) => l.id), ['done'], 'the one a session has stays');
+  const stored = mem.get('sessionTree.state.v1') as model.TreeState;
+  assert.deepEqual([stored.labelDefs.map((l) => l.id), stored.defaultLabelsPruned], [['done'], true], 'written back, marked');
+  // its session gets another label later: "Done" stays
+  model.setLabel(s.state, SID, null);
+  s.persist();
+  s.dispose();
+  const t = new SessionStore(carryCtx(hash, NEW_ID, mem).ctx as any);
+  assert.deepEqual(t.state.labelDefs.map((l) => l.id), ['done'], 'not removed on a later load');
+  t.dispose();
+  // a tree of this version: nothing written on load
+  let writes = 0;
+  const fresh = carryCtx(hash, NEW_ID, new Map([['sessionTree.state.v1', JSON.parse(JSON.stringify(model.emptyState()))]]));
+  const update = fresh.ctx.workspaceState.update;
+  fresh.ctx.workspaceState.update = (k: string, v: unknown) => (writes++, update(k, v));
+  new SessionStore(fresh.ctx as any).dispose();
+  assert.equal(writes, 0);
 });
 
 test('store: no workspace storage (no folder open) → no copy, nothing carried', () => {
@@ -647,6 +672,7 @@ test('store, all projects: another project with a published file — its folders
   const state = model.emptyState();
   state.folders.fb = { name: 'Backlog', parent: null };
   state.placement[OTHER(3)] = 'fb';
+  state.labelDefs = model.DEFAULT_LABELS.map((l) => ({ ...l }));
   model.setLabel(state, OTHER(1), 'review');
   state.seen[OTHER(4)] = e.now;
   e.published.push({ v: 1, key: `f:${cwd}`, name: 'billing-service', folders: [`file://${cwd}`], paths: [cwd], dirs: [path.basename(dir)], state, at: 1, open: false });
@@ -966,7 +992,8 @@ test('store: Hide Session — counted nowhere, folder and label kept; Unhide bri
   const s = e.store();
   s.state.folders.fw = { name: 'Work', parent: null };
   s.state.placement[SID] = 'fw';
-  model.setLabel(s.state, SID, 'review');
+  model.addLabel(s.state, 'In review');
+  model.setLabel(s.state, SID, s.state.labelDefs[0].id);
   s.refresh();
   assert.deepEqual(s.counts(), { running: 0, waiting: 1, done: 1 });
   let fired = 0;
@@ -981,7 +1008,7 @@ test('store: Hide Session — counted nowhere, folder and label kept; Unhide bri
   assert.deepEqual(attentionOrder(s.counted()), [SID2], 'not in the ⌥⌘J queue');
   assert.ok(s.shown().some((v) => v.id === SID), 'still shown (its row keeps its time badge)');
   assert.equal(s.get(SID)?.folderId, 'fw', 'its folder is kept');
-  assert.equal(s.get(SID)?.label?.id, 'review', 'its label too');
+  assert.equal(s.get(SID)?.label?.name, 'In review', 'its label too');
   assert.equal(model.hasContent(s.state), true);
   s.refresh();
   assert.equal(fired, 1, 'no change on a refresh');

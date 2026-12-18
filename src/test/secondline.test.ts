@@ -288,7 +288,7 @@ test('second line: the setting is off by default; "…" → View shows Show or H
   for (const m of c.menus['view/item/context'] as Entry[]) assert.ok(!/viewItem == line/.test(m.when ?? ''), m.command);
 });
 
-test('labels: the row menu\'s "Label" submenu lists the default labels by their names, then the rest', () => {
+test('labels: the row menu\'s "Label" submenu lists the default labels a tree still has by their names, then the rest', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pkg = require('../../package.json');
   const c = pkg.contributes;
@@ -304,8 +304,9 @@ test('labels: the row menu\'s "Label" submenu lists the default labels by their 
     list.filter((m) => m.group?.startsWith('1_')).map((m) => [titles[m.command!], m.when]),
     model.DEFAULT_LABELS.map((d) => [d.name, `sessionTree.label.${d.id}`]),
   );
-  assert.deepEqual(list.filter((m) => !m.group?.startsWith('1_')).map((m) => titles[m.command!]), ['Other Label…', 'No Label', 'New Label…', 'Manage Labels…']);
+  assert.deepEqual(list.filter((m) => !m.group?.startsWith('1_')).map((m) => titles[m.command!]), ['Other Label…', 'Choose Label…', 'No Label', 'New Label…', 'Manage Labels…']);
   assert.equal(list.find((m) => m.command === 'sessionTree.label.other')?.when, 'sessionTree.label.other', 'only with labels the menu does not list');
+  assert.equal(list.find((m) => m.command === 'sessionTree.label.choose')?.when, 'sessionTree.label.choose', 'only with labels, and none of those one-click items');
   for (const m of list) if (m.command !== 'sessionTree.manageLabels') assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === m.command)?.when, 'false', `${m.command}: needs a row`);
 });
 

@@ -281,7 +281,13 @@ export async function run(): Promise<void> {
     assert.deepEqual(provider.getParent({ kind: 'session', id: b.id }), { kind: 'folder', id: sub });
     step('folders + drag & drop');
 
-    // labels
+    // labels: a new tree starts without any; then as in a tree that kept the defaults of earlier versions
+    assert.deepEqual(store.state.labelDefs, [], 'no default labels');
+    assert.equal(store.state.defaultLabelsPruned, true);
+    assert.deepEqual(model.labelMenu(store.state.labelDefs), { shown: { todo: false, progress: false, review: false, testing: false, done: false }, other: false, choose: false });
+    assert.equal(model.hasContent(store.state), true, 'folders');
+    store.state.labelDefs = model.DEFAULT_LABELS.map((l) => ({ ...l }));
+    store.commit();
     model.setLabel(store.state, b.id, 'testing');
     store.commit();
     assert.equal(store.get(b.id)?.label?.name, 'Testing');
@@ -293,7 +299,7 @@ export async function run(): Promise<void> {
     assert.equal(decorations.provideFileDecoration(sessionUri(b.id))?.color, undefined, '"To do" keeps the normal text colour');
     model.setLabel(store.state, b.id, 'testing');
     store.commit();
-    step('labels');
+    step('labels: none in a new tree; a label colours the title');
 
     // the row menu's "Label" submenu: a default label in one click, "No Label"; every selected session
     {
@@ -302,7 +308,7 @@ export async function run(): Promise<void> {
       const aNode = provider.sessionNode(aId);
       const labelsBefore = { ...store.state.labels };
       const defsBefore = store.state.labelDefs.map((l) => ({ ...l }));
-      for (const cmd of ['sessionTree.label.todo', 'sessionTree.label.progress', 'sessionTree.label.review', 'sessionTree.label.testing', 'sessionTree.label.done', 'sessionTree.label.other', 'sessionTree.label.clear', 'sessionTree.label.new']) {
+      for (const cmd of ['sessionTree.label.todo', 'sessionTree.label.progress', 'sessionTree.label.review', 'sessionTree.label.testing', 'sessionTree.label.done', 'sessionTree.label.other', 'sessionTree.label.choose', 'sessionTree.label.clear', 'sessionTree.label.new']) {
         assert.ok(cmds.includes(cmd), `command ${cmd}`);
       }
       await vscode.commands.executeCommand('sessionTree.label.review', bNode);

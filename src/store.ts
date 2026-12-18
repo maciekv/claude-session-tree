@@ -193,7 +193,11 @@ export class SessionStore implements vscode.Disposable {
     /** The other windows' projects (sessionTree.showAllProjects). */
     private readonly projects?: ProjectSource,
   ) {
-    this.state = model.normalize(ctx.workspaceState.get(STATE_KEY));
+    const stored = ctx.workspaceState.get(STATE_KEY);
+    this.state = model.normalize(stored);
+    // stored by a version before 0.16: its unused default labels were removed — written back at
+    // once, so that happens only once (see model.normalize)
+    if (model.prunesDefaultLabels(stored)) void ctx.workspaceState.update(STATE_KEY, this.state);
     this.carryDone = !!ctx.workspaceState.get(CARRIED_KEY) || model.hasContent(this.state);
     if (this.carryDone && !ctx.workspaceState.get(CARRIED_KEY)) void ctx.workspaceState.update(CARRIED_KEY, 'own');
     // No tree here yet under this id: the folders and labels an earlier id (a .vsix) left. Checked
