@@ -9,10 +9,12 @@
  *   Monitor — a call moved to the background later has no such input) and its tool result, whose
  *   top-level toolUseResult says it went to the background: backgroundTaskId (Bash), taskId
  *   (Monitor), status "async_launched" with agentId (Agent) or taskId (Workflow). An error is no start;
- * - an end: a user line with origin.kind "task-notification" whose text holds <task-notification>
- *   with <tool-use-id> and / or <task-id> and a <status> (completed, failed, stopped, killed) — a
- *   monitor's events come the same way, without a status: it goes on; or a TaskStop call (input
- *   task_id) whose result is no error.
+ * - an end: Claude Code's task notification — <task-notification> with <tool-use-id> and / or
+ *   <task-id> and a <status> (completed, failed, stopped, killed); a monitor's events come the same
+ *   way, without a status: it goes on. It is queued first (a "queue-operation" line, "enqueue", the
+ *   notification as its content), then handed to Claude as a user line with origin.kind
+ *   "task-notification" — or, while Claude works, as an "attachment" line of a queued command with
+ *   that origin. Or a TaskStop call (input task_id) whose result is no error.
  * When its process ends, Claude Code writes nothing: see core/registry.ts.
  */
 import * as fs from 'fs';
@@ -44,6 +46,11 @@ export interface TaskScan {
   calls: Map<string, Call>;
   /** Started in the background and not ended, by tool call id. */
   running: Map<string, BackgroundTask>;
+  /**
+   * Tool call ids and task ids of ended tasks (a few): Claude Code may queue the notification of a task
+   * that ends at once before it writes the tool result that started it.
+   */
+  ended: Set<string>;
 }
 
 interface Call {
@@ -55,11 +62,12 @@ interface Call {
   at: number;
 }
 
-export const newTaskScan = (): TaskScan => ({ offset: 0, midLine: false, calls: new Map(), running: new Map() });
+export const newTaskScan = (): TaskScan => ({ offset: 0, midLine: false, calls: new Map(), running: new Map(), ended: new Set() });
 
 /** Bounds (a long session makes many calls; a runaway one could start many tasks). */
 const MAX_CALLS = 200;
 const MAX_RUNNING = 50;
+const MAX_ENDED = 200;
 /** Ids as they go into row ids and URIs (tool_use ids, task ids, agent ids). */
 const ID = /^[0-9A-Za-z_-]{1,100}$/;
 const TOOLS = new Set<string>(['Bash', 'Agent', 'Workflow', 'Monitor']);
@@ -86,9 +94,27 @@ function textOf(o: any): string {
   return Array.isArray(c) ? c.filter((b: any) => b && b.type === 'text' && typeof b.text === 'string').map((b: any) => b.text).join('\n') : '';
 }
 
+/**
+ * The text of a task notification Claude Code wrote, in any of its forms (see the top); undefined
+ * for any other line. Only Claude Code's own: a prompt of yours that quotes one is none.
+ */
+function notificationText(o: any): string | undefined {
+  const fromClaudeCode = (x: any) => x?.origin?.kind === 'task-notification';
+  if (o.type === 'user' && fromClaudeCode(o)) return textOf(o);
+  if (o.type === 'attachment' && isObj(o.attachment) && fromClaudeCode(o.attachment) && typeof o.attachment.prompt === 'string') return o.attachment.prompt;
+  // a queued one has no origin: only one that is nothing but notifications
+  if (o.type === 'queue-operation' && o.operation === 'enqueue' && typeof o.content === 'string' && o.content.trimStart().startsWith('<task-notification>')) return o.content;
+  return undefined;
+}
+
 function end(scan: TaskScan, by: { id?: string; taskId?: string }): void {
   if (by.id) scan.running.delete(by.id);
   if (by.taskId) for (const [k, t] of scan.running) if (t.taskId === by.taskId) scan.running.delete(k);
+  for (const x of [by.id, by.taskId]) {
+    if (!x) continue;
+    scan.ended.add(x);
+    if (scan.ended.size > MAX_ENDED) scan.ended.delete(scan.ended.values().next().value!);
+  }
 }
 
 /**
@@ -129,16 +155,17 @@ export function scanTaskLines(lines: Iterable<string>, scan: TaskScan, now = Dat
       }
       continue;
     }
-    if (o.type !== 'user') continue;
-    if (notified && o.origin?.kind === 'task-notification') {
+    const note = notified ? notificationText(o) : undefined;
+    if (note !== undefined) {
       // one line may hold more than one; a monitor's event has no status: it goes on
-      for (const m of textOf(o).matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+      for (const m of note.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
         const body = m[1];
         if (!/<status>[a-z_]{1,20}<\/status>/.test(body)) continue;
         end(scan, { id: /<tool-use-id>([0-9A-Za-z_-]{1,100})<\/tool-use-id>/.exec(body)?.[1], taskId: /<task-id>([0-9A-Za-z_-]{1,100})<\/task-id>/.exec(body)?.[1] });
       }
       continue;
     }
+    if (o.type !== 'user') continue;
     const results = blocks.filter((b) => b.type === 'tool_result' && typeof b.tool_use_id === 'string');
     for (const r of results) {
       const c = scan.calls.get(r.tool_use_id);
@@ -152,7 +179,7 @@ export function scanTaskLines(lines: Iterable<string>, scan: TaskScan, now = Dat
       // the line's toolUseResult belongs to its one result
       const res = results.length === 1 && isObj(o.toolUseResult) ? o.toolUseResult : undefined;
       const taskId = res && backgroundId(c.tool, res);
-      if (!taskId) continue;
+      if (!taskId || scan.ended.has(r.tool_use_id) || scan.ended.has(taskId)) continue; // in front, or over already
       scan.running.set(r.tool_use_id, {
         id: r.tool_use_id,
         taskId,

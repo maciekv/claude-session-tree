@@ -48,6 +48,22 @@ test('tasks: a shell command started in the background runs until a notification
   assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), ...bashStarted('toolu_2', 'b2'), notification('<task-id>b1</task-id><status>completed</status>')])), ['toolu_2']);
 });
 
+test('tasks: the notification as Claude Code queues it, and as it hands it over while Claude works', () => {
+  const body = '<task-notification><task-id>b1</task-id><tool-use-id>toolu_1</tool-use-id><output-file>/x</output-file><status>completed</status><summary>s</summary></task-notification>';
+  const queued = (operation: string, content: string) => JSON.stringify({ type: 'queue-operation', operation, timestamp: ts(T0 + 5000), sessionId: 's', content });
+  const attached = (origin: unknown) =>
+    JSON.stringify({ type: 'attachment', timestamp: ts(T0 + 6000), attachment: { type: 'queued_command', prompt: body, commandMode: 'task-notification', ...(origin ? { origin } : {}) } });
+  assert.deepEqual(scan([...bashStarted('toolu_1', 'b1'), queued('enqueue', body)]), [], 'queued');
+  assert.deepEqual(scan([...bashStarted('toolu_1', 'b1'), attached({ kind: 'task-notification', producer: 'session-task' })]), [], 'handed over as an attachment');
+  // not Claude Code's: a prompt of yours queued while Claude works, an attachment of another origin
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), queued('enqueue', `Look at this: ${body}`)])), ['toolu_1']);
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), attached(undefined)])), ['toolu_1']);
+  assert.deepEqual(ids(scan([...bashStarted('toolu_1', 'b1'), queued('remove', '<task-notification><task-id>b9</task-id><status>completed</status></task-notification>')])), ['toolu_1'], 'only an enqueue');
+  // a task that ends at once: its notification may be queued before the result that started it
+  const [callLine, resultLine] = bashStarted('toolu_1', 'b1');
+  assert.deepEqual(scan([callLine, queued('enqueue', body), resultLine]), []);
+});
+
 test('tasks: only what the tool result says went to the background — not an error, not a command run in front', () => {
   assert.deepEqual(scan([call('toolu_1', 'Bash', { command: 'npm run dev', run_in_background: true }), result('toolu_1', 'Error: command not allowed', T0 + 1000, true)]), [], 'an error');
   assert.deepEqual(scan([call('toolu_1', 'Bash', { command: 'ls', description: 'List' }), result('toolu_1', { stdout: 'a', stderr: '', interrupted: false })]), [], 'in front');
