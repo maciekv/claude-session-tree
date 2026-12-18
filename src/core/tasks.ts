@@ -11,7 +11,9 @@
  *   (Monitor), status "async_launched" with agentId (Agent) or taskId (Workflow). An error is no start;
  * - an end: Claude Code's task notification — <task-notification> with <tool-use-id> and / or
  *   <task-id> and a <status> (completed, failed, stopped, killed); a monitor's events come the same
- *   way, without a status: it goes on. It is queued first (a "queue-operation" line, "enqueue", the
+ *   way, without a status: it goes on — but the one that says it stopped, timed out or expired
+ *   ("[Monitor expired after 30m …]") has none either, and a monitor that is not persistent ends at
+ *   its timeout anyway (its tool result says how long: timeoutMs). It is queued first (a "queue-operation" line, "enqueue", the
  *   notification as its content), then handed to Claude as a user line with origin.kind
  *   "task-notification" — or, while Claude works, as an "attachment" line of a queued command with
  *   that origin. Or a TaskStop call (input task_id) whose result is no error.
@@ -34,6 +36,8 @@ export interface BackgroundTask {
   program?: string;
   /** When it went to the background (its tool result). */
   startedAt: number;
+  /** A monitor that is not persistent: Claude Code ends it at its timeout (with a margin) — also when the notice of that is missed. */
+  expiresAt?: number;
 }
 
 /** What is known about one transcript, read up to `offset`. */
@@ -68,6 +72,10 @@ export const newTaskScan = (): TaskScan => ({ offset: 0, midLine: false, calls: 
 const MAX_CALLS = 200;
 const MAX_RUNNING = 50;
 const MAX_ENDED = 200;
+/** A monitor that is not persistent counts this long after its timeout at most (Claude Code ends it then). */
+export const MONITOR_GRACE_MS = 60_000;
+/** The event of a monitor's notification that says it is over (it has no <status>). */
+const MONITOR_OVER = /<event>\s*\[Monitor (?:stopped|timed out|expired)\b/;
 /** Ids as they go into row ids and URIs (tool_use ids, task ids, agent ids). */
 const ID = /^[0-9A-Za-z_-]{1,100}$/;
 const TOOLS = new Set<string>(['Bash', 'Agent', 'Workflow', 'Monitor']);
@@ -159,10 +167,11 @@ export function scanTaskLines(lines: Iterable<string>, scan: TaskScan, now = Dat
     }
     const note = notified ? notificationText(o) : undefined;
     if (note !== undefined) {
-      // one line may hold more than one; a monitor's event has no status: it goes on
+      // one line may hold more than one; a monitor's event has no status: it goes on, unless it says
+      // the monitor stopped, timed out or expired
       for (const m of note.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
         const body = m[1];
-        if (!/<status>[a-z_]{1,20}<\/status>/.test(body)) continue;
+        if (!/<status>[a-z_]{1,20}<\/status>/.test(body) && !MONITOR_OVER.test(body)) continue;
         end(scan, { id: /<tool-use-id>([0-9A-Za-z_-]{1,100})<\/tool-use-id>/.exec(body)?.[1], taskId: /<task-id>([0-9A-Za-z_-]{1,100})<\/task-id>/.exec(body)?.[1] });
       }
       continue;
@@ -182,13 +191,16 @@ export function scanTaskLines(lines: Iterable<string>, scan: TaskScan, now = Dat
       const res = results.length === 1 && isObj(o.toolUseResult) ? o.toolUseResult : undefined;
       const taskId = res && backgroundId(c.tool, res);
       if (!taskId || scan.ended.has(r.tool_use_id) || scan.ended.has(taskId)) continue; // in front, or over already
+      const startedAt = at > 0 ? at : c.at > 0 ? c.at : now;
+      const timeout = c.tool === 'Monitor' && res.persistent !== true && typeof res.timeoutMs === 'number' && res.timeoutMs > 0 ? res.timeoutMs : undefined;
       scan.running.set(r.tool_use_id, {
         id: r.tool_use_id,
         taskId,
         tool: c.tool,
         ...(c.description ? { description: c.description } : {}),
         ...(c.program ? { program: c.program } : {}),
-        startedAt: at > 0 ? at : c.at > 0 ? c.at : now,
+        startedAt,
+        ...(timeout !== undefined ? { expiresAt: startedAt + timeout + MONITOR_GRACE_MS } : {}),
       });
       if (scan.running.size > MAX_RUNNING) scan.running.delete(scan.running.keys().next().value!);
     }
@@ -248,6 +260,8 @@ export class TaskTracker {
       this.scans.set(file, s);
     }
     if (size > s.offset) readAdded(file, s, size, now);
+    // a monitor past its timeout: Claude Code ended it (also when its notice was missed)
+    for (const [k, t] of s.running) if (t.expiresAt !== undefined && t.expiresAt <= now) end(s, { id: k });
     return [...s.running.values()];
   }
 

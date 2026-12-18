@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { pidAlive, ProcessRegistry } from '../core/registry';
-import { newTaskScan, scanTaskLines, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
+import { MONITOR_GRACE_MS, newTaskScan, scanTaskLines, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
 
 const T0 = Date.parse('2026-12-18T10:00:00.000Z');
 const ts = (at: number) => new Date(at).toISOString();
@@ -94,6 +94,31 @@ test('tasks: agents, workflows and monitors in the background', () => {
   assert.deepEqual(scan([call('toolu_w', 'Workflow', { script: 'x' }), result('toolu_w', 'Error: bad script', T0 + 1000, true)]), []);
   const mon = scan([call('toolu_m', 'Monitor', { command: 'tail -f log', description: 'Watch the log', timeout_ms: 1000 }), result('toolu_m', { taskId: 'm1', persistent: false, timeoutMs: 1000 })]);
   assert.deepEqual(mon.map((t) => [t.tool, t.taskId, t.description]), [['Monitor', 'm1', 'Watch the log']]);
+});
+
+test('tasks: a monitor ends with the notice that it expired, timed out or stopped (no status), and at its timeout anyway', () => {
+  const monitor = (res: Record<string, unknown>) => [
+    call('toolu_m', 'Monitor', { command: 'tail -f log', description: 'Watch the log', timeout_ms: 1_800_000 }),
+    result('toolu_m', { taskId: 'm1', ...res }),
+  ];
+  const [t] = scan(monitor({ persistent: false, timeoutMs: 1_800_000 }));
+  assert.equal(t.expiresAt, T0 + 1000 + 1_800_000 + MONITOR_GRACE_MS, 'its timeout, with a margin');
+  assert.equal(scan(monitor({ persistent: true, timeoutMs: 1_800_000 }))[0].expiresAt, undefined, 'a persistent one has none');
+  assert.equal(scan(monitor({}))[0].expiresAt, undefined, 'no timeout given');
+  const event = (text: string) => notification(`<task-id>m1</task-id><summary>s</summary><event>${text}</event>`);
+  for (const over of ['[Monitor expired after 30m with 2 events delivered. Re-arm it if you still need the watch.]', '[Monitor timed out — re-arm if needed.]', '[Monitor stopped]']) {
+    assert.deepEqual(scan([...monitor({ persistent: false, timeoutMs: 1_800_000 }), event(over)]), [], over);
+  }
+  assert.deepEqual(ids(scan([...monitor({ persistent: false, timeoutMs: 1_800_000 }), event('ERROR: disk full')])), ['toolu_m'], 'an event of what it watches: it goes on');
+  assert.deepEqual(ids(scan([...monitor({ persistent: false, timeoutMs: 1_800_000 }), event('the [Monitor expired] text in a log line')])), ['toolu_m'], 'only the notice itself');
+  // the notice missed (or worded otherwise): gone once its time is up
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-tasks-'));
+  const file = path.join(dir, 's.jsonl');
+  fs.writeFileSync(file, monitor({ persistent: false, timeoutMs: 60_000 }).join('\n') + '\n');
+  const tracker = new TaskTracker();
+  assert.deepEqual(ids(tracker.read(file, T0 + 60_000)!), ['toolu_m']);
+  assert.deepEqual(ids(tracker.read(file, T0 + 1000 + 60_000 + MONITOR_GRACE_MS - 1)!), ['toolu_m']);
+  assert.deepEqual(tracker.read(file, T0 + 1000 + 60_000 + MONITOR_GRACE_MS), []);
 });
 
 test('tasks: what a row says — a description, else the program, never the command; nothing of it without showSessionActivity', () => {
