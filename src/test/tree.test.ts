@@ -105,7 +105,7 @@ const load = (Module as any)._load;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SessionStore, SORT_WINDOW_MS } = require('../store') as typeof import('../store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { SessionTreeProvider, sessionContext } = require('../tree') as typeof import('../tree');
+const { rowOfSession, SessionTreeProvider, sessionContext } = require('../tree') as typeof import('../tree');
 type Node = import('../tree').Node;
 
 const DAY = 24 * 3600_000;
@@ -438,4 +438,20 @@ test('tree: a task started in the background — a row under its quiet session (
   store.refresh();
   assert.deepEqual(tree.getChildren(row), []);
   assert.doesNotMatch(tip(row), /in the background/);
+});
+
+test('tree: the rows of a session — its own, its sub-agents\', tasks\' and second lines (a tab coming to the front leaves such a selection)', () => {
+  const S = IDLE;
+  const own: Node[] = [
+    { kind: 'session', id: S },
+    { kind: 'agent', sessionId: S, id: 'a1' },
+    { kind: 'agent', sessionId: S, id: 'toolu_bg1' },
+    { kind: 'line', sessionId: S },
+    { kind: 'aline', sessionId: S, id: 'a1' },
+    { kind: 'xsession', project: 'p', id: S },
+    { kind: 'xagent', project: 'p', sessionId: S, id: 'a1' },
+  ];
+  for (const n of own) assert.equal(rowOfSession(n, S), true, n.kind);
+  const others: Node[] = [{ kind: 'session', id: DONE }, { kind: 'agent', sessionId: DONE, id: 'a1' }, { kind: 'folder', id: S }, { kind: 'older' }, { kind: 'hidden' }, { kind: 'project', key: S }];
+  for (const n of others) assert.equal(rowOfSession(n, S), false, n.kind);
 });

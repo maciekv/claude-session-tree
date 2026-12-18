@@ -109,6 +109,15 @@ export function sessionContext(v: { status: Status; hidden?: boolean } | undefin
   }
 }
 
+/**
+ * Is the row this session's, or one of its rows (sub-agents, background tasks, second lines)? A
+ * click on any of them opens the session: its tab coming to the front leaves such a selection as it is.
+ */
+export function rowOfSession(n: Node, sessionId: string): boolean {
+  if (n.kind === 'session' || n.kind === 'xsession') return n.id === sessionId;
+  return 'sessionId' in n && n.sessionId === sessionId;
+}
+
 /** Sessions by their last activity (in 10-minute windows, so they do not swap on every event), then by title. */
 const bySortOrder = (a: SessionView, b: SessionView): number =>
   Math.floor(b.lastActivity / SORT_WINDOW_MS) - Math.floor(a.lastActivity / SORT_WINDOW_MS) ||

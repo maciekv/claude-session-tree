@@ -13,7 +13,7 @@ import { ViewStateStore } from './core/viewstate';
 import { checkSetup, SetupReport } from './diagnostics';
 import { ProjectHub } from './projects';
 import { SessionStore } from './store';
-import { agentLineSetting, allProjectsSetting, escapeMd, Node, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
+import { agentLineSetting, allProjectsSetting, escapeMd, Node, rowOfSession, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
 import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
@@ -264,12 +264,13 @@ export function activate(ctx: vscode.ExtensionContext): Api {
    * follows the editor: its session's row is selected — its folder, "Older" or its project opened
    * when needed — and the focus stays in the tab. Only a session of this window's project, the only
    * one with that title and not a hidden one; nothing while the view is not visible, nor when the
-   * row is selected already (also among other rows).
+   * row is selected already (also among other rows) or one of its rows is — a click on a sub-agent,
+   * a task or a second line opens the session, and its tab comes to the front.
    */
   const revealTabSession = (label: string): void => {
     if (!view.visible || !vscode.workspace.getConfiguration('sessionTree').get<boolean>('revealActiveSession', true)) return;
     const id = model.sessionShownInTab(label, store.all());
-    if (!id || view.selection.some((n) => isSessionRow(n, id))) return;
+    if (!id || view.selection.some((n) => rowOfSession(n, id))) return;
     // as for ⌥⌘J: a redraw on its way brings this row back, not the one selected before
     reselect.selected(id, Date.now());
     selectSession(id);
