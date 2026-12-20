@@ -758,9 +758,10 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   reg('sessionTree.unpin', (node?: Node, nodes?: Node[]) => {
     if (model.unpin(store.state, sessionIds(node, nodes))) store.commit();
   });
-  reg('sessionTree.unpinAll', (node?: Node) => {
-    const n = selection(node)[0];
-    if (n?.kind === 'folder' && model.unpinFolder(store.state, n.id)) store.commit();
+  reg('sessionTree.unpinAll', (node?: Node, nodes?: Node[]) => {
+    let n = 0;
+    for (const f of selection(node, nodes)) if (f.kind === 'folder') n += model.unpinFolder(store.state, f.id);
+    if (n) store.commit();
   });
   /**
    * Alt+↑ / Alt+↓: the selected sessions one place up or down in their folder — placed by hand, as

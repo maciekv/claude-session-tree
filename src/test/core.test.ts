@@ -373,6 +373,21 @@ test('pins: sessions placed by hand come first in their folder, in their order; 
   assert.deepEqual(order(), ['B', 'D', 'C', 'E', 'A']);
 });
 
+test('pins: a pinned session the tree does not show now (hidden) keeps its place after the same session as before', () => {
+  const s = model.emptyState();
+  const order = (ids: string[]) => model.orderSessions(s.pins, ids.map((id) => ({ id })), (a, b) => a.id.localeCompare(b.id)).map((x) => x.id);
+  // all four pinned, Q first; then Q hidden (not in the order the tree shows), and N put first
+  Object.assign(s.pins, { Q: 1, W: 2, N: 3, F: 4, H: 5 });
+  model.placeAt(s, ['W', 'N', 'F'], ['N'], 'W', false);
+  assert.deepEqual(order(['Q', 'W', 'N', 'F', 'H']), ['Q', 'N', 'W', 'F', 'H'], 'Q comes back first, H after F — no two on one place');
+  assert.deepEqual(new Set(Object.values(s.pins)).size, 5);
+  // one that was after W stays after W when W moves
+  Object.assign(s.pins, { A: 1, B: 2, X: 3, C: 4 });
+  for (const id of ['Q', 'W', 'N', 'F', 'H']) delete s.pins[id];
+  model.placeAt(s, ['A', 'B', 'C'], ['B'], 'C', true);
+  assert.deepEqual(order(['A', 'B', 'X', 'C']), ['A', 'C', 'B', 'X']);
+});
+
 test('pins: one place up or down (Alt+↑ / Alt+↓), not past the ends', () => {
   const s = model.emptyState();
   const ids = ['A', 'B', 'C', 'D'];

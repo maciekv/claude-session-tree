@@ -661,7 +661,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   private folderKeys(): Map<Node, string> {
     const out = new Map<Node, string>();
     const key = (c: Record<Status, number>) => `${describeCounts(c)}\u0001${insideOf(c) ?? ''}`;
-    for (const id of Object.keys(this.store.state.folders)) out.set(this.folderNode(id), key(this.folderCounts(id)));
+    // with a pinned session (a hidden one too): "Unpin All" in its menu
+    for (const id of Object.keys(this.store.state.folders)) out.set(this.folderNode(id), `${key(this.folderCounts(id))}\u0001${this.hasPinned(id) ? 'p' : ''}`);
     if (!this.allOn) return out;
     const own = this.ownProjectNode();
     if (own) out.set(own, key(countStatuses(this.placed())));

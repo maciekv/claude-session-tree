@@ -203,6 +203,7 @@ test('projects: listed only with recent activity or something going on; shown wi
   assert.equal(shownElsewhere({ status: 'idle', lastActivity: 1, folderId: 'f1' }, cutoff), true, 'a folder shows all its sessions');
   assert.equal(shownElsewhere({ status: 'waiting', lastActivity: 1 }, cutoff), true);
   assert.equal(shownElsewhere({ status: 'idle', lastActivity: 2000 }, cutoff), true);
+  assert.equal(shownElsewhere({ status: 'idle', lastActivity: 1, pinned: true }, cutoff), true, 'a pinned one never goes under "Older"');
 });
 
 test('projects: alphabetical without case, numbers in order, a stable order for equal names', () => {

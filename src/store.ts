@@ -990,7 +990,7 @@ export class SessionStore implements vscode.Disposable {
      * later than its file time and its latest event, its status comes from its events.
      */
     const mayShow = (id: string, mtime: number, tree: model.TreeState, pub: PublishedView | undefined): boolean => {
-      if (mtime >= writtenSince || tree.placement[id] || tree.unread?.[id] !== undefined || this.agentEvents.has(id)) return true;
+      if (mtime >= writtenSince || tree.placement[id] || tree.unread?.[id] !== undefined || tree.pins?.[id] !== undefined || this.agentEvents.has(id)) return true;
       const ev = this.events.get(id);
       return !!ev && eventShows(ev, pub);
     };
@@ -1231,9 +1231,10 @@ export class SessionStore implements vscode.Disposable {
     const rows = [...this.sessions.values()].map(row).sort();
     // other projects: which ones, in which order, their folders, labels and sessions
     const others = this.othersList.map((p) =>
-      [p.key, p.name, JSON.stringify(p.state.folders), JSON.stringify(p.state.labelDefs), ...[...p.sessions.values()].map(row).sort()].join('\u0004'),
+      [p.key, p.name, JSON.stringify(p.state.folders), JSON.stringify(p.state.labelDefs), JSON.stringify(p.state.pins), ...[...p.sessions.values()].map(row).sort()].join('\u0004'),
     );
-    return `${JSON.stringify(this.state.folders)}\u0002${JSON.stringify(this.state.labelDefs)}\u0002${rows.join('\u0002')}\u0005${others.join('\u0005')}`;
+    // the pins with their places: a move within the pinned ones changes nothing else
+    return `${JSON.stringify(this.state.folders)}\u0002${JSON.stringify(this.state.labelDefs)}\u0002${JSON.stringify(this.state.pins)}\u0002${rows.join('\u0002')}\u0005${others.join('\u0005')}`;
   }
 
   persist(): void {

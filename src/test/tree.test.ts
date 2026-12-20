@@ -361,6 +361,45 @@ test('tree: sessions placed by hand — pinned at the top of their folder in you
   assert.equal(JSON.stringify(store.state.pins), before);
 });
 
+test('tree: every change of the pins redraws — a drop, a move within the pinned, Unpin, Unpin All of a folder with a hidden pinned session only', () => {
+  const { store, tree, work, item } = setup();
+  const fired: unknown[] = [];
+  tree.onDidChangeTreeData((e) => fired.push(e));
+  const redrawn = (what: string, node?: Node) => {
+    assert.ok(fired.length > 0, `${what}: the tree is told`);
+    if (node) assert.ok(fired.some((e) => e === undefined || (Array.isArray(e) && e.some((n) => JSON.stringify(n) === JSON.stringify(node)))), `${what}: that row`);
+    fired.length = 0;
+  };
+  const [a, b, c] = tree.sessionOrder(null);
+  const dt = new DataTransfer();
+  tree.handleDrag([tree.sessionNode(c)], dt as any);
+  tree.handleDrop(tree.sessionNode(a), dt as any);
+  redrawn('a drop in place');
+  model.moveBy(store.state, tree.sessionOrder(null), [a], 1);
+  store.commit();
+  assert.deepEqual(tree.sessionOrder(null).slice(0, 3), [c, b, a]);
+  redrawn('pinned ones swapped (only their places change)');
+  model.unpin(store.state, [b]);
+  store.commit();
+  redrawn('Unpin');
+  // a folder whose only pinned session is hidden: Unpin All leaves its menu
+  model.placeSession(store.state, DONE, work);
+  store.commit();
+  model.placeAt(store.state, tree.sessionOrder(work), [IN_FOLDER], DONE, false);
+  store.commit();
+  store.hide([IN_FOLDER]);
+  const folder = tree.folderNode(work);
+  assert.equal(item(folder).contextValue, 'folderPinned');
+  fired.length = 0;
+  model.unpinFolder(store.state, work);
+  store.commit();
+  redrawn('Unpin All', folder);
+  assert.equal(item(folder).contextValue, 'folder');
+  // no change: nothing told
+  store.commit();
+  assert.equal(fired.length, 0, 'a commit without a change redraws nothing');
+});
+
 test('tree: a session marked as unread looks finished — the green check, out of "Older", in its folder\'s counts, the second line', () => {
   const { store, tree, work, item, icon, ids } = setup();
   settings.showSecondLine = true;

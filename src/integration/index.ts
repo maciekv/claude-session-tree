@@ -301,8 +301,13 @@ export async function run(): Promise<void> {
       await vscode.commands.executeCommand('sessionTree.moveDown', provider.sessionNode(second));
       assert.deepEqual(order(), [first, second], 'one place down');
       assert.equal(store.get(first)?.pinned, true, 'the one above it holds its place');
-      await vscode.commands.executeCommand('sessionTree.moveUp', provider.sessionNode(second));
-      assert.deepEqual(order(), [second, first], 'one place up');
+      // as the key calls it: no argument, the selected row
+      await vscode.commands.executeCommand('sessionTree.view.focus');
+      await until(() => api.view.visible, 'the view shown');
+      await revealAfterRedraw(api.view, provider.sessionNode(second), { select: true, focus: true });
+      await until(() => api.view.selection.length === 1 && api.view.selection[0].kind === 'session' && (api.view.selection[0] as { id: string }).id === second, 'the session selected');
+      await vscode.commands.executeCommand('sessionTree.moveUp');
+      assert.deepEqual(order(), [second, first], 'one place up, from the selection');
       await vscode.commands.executeCommand('sessionTree.unpin', provider.sessionNode(first));
       assert.equal(store.get(first)?.pinned, undefined);
       await vscode.commands.executeCommand('sessionTree.unpinAll', provider.folderNode(sub));

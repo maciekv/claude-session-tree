@@ -325,7 +325,9 @@ export function orderSessions<T extends { id: string }>(pins: Record<string, num
  * Places sessions by hand: `moving` goes right below or right above `target`, both among `order` —
  * the sessions of one folder as the tree shows them. The moved sessions and every session above the
  * spot are pinned, so the spot holds: what is above it stays as it is now. Sessions pinned further
- * down stay pinned after them. The folder's pins are numbered again 1, 2, 3… in the new order.
+ * down stay pinned after them. The folder's pins are numbered again 1, 2, 3… in the new order; a
+ * pinned session of the folder that is not in `order` (a hidden one) keeps its place after the same
+ * session as before.
  * Returns false (and changes nothing) when there is nothing to move: no moving session in `order`,
  * or the target is one of them or not there.
  */
@@ -337,11 +339,23 @@ export function placeAt(s: TreeState, order: readonly string[], moving: readonly
   const at = rest.indexOf(target) + (below ? 1 : 0);
   const next = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
   const last = at + moved.length - 1;
-  let place = 1;
-  next.forEach((id, i) => {
-    if (i <= last || s.pins[id] !== undefined) s.pins[id] = place++;
-    else delete s.pins[id];
-  });
+  const pinned = next.filter((id, i) => i <= last || s.pins[id] !== undefined);
+  // Pinned sessions of the folder the tree does not show now (hidden ones) keep their place: right
+  // after the same session as before (or first), so they come back where they were.
+  const folder = s.placement[target] ?? null;
+  const before = Object.keys(s.pins)
+    .filter((id) => (s.placement[id] ?? null) === folder)
+    .sort((a, b) => s.pins[a] - s.pins[b]);
+  const after = new Map<string | null, string[]>();
+  let anchor: string | null = null;
+  for (const id of before) {
+    if (order.includes(id)) anchor = id;
+    else after.set(anchor, [...(after.get(anchor) ?? []), id]);
+  }
+  const all = [...(after.get(null) ?? [])];
+  for (const id of pinned) all.push(id, ...(after.get(id) ?? []));
+  for (const id of next) if (!pinned.includes(id)) delete s.pins[id];
+  all.forEach((id, i) => (s.pins[id] = i + 1));
   return true;
 }
 

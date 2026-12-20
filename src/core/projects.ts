@@ -275,14 +275,16 @@ export interface ListedSession {
   status: Status;
   lastActivity: number;
   folderId?: string;
+  pinned?: boolean;
 }
 
 /**
  * Is a session of another project shown? As in its own window, but without "Older": sessions in a
- * folder always, loose ones only when active within recentDays or when something is going on.
+ * folder always, loose ones only when active within recentDays, when something is going on or when
+ * pinned (a pinned one never goes under "Older").
  */
 export function shownElsewhere(v: ListedSession, cutoff: number): boolean {
-  return !!v.folderId || v.lastActivity >= cutoff || isLive(v.status);
+  return !!v.folderId || !!v.pinned || v.lastActivity >= cutoff || isLive(v.status);
 }
 
 /** Is a project listed at all? Only with activity within recentDays, or a session with something going on. */
