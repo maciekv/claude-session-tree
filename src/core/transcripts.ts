@@ -312,7 +312,9 @@ const TASK_DONE = new Set(['completed', 'failed', 'stopped', 'killed']);
 /**
  * From the session's tail: the tool result of an Agent call that went to the background
  * ("async_launched", also when a running agent is moved there), and Claude Code's task
- * notifications — it does not always write a stop mark into a stopped agent's own transcript.
+ * notifications — it does not always write a stop mark into a stopped agent's own transcript. A
+ * notification in any of its three forms (taskNotificationText): most often it is only queued, or
+ * handed over while Claude works — a user line of its own comes for few of them.
  */
 export function extractAgentSignals(tail: string[]): AgentSignals {
   const r: AgentSignals = { detached: [], taskEnds: [] };
@@ -326,20 +328,40 @@ export function extractAgentSignals(tail: string[]): AgentSignals {
     } catch {
       continue;
     }
-    if (!o || o.type !== 'user') continue;
-    const res = o.toolUseResult;
+    if (!o || typeof o !== 'object') continue;
+    const res = o.type === 'user' ? o.toolUseResult : undefined;
     if (launched && res && typeof res === 'object' && res.status === 'async_launched' && typeof res.agentId === 'string' && AGENT_ID.test(res.agentId)) {
       r.detached.push(res.agentId);
     }
-    if (!notified || o.origin?.kind !== 'task-notification') continue;
-    const text = textParts(o).join('\n');
-    if (!text.trimStart().startsWith('<task-notification>')) continue;
-    const id = /<task-id>([0-9A-Za-z_-]{1,80})<\/task-id>/.exec(text)?.[1];
-    const status = /<status>([a-z_]{1,20})<\/status>/.exec(text)?.[1];
+    const text = notified ? taskNotificationText(o) : undefined;
+    if (text === undefined) continue;
     const at = typeof o.timestamp === 'string' ? Date.parse(o.timestamp) : NaN;
-    if (id && status && TASK_DONE.has(status) && at > 0) r.taskEnds.push({ id, at });
+    if (!(at > 0)) continue;
+    // one line may hold more than one
+    for (const m of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+      const id = /<task-id>([0-9A-Za-z_-]{1,80})<\/task-id>/.exec(m[1])?.[1];
+      const status = /<status>([a-z_]{1,20})<\/status>/.exec(m[1])?.[1];
+      if (id && status && TASK_DONE.has(status)) r.taskEnds.push({ id, at });
+    }
   }
   return r;
+}
+
+/**
+ * The text of a task notification Claude Code wrote, in any of its three forms; undefined for any
+ * other line. Handed to Claude as a user line with origin.kind "task-notification"; while Claude
+ * works, as an "attachment" line of a queued command with that origin; and first queued (a
+ * "queue-operation" line, "enqueue", the notification as its content — only one that is nothing
+ * but notifications). Only Claude Code's own: a prompt of yours that quotes one is none.
+ * (core/tasks.ts reads the same three forms for tasks in the background.)
+ */
+function taskNotificationText(o: any): string | undefined {
+  const fromClaudeCode = (x: any) => x?.origin?.kind === 'task-notification';
+  let text: string | undefined;
+  if (o.type === 'user' && fromClaudeCode(o)) text = textParts(o).join('\n');
+  else if (o.type === 'attachment' && o.attachment && typeof o.attachment === 'object' && fromClaudeCode(o.attachment) && typeof o.attachment.prompt === 'string') text = o.attachment.prompt;
+  else if (o.type === 'queue-operation' && o.operation === 'enqueue' && typeof o.content === 'string') text = o.content;
+  return text !== undefined && text.trimStart().startsWith('<task-notification>') ? text : undefined;
 }
 
 /** The cwd of the first message that has one. */

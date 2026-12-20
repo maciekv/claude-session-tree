@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.17.1 (unreleased)
+
+- **A sub-agent in the background ends on time.** Claude Code's notice that an agent ended is read in all three forms it is written in — handed to Claude as a message, attached while Claude works, or only queued — not just the first. In recent transcripts most of these notices came only queued or attached: such an agent could stay listed as working until another sign of its end. Several notices in one line count, each.
+
 ## 0.17.0 (2026-12-20)
 
 - **A turn stopped on an API error** (a usage or rate limit, an overload, a problem with the account) shows as finished, not seen yet, with the reason in the second line and the tooltip — no longer as working, then "no signal". Read from the error notice Claude Code writes into the transcript (no Stop hook event follows such a turn); the hooks stay as they are.

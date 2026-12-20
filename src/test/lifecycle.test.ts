@@ -122,6 +122,32 @@ test('session transcript: agents moved to the background and task notifications 
   });
 });
 
+test('session transcript: a task notification ends an agent in any of its three forms, also several in one line', () => {
+  const ts = (s: number) => new Date(Date.parse('2026-12-01T10:00:00.000Z') + s * 1000).toISOString();
+  const body = (id: string, status = 'completed') => `<task-notification><task-id>${id}</task-id><tool-use-id>toolu_${id}</tool-use-id><status>${status}</status></task-notification>`;
+  const tail = [
+    // queued first (while Claude works, before it is handed over)
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(1), sessionId: SID, content: body('q1') }),
+    // handed over while Claude works: an attachment of a queued command
+    JSON.stringify({ type: 'attachment', timestamp: ts(2), attachment: { type: 'queued_command', prompt: body('t1'), origin: { kind: 'task-notification', producer: 'session-task' } } }),
+    // two in one queued line
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(3), content: `${body('m1')}\n${body('m2', 'killed')}` }),
+    // not Claude Code's: an attachment of another origin, a queued prompt of yours that quotes one, one still running
+    JSON.stringify({ type: 'attachment', timestamp: ts(4), attachment: { type: 'queued_command', prompt: body('x1'), origin: { kind: 'human' } } }),
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(5), content: `look at this: ${body('x2')}` }),
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: ts(6), content: body('r1', 'running') }),
+    JSON.stringify({ type: 'queue-operation', operation: 'dequeue', timestamp: ts(7), content: body('x3') }),
+    // without a time: no end
+    JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: body('x4') }),
+  ];
+  assert.deepEqual(extractAgentSignals(tail).taskEnds, [
+    { id: 'q1', at: Date.parse(ts(1)) },
+    { id: 't1', at: Date.parse(ts(2)) },
+    { id: 'm1', at: Date.parse(ts(3)) },
+    { id: 'm2', at: Date.parse(ts(3)) },
+  ]);
+});
+
 /** <tmp>/<session>/subagents with a meta file and a transcript per agent. */
 function sessionDir(prefix: string) {
   const session = path.join(tmp(prefix), SID);
