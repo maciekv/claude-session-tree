@@ -14,6 +14,12 @@ export interface SessionInfo {
   title: string;
   interrupted: boolean;
   /**
+   * Its last conversation message is Claude Code's error message of a turn that stopped on an API
+   * error (isApiErrorMessage): Claude Code's word for the error (rate_limit, server_error, …), '' when
+   * it gives none. No Stop hook event follows such a turn.
+   */
+  apiError?: string;
+  /**
    * Time of the last conversation message. The file's mtime is NOT activity: Claude Code
    * appends title / owner / cost lines (without timestamps) whenever it restores a session.
    */
@@ -137,6 +143,34 @@ function interruptedIn(lines: string[]): boolean | undefined {
     }
   }
   return undefined;
+}
+
+/**
+ * Is the last conversation message Claude Code's message of a turn that stopped on an API error
+ * (an assistant line with isApiErrorMessage)? Its error word ('' when none), null when the last
+ * message is another one, undefined when the lines hold no message that tells — by the rules of
+ * interruptedIn (a compaction summary and meta lines do not count).
+ */
+function apiErrorIn(lines: string[]): string | null | undefined {
+  for (let i = lines.length - 1, parsed = 0; i >= 0 && parsed < 200; i--) {
+    const l = lines[i];
+    if (!l.includes('"type":"user"') && !l.includes('"type":"assistant"')) continue;
+    parsed++;
+    try {
+      const o = JSON.parse(l);
+      if (o.type === 'assistant') return o.isApiErrorMessage === true ? (typeof o.error === 'string' && /^[a-z_]{1,40}$/.test(o.error) ? o.error : '') : null;
+      if (o.type !== 'user' || o.isCompactSummary === true || o.isMeta === true) continue;
+      return null;
+    } catch {
+      /* partial line */
+    }
+  }
+  return undefined;
+}
+
+/** Claude Code's error word when the last conversation message says the turn stopped on an API error, else undefined. */
+export function apiErrorOf(tail: string[]): string | undefined {
+  return apiErrorIn(tail) ?? undefined;
 }
 
 /**
@@ -366,6 +400,8 @@ export class TranscriptCache {
           const backLines = (): string[] => (back ??= chunkLines(readRange(fd, backFrom, st.size - backFrom), backFrom > 0));
           let interrupted = interruptedIn(tail);
           if (interrupted === undefined && tailStart > 0) interrupted = before ? before.interrupted : interruptedIn(backLines());
+          let apiError = apiErrorIn(tail);
+          if (apiError === undefined && tailStart > 0) apiError = before ? before.apiError : apiErrorIn(backLines());
           // The same for the last work: a session resumed in a terminal, then compacted in the background
           // while no window read it, worked at its end, not at the start of the file. The head only when
           // even the lines read back hold no message of the conversation.
@@ -380,6 +416,7 @@ export class TranscriptCache {
             size: st.size,
             title: extractTitle(head, tail) ?? 'Untitled session',
             interrupted: interrupted ?? false,
+            ...(typeof apiError === 'string' ? { apiError } : {}),
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
             lastWorkAt,
             ...extractResume(tail),

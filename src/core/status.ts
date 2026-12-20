@@ -96,6 +96,11 @@ export interface StatusContext {
   seenAt?: number;
   /** Transcript mtime, when its last message is "[Request interrupted by user…". */
   interruptedAt?: number;
+  /**
+   * When its turn stopped on an API error: the time of its last message, Claude Code's error message
+   * (isApiErrorMessage). No Stop follows such a turn.
+   */
+  apiErrorAt?: number;
   staleAfterMs: number;
 }
 
@@ -105,6 +110,10 @@ export function effectiveStatus(e: HookEvent | undefined, ctx: StatusContext): S
   // Esc in Claude does not fire Stop, but it writes an "interrupted" line to the transcript.
   if ((s === 'running' || s === 'waiting') && ctx.interruptedAt !== undefined && ctx.interruptedAt >= e.at - 2000) {
     return 'idle';
+  }
+  // an API error (a usage limit, an overload) ended the turn: finished — worth a look — until seen
+  if (s === 'running' && ctx.apiErrorAt !== undefined && ctx.apiErrorAt >= e.at - 2000) {
+    return ctx.seenAt !== undefined && ctx.seenAt >= ctx.apiErrorAt ? 'idle' : 'done';
   }
   if (s === 'running' && ctx.now - e.at > ctx.staleAfterMs) return 'stale';
   if (s === 'done' && ctx.seenAt !== undefined && ctx.seenAt >= e.at) return 'idle';

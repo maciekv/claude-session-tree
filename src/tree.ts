@@ -3,7 +3,7 @@ import { agentCounts, type AgentView } from './core/agents';
 import { redact } from './core/diagnostics';
 import * as model from './core/model';
 import { hashKey } from './core/projects';
-import { agentLine, lineKey, SecondLine, secondLine, SecondLineOptions, tasksText } from './core/secondline';
+import { agentLine, apiErrorText, lineKey, SecondLine, secondLine, SecondLineOptions, tasksText } from './core/secondline';
 import { Status } from './core/status';
 import { ago, agoText, compactAgo } from './core/time';
 import { otherSessionRowKey, projectRowKey, sessionRowKey, ViewStateStore } from './core/viewstate';
@@ -1271,7 +1271,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     md.appendMarkdown(`**${escapeMd(a.description)}**\n\n`);
     md.appendMarkdown(`$(server-process) Running in the background — ${ago(a.startedAt) === 'now' ? 'started just now' : `for ${ago(a.startedAt)}`}\n\n`);
     const showActivity = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showSessionActivity', true);
-    const kind = a.task === 'Bash' ? 'Shell command' : a.task;
+    const kind = a.task === 'Bash' ? 'Shell command' : a.task === 'Other' ? 'Task' : a.task;
     md.appendMarkdown(`${showActivity ? `${kind} · started` : 'Started'} by the session, which does not wait for it\n\n`);
     md.appendMarkdown(project ? `Click to open the session in the window of ${escapeMd(project.name)}.` : `Click to open the session.`);
     item.tooltip = md;
@@ -1318,7 +1318,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const st = STATUS[v.status];
     const md = new vscode.MarkdownString(undefined, true);
     md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
-    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${v.markedUnread !== undefined && v.status === 'done' ? ' (marked as unread)' : ''}${v.viaAgents ? ' — in a sub-agent' : ''}`);
+    const failed = v.status === 'done' && v.apiError !== undefined ? ` — ${apiErrorText(v.apiError)}` : '';
+    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${failed}${v.markedUnread !== undefined && v.status === 'done' ? ' (marked as unread)' : ''}${v.viaAgents ? ' — in a sub-agent' : ''}`);
     // the tool only with showSessionActivity (the event alone says nothing about what is done)
     const showActivity = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showSessionActivity', true);
     const tool = showActivity && v.event?.toolName ? `: ${escapeMd(v.event.toolName)}` : '';

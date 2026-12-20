@@ -14,7 +14,7 @@ Every session shows its state as it changes:
 
 - **Working**: the icon blinks, and next to the title you see what the session is doing now ("Edit applePay.ts", "Run the tests").
 - **Waiting for you**: an orange "?" for a permission, a question or a plan to approve ("Allow? Run the order tests").
-- **Finished**: a green check, until you open the session.
+- **Finished**: a green check, until you open the session. A turn that stopped on an API error (a usage limit, an overload) shows so too, with the reason.
 - **No signal**: a dashed outline when Claude Code has gone quiet for a while.
 
 A collapsed folder shows the most urgent state inside it. The status bar counts the sessions that are working, waiting and finished. Click the counter or press <kbd>⌥⌘J</kbd> (<kbd>Ctrl+Alt+J</kbd>) to go to the next session that is waiting for you. When you switch to a Claude tab, the tree selects its session, like the Explorer does for files.

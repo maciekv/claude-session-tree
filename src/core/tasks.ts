@@ -18,11 +18,18 @@
  *   "task-notification" — or, while Claude works, as an "attachment" line of a queued command with
  *   that origin. Or a TaskStop call (input task_id) whose result is no error.
  * When its process ends, Claude Code writes nothing: see core/registry.ts.
+ *
+ * Since Claude Code 2.1.145 the Stop hook lists what still runs as the turn ends (hookTasks): after
+ * such a Stop that list is what runs (reconcileTasks) — a task the transcript has not shown (a start
+ * far back in a long session, one moved to the background, a kind not read here) gets a row too, one
+ * it leaves out has ended. Without the list (an older Claude Code, a list cut off with the event)
+ * and after the next event of the session, the transcript alone.
  */
 import * as fs from 'fs';
 import { program } from './agents';
 
-export type TaskTool = 'Bash' | 'Agent' | 'Workflow' | 'Monitor';
+/** 'Other': a kind only Claude Code's Stop hook names (an MCP server's task, a kind newer than this code). */
+export type TaskTool = 'Bash' | 'Agent' | 'Workflow' | 'Monitor' | 'Other';
 
 export interface BackgroundTask {
   /** The tool call that started it (its tool_use id). */
@@ -116,9 +123,21 @@ function notificationText(o: any): string | undefined {
 }
 
 function end(scan: TaskScan, by: { id?: string; taskId?: string }): void {
-  if (by.id) scan.running.delete(by.id);
-  if (by.taskId) for (const [k, t] of scan.running) if (t.taskId === by.taskId) scan.running.delete(k);
-  for (const x of [by.id, by.taskId]) {
+  // both ids of a task that ends are noted, whichever named it: a Stop's list names it by its task id
+  const ids = new Set([by.id, by.taskId]);
+  const gone = by.id ? scan.running.get(by.id) : undefined;
+  if (gone) {
+    ids.add(gone.taskId);
+    scan.running.delete(by.id!);
+  }
+  if (by.taskId) {
+    for (const [k, t] of scan.running) {
+      if (t.taskId !== by.taskId) continue;
+      ids.add(k);
+      scan.running.delete(k);
+    }
+  }
+  for (const x of ids) {
     if (!x) continue;
     scan.ended.add(x);
     if (scan.ended.size > MAX_ENDED) scan.ended.delete(scan.ended.values().next().value!);
@@ -223,9 +242,106 @@ export function taskLabel(t: BackgroundTask, showActivity: boolean): string {
       return said ?? t.program ?? 'Monitor';
     case 'Agent':
       return said ?? 'Sub-agent';
-    default:
+    case 'Workflow':
       return 'Workflow';
+    default:
+      return said ?? 'Task';
   }
+}
+
+/**
+ * A task as Claude Code's Stop hook lists it (background_tasks, Claude Code 2.1.145): what still runs
+ * in the background as the turn ends — running or pending.
+ */
+export interface HookTask {
+  /** Claude Code's id of the task: the transcript's backgroundTaskId, taskId or agentId. */
+  taskId: string;
+  tool: TaskTool;
+  description?: string;
+  program?: string;
+}
+
+/** Statuses of a task that is over (a task notification's words). */
+const OVER = new Set(['completed', 'failed', 'killed', 'stopped', 'cancelled', 'canceled', 'error', 'timed_out', 'expired']);
+
+/** The kinds the hook names ("subagent"; "agent" too, in case), by the tool that starts them. */
+const HOOK_KINDS: Record<string, TaskTool> = { shell: 'Bash', monitor: 'Monitor', subagent: 'Agent', agent: 'Agent', workflow: 'Workflow' };
+
+/**
+ * The JSON array that starts at `from` (at its "["), whole; undefined when the text ends inside it
+ * (the hook keeps the first 8 KB of the event, and a long last reply comes before the list).
+ */
+function arrayAt(text: string, from: number): string | undefined {
+  let depth = 0;
+  let inString = false;
+  for (let i = from; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (c === '\\') i++;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '[' || c === '{') depth++;
+    else if ((c === ']' || c === '}') && --depth === 0) return text.slice(from, i + 1);
+  }
+  return undefined;
+}
+
+/**
+ * The tasks a Stop event lists, from the hook's file; undefined when it lists none of them in a
+ * form that can be read: an older Claude Code (no list), or a list cut off with the event. A quote
+ * inside a string value is escaped, so the reply's text cannot fake the key.
+ */
+export function hookTasks(payload: string): HookTask[] | undefined {
+  const key = /"background_tasks"\s*:\s*\[/.exec(payload);
+  if (!key) return undefined;
+  const raw = arrayAt(payload, key.index + key[0].length - 1);
+  if (raw === undefined) return undefined;
+  let list: unknown;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(list)) return undefined;
+  const out: HookTask[] = [];
+  for (const t of list) {
+    if (!isObj(t) || typeof t.id !== 'string' || !ID.test(t.id)) continue;
+    // what goes on: the hook lists what is in flight — only a status that says it is over leaves one out
+    if (typeof t.status === 'string' && OVER.has(t.status)) continue;
+    const tool = (typeof t.type === 'string' && HOOK_KINDS[t.type]) || 'Other';
+    const description = text(t.description, 120);
+    const prog = tool === 'Bash' && typeof t.command === 'string' ? program(t.command) : undefined;
+    out.push({ taskId: t.id, tool, ...(description ? { description } : {}), ...(prog ? { program: prog } : {}) });
+    if (out.length >= MAX_RUNNING) break;
+  }
+  return out;
+}
+
+/**
+ * The tasks that run after a Stop that listed them (`listed`): each as the transcript knows it (its
+ * start, and a monitor's end), else as the list says it, started at `firstSeen` (when a list first
+ * named it); one the transcript says ended since (a notification, a TaskStop) is left out. A task
+ * the transcript has as running but the list leaves out has ended.
+ */
+export function reconcileTasks(listed: readonly HookTask[], transcript: readonly BackgroundTask[], ended: ReadonlySet<string>, firstSeen: (taskId: string) => number, now: number): BackgroundTask[] {
+  const out: BackgroundTask[] = [];
+  for (const h of listed) {
+    if (ended.has(h.taskId)) continue;
+    const known = transcript.find((t) => t.taskId === h.taskId);
+    if (known) {
+      if (known.expiresAt === undefined || known.expiresAt > now) out.push(known);
+      continue;
+    }
+    out.push({
+      id: `hook-${h.taskId}`,
+      taskId: h.taskId,
+      tool: h.tool,
+      ...(h.description ? { description: h.description } : {}),
+      ...(h.program ? { program: h.program } : {}),
+      startedAt: firstSeen(h.taskId),
+    });
+  }
+  return out;
 }
 
 /** A first look reads this much of the end of a transcript (a start further back is not found). */
@@ -290,6 +406,11 @@ export class TaskTracker {
       this.asked.delete(f);
     }
     for (const f of [...this.asked.keys()]) if (!this.scans.has(f)) this.asked.delete(f);
+  }
+
+  /** Tool call ids and task ids of the tasks this transcript says ended (only after a read of it). */
+  ended(file: string): ReadonlySet<string> {
+    return this.scans.get(file)?.ended ?? new Set();
   }
 
   get size(): number {

@@ -10,7 +10,7 @@ import { ActivityKind, activityKind, AgentView, collectAgents, describeAction, E
 import { makePrivate } from './core/hooks';
 import { effectiveStatus, foldAgents, HookEvent, isActivityEvent, isSessionEvent, parseHookPayload, Status, statusFromEvent, unreadMarkHolds, wokeSinceHidden } from './core/status';
 import { LiveProcess, ProcessRegistry } from './core/registry';
-import { BackgroundTask, taskLabel, TaskTracker } from './core/tasks';
+import { BackgroundTask, HookTask, hookTasks, reconcileTasks, taskLabel, TaskTracker } from './core/tasks';
 import { listTranscripts, Resume, SessionInfo, TranscriptCache } from './core/transcripts';
 import type { ProjectSource, PublishedView } from './projects';
 
@@ -64,6 +64,8 @@ function removeOldTemps(dir: string, names: readonly string[], now: number): voi
 
 export interface SessionView {
   id: string;
+  /** Finished because its turn stopped on an API error: Claude Code's word for it ('' when none). */
+  apiError?: string;
   title: string;
   lastActivity: number;
   /** Last conversation message (or file time) — without hook events. */
@@ -144,6 +146,11 @@ export class SessionStore implements vscode.Disposable {
   private events = new Map<string, HookEvent>();
   /** session id → a short line about its latest tool call or question (core/agents.ts sessionActivity), its kind, and the event's tool and time */
   private actions = new Map<string, { line: string; event: string; kind: ActivityKind; tool?: string; at: number }>();
+  /**
+   * What the latest Stop of a session listed as still running in the background (Claude Code 2.1.145),
+   * with when each task was first listed (a task the transcript does not show has no start of its own).
+   */
+  private stopTasks = new Map<string, { at: number; tasks: HookTask[]; firstSeen: Map<string, number> }>();
   /** Latest SessionEnd per session, kept when the session resumes and writes newer events. */
   private sessionEnds = new Map<string, number>();
   private eventStamps = new Map<string, number>();
@@ -451,6 +458,7 @@ export class SessionStore implements vscode.Disposable {
         if (ev) this.touched.add(ev.sessionId);
         if (ev && isSessionEvent(ev)) {
           this.events.set(ev.sessionId, ev);
+          if (ev.event === 'Stop') this.noteStopTasks(ev, text);
           // the permission-prompt notification comes a few seconds after the request and names only
           // the tool: the request's line (with the file name) stays when it was seen — that request's
           if (!keepsRequestLine(this.actions.get(ev.sessionId), ev, text)) {
@@ -674,6 +682,7 @@ export class SessionStore implements vscode.Disposable {
     if (this.agentEnds.size > 20_000) this.agentEnds.clear();
     if (this.sessionEnds.size > 20_000) this.sessionEnds.clear();
     if (this.actions.size > 20_000) this.actions.clear();
+    if (this.stopTasks.size > 20_000) this.stopTasks.clear();
     const wantedDirs = new Set<string>();
     const noEvents = new Map<string, HookEvent>();
     /**
@@ -723,16 +732,19 @@ export class SessionStore implements vscode.Disposable {
      * and `workAt` (the transcript's last message of the conversation itself, SessionInfo.lastWorkAt)
      * come with a session that has a transcript (not with one known only from its events).
      */
-    const build = (id: string, title: string, activityAt: number, interrupted: boolean, resume?: Resume, workAt?: number, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
+    const build = (id: string, title: string, activityAt: number, end: { interrupted: boolean; apiError?: string }, resume?: Resume, workAt?: number, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
       const event = this.events.get(id);
       const seenAt = scope.seenAt(id);
       let own = effectiveStatus(event, {
         now,
         seenAt,
-        interruptedAt: interrupted ? activityAt : undefined,
+        interruptedAt: end.interrupted ? activityAt : undefined,
+        // the last message is Claude Code's error message: its time
+        apiErrorAt: end.apiError !== undefined ? activityAt : undefined,
         staleAfterMs,
       });
-      const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, interrupted ? activityAt : undefined, parent, scope.watch);
+      const apiError = end.apiError !== undefined && own === 'done' && event?.event !== 'Stop' ? end.apiError : undefined;
+      const agents = agentsOf(id, projectDir, Math.max(activityAt, event?.at ?? 0), event, end.interrupted ? activityAt : undefined, parent, scope.watch);
       // When it last did something — a message of the conversation, a hook event, a sub-agent's write
       // (its status alone is no new work). A session known only from its events has no message time:
       // its time is its event's, maybe the SessionStart of a reload.
@@ -772,6 +784,7 @@ export class SessionStore implements vscode.Disposable {
         resume,
         agents: showAgents ? [...agents, ...tasks.map((t) => taskRow(id, t))] : [],
         backgroundTasks: tasks.length || undefined,
+        apiError,
         viaAgents: status !== own || undefined,
         action: act?.line,
         actionKind: act?.kind,
@@ -788,7 +801,7 @@ export class SessionStore implements vscode.Disposable {
         const info = this.transcripts.read(file);
         if (info) {
           const resume = { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch };
-          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, resume, info.lastWorkAt, dir, info.agentSignals));
+          next.set(info.id, build(info.id, info.title, info.lastMessageAt ?? info.mtimeMs, info, resume, info.lastWorkAt, dir, info.agentSignals));
         }
       }
     }
@@ -797,7 +810,7 @@ export class SessionStore implements vscode.Disposable {
       if (next.has(ev.sessionId) || !ev.transcriptPath) continue;
       if (!dirSet.has(pathKey(path.dirname(ev.transcriptPath))) || now - ev.at > 24 * 3600 * 1000) continue;
       if (ev.event === 'SessionEnd') continue;
-      next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, false, undefined, undefined, path.dirname(ev.transcriptPath)));
+      next.set(ev.sessionId, build(ev.sessionId, ev.sessionTitle || 'New session', ev.at, { interrupted: false }, undefined, undefined, path.dirname(ev.transcriptPath)));
     }
 
     // A mark "unread" that no longer holds (seen since, or the session did something since) and a
@@ -844,8 +857,8 @@ export class SessionStore implements vscode.Disposable {
     if (this.allOn && this.projects) {
       foreign = this.refreshOthers(now, next, ownFiles, (id, info, dir, scope) =>
         info
-          ? build(id, info.title, info.lastMessageAt ?? info.mtimeMs, info.interrupted, { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch }, info.lastWorkAt, dir, info.agentSignals, scope)
-          : build(id, this.events.get(id)?.sessionTitle || 'New session', this.events.get(id)?.at ?? now, false, undefined, undefined, dir, undefined, scope),
+          ? build(id, info.title, info.lastMessageAt ?? info.mtimeMs, info, { lastPrompt: info.lastPrompt, lastReply: info.lastReply, gitBranch: info.gitBranch }, info.lastWorkAt, dir, info.agentSignals, scope)
+          : build(id, this.events.get(id)?.sessionTitle || 'New session', this.events.get(id)?.at ?? now, { interrupted: false }, undefined, undefined, dir, undefined, scope),
       );
     } else if (this.othersList.length) {
       this.othersList = [];
@@ -1129,7 +1142,31 @@ export class SessionStore implements vscode.Disposable {
       since = this.sessionEnds.get(id) ?? 0;
     }
     tracked.add(file);
-    return (this.tasks.read(file, now) ?? []).filter((t) => t.startedAt > since && !(t.tool === 'Agent' && agents.some((a) => a.id === t.taskId)));
+    let tasks = this.tasks.read(file, now) ?? [];
+    // its turn ended with a Stop that listed what still runs: that list, as the transcript knows each
+    // task (it ends a task listed then, too); without the list (an older Claude Code, a list cut off
+    // with the event) or after the Stop, the transcript alone
+    const event = this.events.get(id);
+    const stop = this.stopTasks.get(id);
+    if (stop && event?.event === 'Stop' && event.at === stop.at && stop.at > since) {
+      tasks = reconcileTasks(stop.tasks, tasks, this.tasks.ended(file), (t) => stop.firstSeen.get(t) ?? stop.at, now);
+    }
+    return tasks.filter((t) => t.startedAt > since && !(t.tool === 'Agent' && agents.some((a) => a.id === t.taskId)));
+  }
+
+  /** A Stop of the session: what it lists as running in the background, when that can be read. */
+  private noteStopTasks(ev: HookEvent, text: string): void {
+    const tasks = hookTasks(text);
+    const before = this.stopTasks.get(ev.sessionId)?.firstSeen;
+    if (!tasks) {
+      // no list to go by (the transcript alone), but when each task was first listed stays
+      if (before) this.stopTasks.set(ev.sessionId, { at: -1, tasks: [], firstSeen: before });
+      else this.stopTasks.delete(ev.sessionId);
+      return;
+    }
+    const firstSeen = new Map<string, number>();
+    for (const t of tasks) firstSeen.set(t.taskId, before?.get(t.taskId) ?? ev.at);
+    this.stopTasks.set(ev.sessionId, { at: ev.at, tasks, firstSeen });
   }
 
   /** When each transcript folder was last written (its newest file): read again when the folder changed or every few minutes. */

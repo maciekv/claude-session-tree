@@ -1626,6 +1626,44 @@ export async function run(): Promise<void> {
       assert.equal(decorations.provideFileDecoration(agentUri(c.id, 'toolu_bgint1'))?.badge, '1m', 'how long it runs');
       const tip = provider.resolveTreeItem(provider.getTreeItem(cNode), cNode).tooltip as vscode.MarkdownString;
       assert.match(tip.value, /1 task in the background/);
+      // the Stop that ends a turn lists what still runs (Claude Code 2.1.145): that list counts — a
+      // task the transcript has not shown gets a row too, one the list leaves out has ended
+      {
+        const stateFile = path.join(stateDir, `${c.id}.json`);
+        const stop = (tasks?: unknown[]) => writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop', last_assistant_message: 'Done.', ...(tasks ? { background_tasks: tasks } : {}) }));
+        const labels = () => provider.getChildren(cNode).filter((n) => n.kind === 'agent').map((n) => provider.getTreeItem(n).label);
+        stop([
+          { id: 'bint1', type: 'shell', status: 'running', description: 'Start the dev server', command: 'npm run dev' },
+          { id: 'bint2', type: 'monitor', status: 'running', description: 'Watch the build log' },
+          { id: 'bint3', type: 'shell', status: 'completed', description: 'Over already', command: 'true' },
+        ]);
+        await until(() => store.get(c.id)?.backgroundTasks === 2, 'two tasks: the listed ones that run', 5000);
+        assert.deepEqual(labels(), ['Start the dev server', 'Watch the build log']);
+        assert.equal(decorations.provideFileDecoration(agentUri(c.id, 'toolu_bgint1'))?.badge, '1m', 'a task the transcript knows keeps its start');
+        await sleep(50);
+        stop([]);
+        await until(() => store.get(c.id)?.backgroundTasks === undefined, 'none listed: none runs, whatever the transcript says', 5000);
+        await sleep(50);
+        stop(); // a Claude Code before the list: the transcript alone
+        await until(() => store.get(c.id)?.backgroundTasks === 1, 'no list: the transcript', 5000);
+        assert.deepEqual(labels(), ['Start the dev server']);
+        store.markSeen([c.id]);
+        await until(() => store.get(c.id)?.status === 'idle', 'Session C quiet again', 3000);
+        // a turn stopped on an API error: Claude Code writes its error message, and no Stop comes
+        await sleep(50);
+        writeAtomic(stateFile, JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'UserPromptSubmit' }));
+        await until(() => store.get(c.id)?.status === 'running', 'Session C works', 5000);
+        await sleep(50);
+        fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), isApiErrorMessage: true, error: 'rate_limit', apiErrorStatus: 429, message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: rate limited' }] } }) + '\n');
+        await until(() => store.get(c.id)?.status === 'done' && store.get(c.id)?.apiError === 'rate_limit', 'finished on the API error', 5000);
+        const tipErr = provider.resolveTreeItem(provider.getTreeItem(cNode), cNode).tooltip as vscode.MarkdownString;
+        assert.match(tipErr.value, /Stopped: usage or rate limit/);
+        await sleep(50);
+        stop();
+        await until(() => store.get(c.id)?.event?.event === 'Stop' && store.get(c.id)?.apiError === undefined, 'a Stop after it: a plain finish', 5000);
+        store.markSeen([c.id]);
+        await until(() => store.get(c.id)?.status === 'idle', 'Session C quiet again', 5000);
+      }
       // the process is gone (a file left behind by a killed one)
       fs.writeFileSync(entry, proc(2_147_483_000));
       store.refresh();
@@ -1642,7 +1680,7 @@ export async function run(): Promise<void> {
       assert.equal(store.get(c.id)?.status, 'idle');
       await rmTree(registry);
       store.refresh();
-      step('a task started in the background: a row under its quiet session while its process runs, its status as it was; gone with its process or its notification');
+      step('a task started in the background: a row under its quiet session while its process runs, its status as it was; after a Stop the tasks it lists (also one the transcript has not shown); gone with its process or its notification; a turn stopped on an API error finishes with its reason');
     }
 
     // Hide Session: under "Hidden" at the very bottom (a folder icon, collapsed), counted nowhere;

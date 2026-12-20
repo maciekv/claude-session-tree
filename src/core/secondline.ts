@@ -17,6 +17,8 @@ export interface SecondLineInput {
   resume?: { lastPrompt?: string; lastReply?: string; gitBranch?: string };
   /** Tasks it started in the background that still run (core/tasks.ts). */
   backgroundTasks?: number;
+  /** Its turn stopped on an API error: Claude Code's word for it ('' when it gives none). */
+  apiError?: string;
 }
 
 export interface SecondLineOptions {
@@ -65,13 +67,36 @@ export const tasksText = (n: number): string => `${n} task${n === 1 ? '' : 's'} 
 /** Markdown previews are already one line; prompts and branch names may still hold line breaks. */
 const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
 
+/** A turn that stopped on an API error, by what Claude Code says the error was (its transcript's `error`). */
+export function apiErrorText(error: string | undefined): string {
+  switch (error) {
+    case 'rate_limit':
+      return 'Stopped: usage or rate limit';
+    case 'overloaded':
+    case 'server_error': // an overload (HTTP 529) comes so too
+      return 'Stopped: the API is overloaded or failing';
+    case 'authentication_failed':
+    case 'oauth_org_not_allowed':
+    case 'account_on_hold':
+    case 'verification_required':
+    case 'billing_error':
+    case 'cloud_credential_error':
+      return 'Stopped: a problem with the account';
+    case 'max_output_tokens':
+      return 'Stopped: the reply hit its length limit';
+    default:
+      return 'Stopped on an API error';
+  }
+}
+
+
 /**
  * What the second line of a session says, and its icon:
  * - working / no signal with a known action → the action ("Edit tree.ts", "Run the tests");
  * - working without one yet → "Thinking…" (or, when only a sub-agent works, that);
  * - waiting → what it asks ("Allow? Write .env", "Question: Auth method"), or that a sub-agent asks;
  * - finished, not seen yet → where it stopped: the beginning of Claude's last reply, else your
- *   last prompt (the news of a finished session);
+ *   last prompt (the news of a finished session) — or, when its turn stopped on an API error, that;
  * - no signal without an action → "No signal";
  * - idle (finished and seen) → the tree shows no line at all (SessionTreeProvider.activeLine): a
  *   line on every quiet session buries the ones going on; "Idle" only if asked — unless tasks it
@@ -80,6 +105,7 @@ const oneLine = (s: string | undefined): string => (s ?? '').replace(/\s+/g, ' '
  * The privacy settings hold here too: no action without showActivity, no conversation text
  * without showConversation.
  */
+
 export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine {
   const action = o.showActivity ? oneLine(v.action) : '';
   const kind = action ? v.actionKind ?? 'tool' : undefined;
@@ -96,6 +122,7 @@ export function secondLine(v: SecondLineInput, o: SecondLineOptions): SecondLine
     return { text: 'Thinking…', icon: o.reduceMotion ? 'ellipsis' : 'loading~spin' };
   }
   if (v.status === 'stale') return { text: 'No signal', icon: 'debug-disconnect', color: DIM };
+  if (v.status === 'done' && v.apiError !== undefined) return { text: apiErrorText(v.apiError), icon: 'warning' };
   if (v.status === 'done' && o.showConversation) {
     const reply = oneLine(v.resume?.lastReply);
     if (reply) return { text: reply, icon: 'comment', color: DIM };

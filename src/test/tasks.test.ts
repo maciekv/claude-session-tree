@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { bootTime, pidAlive, ProcessRegistry } from '../core/registry';
-import { MONITOR_GRACE_MS, newTaskScan, scanTaskLines, TASK_FORGET_MS, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
+import { hookTasks, MONITOR_GRACE_MS, newTaskScan, reconcileTasks, scanTaskLines, TASK_FORGET_MS, TASK_WINDOW_BYTES, taskLabel, TaskTracker, type BackgroundTask } from '../core/tasks';
 
 const T0 = Date.parse('2026-12-18T10:00:00.000Z');
 const ts = (at: number) => new Date(at).toISOString();
@@ -119,6 +119,8 @@ test('tasks: a monitor ends with the notice that it expired, timed out or stoppe
   assert.deepEqual(ids(tracker.read(file, T0 + 60_000)!), ['toolu_m']);
   assert.deepEqual(ids(tracker.read(file, T0 + 1000 + 60_000 + MONITOR_GRACE_MS - 1)!), ['toolu_m']);
   assert.deepEqual(tracker.read(file, T0 + 1000 + 60_000 + MONITOR_GRACE_MS), []);
+  assert.ok(tracker.ended(file).has('m1'), 'its task id is noted as ended too: a Stop that still listed it does not bring it back');
+  assert.deepEqual(reconcileTasks([{ taskId: 'm1', tool: 'Monitor' }], [], tracker.ended(file), () => T0, T0 + 999_999), []);
 });
 
 test('tasks: what a row says — a description, else the program, never the command; nothing of it without showSessionActivity', () => {
@@ -212,6 +214,85 @@ test('tasks: a first look that starts right at a line keeps that line', () => {
   // one byte more at the front: the window starts inside the call's line, which is skipped
   fs.writeFileSync(file, `${head}\n${callOf(target + 1 - Buffer.byteLength(callOf(0)))}\n${res}\n`);
   assert.deepEqual(new TaskTracker().read(file), []);
+});
+
+test('tasks: the list of a Stop — what runs, its kind and what it says; nothing when it is cut off or missing', () => {
+  const stop = (tasks: unknown, reply = 'Done.') =>
+    JSON.stringify({ session_id: 's1', transcript_path: '/t.jsonl', cwd: '/x', hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: reply, background_tasks: tasks, session_crons: [] });
+  const listed = hookTasks(
+    stop([
+      { id: 'bsh1', type: 'shell', status: 'running', description: 'Start the dev server', command: 'npm run dev -- --port 4000' },
+      { id: 'bsh2', type: 'shell', status: 'pending', description: '', command: 'pytest -x tests/' },
+      { id: 'a1b2c3', type: 'subagent', status: 'running', description: 'Review the diff', agent_type: 'general-purpose' },
+      { id: 'w1', type: 'workflow', status: 'running', description: 'Its script says…', name: 'review' },
+      { id: 'm1', type: 'monitor', status: 'running', description: 'Watch the log' },
+      { id: 'x1', type: 'MCP task', status: 'running', description: 'Index the docs', server: 's', tool: 't' },
+      { id: 'over', type: 'shell', status: 'completed', description: 'Ended', command: 'true' },
+      { id: 'later1', type: 'shell', status: 'backgrounded', description: 'A status this code does not know yet', command: 'make' },
+      { id: 'bad id!', type: 'shell', status: 'running', description: 'x' },
+      'junk',
+    ]),
+  )!;
+  assert.deepEqual(listed, [
+    { taskId: 'bsh1', tool: 'Bash', description: 'Start the dev server', program: 'npm' },
+    { taskId: 'bsh2', tool: 'Bash', program: 'pytest' },
+    { taskId: 'a1b2c3', tool: 'Agent', description: 'Review the diff' },
+    { taskId: 'w1', tool: 'Workflow', description: 'Its script says…' },
+    { taskId: 'm1', tool: 'Monitor', description: 'Watch the log' },
+    { taskId: 'x1', tool: 'Other', description: 'Index the docs' },
+    { taskId: 'later1', tool: 'Bash', description: 'A status this code does not know yet', program: 'make' },
+  ]);
+  assert.ok(!JSON.stringify(listed).includes('--port'), 'never the command line');
+  assert.deepEqual(hookTasks(stop([])), [], 'nothing runs');
+  assert.equal(hookTasks(JSON.stringify({ session_id: 's1', hook_event_name: 'Stop', last_assistant_message: 'x' })), undefined, 'an older Claude Code: no list');
+  const long = stop([{ id: 'bsh1', type: 'shell', status: 'running', description: 'Start the dev server', command: 'npm run dev' }], 'x'.repeat(9000));
+  assert.equal(hookTasks(long.slice(0, 8192)), undefined, 'cut off with the event (the hook keeps 8 KB): not read');
+  assert.equal(hookTasks(long)!.length, 1);
+  // the reply may quote the key: escaped in its string, it is not the list
+  const quoted = JSON.stringify({ session_id: 's1', hook_event_name: 'Stop', last_assistant_message: 'see "background_tasks":[{"id":"fake1","type":"shell","status":"running"}]' });
+  assert.equal(hookTasks(quoted.slice(0, quoted.length - 2)), undefined);
+  assert.equal(hookTasks(quoted), undefined);
+  assert.equal(taskLabel({ id: 'hook-x1', taskId: 'x1', tool: 'Other', description: 'Index the docs', startedAt: T0 }, true), 'Index the docs');
+  assert.equal(taskLabel({ id: 'hook-x1', taskId: 'x1', tool: 'Other', startedAt: T0 }, true), 'Task');
+});
+
+test('tasks: a notification that names only the tool call ends the task by its task id too (a Stop names it so)', () => {
+  const s = newTaskScan();
+  scanTaskLines([...bashStarted('toolu_9', 'bsh9'), notification('<tool-use-id>toolu_9</tool-use-id><status>completed</status>')], s, T0 + 999_999);
+  assert.deepEqual([...s.running.values()], []);
+  assert.ok(s.ended.has('bsh9') && s.ended.has('toolu_9'));
+  assert.deepEqual(reconcileTasks([{ taskId: 'bsh9', tool: 'Bash', description: 'Start the dev server' }], [], s.ended, () => T0, T0 + 999_999), [], 'not back as a row of the list');
+});
+
+test('tasks: after a Stop that lists them — as the transcript knows them, else as listed; the rest ended', () => {
+  const known: BackgroundTask[] = [
+    { id: 'toolu_1', taskId: 'bsh1', tool: 'Bash', description: 'Start the dev server', startedAt: T0 },
+    { id: 'toolu_2', taskId: 'bsh2', tool: 'Bash', description: 'Run the tests', startedAt: T0 + 5000 },
+    { id: 'toolu_3', taskId: 'm1', tool: 'Monitor', description: 'Watch', startedAt: T0, expiresAt: T0 + 60_000 },
+  ];
+  const listed = [
+    { taskId: 'bsh1', tool: 'Bash' as const, description: 'Start the dev server' },
+    { taskId: 'far1', tool: 'Bash' as const, description: 'Started far back in the session', program: 'node' },
+    { taskId: 'gone1', tool: 'Bash' as const, description: 'Ended after the Stop' },
+    { taskId: 'm1', tool: 'Monitor' as const },
+  ];
+  const seen = (id: string) => (id === 'far1' ? T0 - 3_600_000 : T0 + 9000);
+  const out = reconcileTasks(listed, known, new Set(['gone1']), seen, T0 + 30_000);
+  assert.deepEqual(
+    out.map((t) => [t.id, t.taskId, t.startedAt]),
+    [
+      ['toolu_1', 'bsh1', T0],
+      ['hook-far1', 'far1', T0 - 3_600_000],
+      ['toolu_3', 'm1', T0],
+    ],
+    'bsh2: running by the transcript, left out of the list — over; gone1: its notification came after the Stop',
+  );
+  assert.equal(out[1].program, 'node');
+  assert.deepEqual(
+    reconcileTasks(listed, known, new Set(), seen, T0 + 120_000).map((t) => t.taskId),
+    ['bsh1', 'far1', 'gone1'],
+    'a monitor past its timeout is over (also when its notice was missed)',
+  );
 });
 
 test('registry: live processes by session — a pid that runs, not one that is gone; no folder: none at all', () => {

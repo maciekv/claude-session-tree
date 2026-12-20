@@ -12,7 +12,8 @@ import * as model from '../core/model';
 import { encodeProjectPath } from '../core/paths';
 import { effectiveStatus, foldAgents, isActivityEvent, isSessionEvent, parseHookPayload, statusFromEvent, unreadMarkHolds, wokeSinceHidden } from '../core/status';
 import { agoText, compactAgo } from '../core/time';
-import { chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, lastWorkTime, plainPreview, TranscriptCache } from '../core/transcripts';
+import { apiErrorText, secondLine } from '../core/secondline';
+import { apiErrorOf, chunkLines, extractResume, extractTitle, isInterrupted, lastMessageTime, lastWorkTime, plainPreview, TranscriptCache } from '../core/transcripts';
 
 const SID = '11111111-2222-4333-8444-555555555555';
 
@@ -621,6 +622,37 @@ test('hooks of a newer version (another editor, a downgrade) are left alone; old
   assert.equal(hooks.addOurHooks(s), 0, 'Install adds nothing either');
   assert.equal(s.hooks.SubagentStop, undefined);
   assert.equal(s.hooks.Stop.at(-1).hooks[0].command, NEWER);
+});
+
+test('a turn stopped on an API error: finished until seen, with what the error was', () => {
+  // Claude Code writes its error message as the turn's last assistant line; no Stop follows
+  const msg = (o: Record<string, unknown>) => JSON.stringify({ type: 'assistant', timestamp: '2026-12-20T10:00:00.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'API Error' }] }, ...o });
+  const prompt = JSON.stringify({ type: 'user', timestamp: '2026-12-20T09:59:00.000Z', message: { role: 'user', content: 'go on' } });
+  const meta = JSON.stringify({ type: 'user', isMeta: true, message: { role: 'user', content: 'reminder' } });
+  assert.equal(apiErrorOf([prompt, msg({ isApiErrorMessage: true, error: 'rate_limit', apiErrorStatus: 429 })]), 'rate_limit');
+  assert.equal(apiErrorOf([prompt, msg({ isApiErrorMessage: true, error: 'server_error' }), meta]), 'server_error', 'a meta line after it does not count');
+  assert.equal(apiErrorOf([prompt, msg({ isApiErrorMessage: true })]), '', 'no word for it');
+  assert.equal(apiErrorOf([prompt, msg({ isApiErrorMessage: true, error: 'not a "word"' })]), '', 'only a plain word is kept');
+  assert.equal(apiErrorOf([msg({ isApiErrorMessage: true, error: 'rate_limit' }), prompt]), undefined, 'a prompt after it: tried again');
+  assert.equal(apiErrorOf([prompt, msg({})]), undefined, 'a reply');
+  assert.equal(apiErrorOf([]), undefined);
+
+  const run = { sessionId: SID, event: 'PostToolUse', at: 1_000_000 };
+  const ctx = { now: 1_000_500, staleAfterMs: 600_000, apiErrorAt: 1_000_200 };
+  assert.equal(effectiveStatus(run, ctx), 'done', 'no longer working');
+  assert.equal(effectiveStatus(run, { ...ctx, seenAt: 1_000_300 }), 'idle', 'seen after it');
+  assert.equal(effectiveStatus(run, { ...ctx, now: 1_000_000 + 700_000 }), 'done', 'not "no signal" later either');
+  assert.equal(effectiveStatus(run, { ...ctx, apiErrorAt: 900_000 }), 'running', 'an older error: the work after it counts');
+  assert.equal(effectiveStatus({ ...run, event: 'PermissionRequest' }, ctx), 'waiting', 'a question stays a question');
+
+  assert.equal(apiErrorText('rate_limit'), 'Stopped: usage or rate limit');
+  assert.equal(apiErrorText('overloaded'), 'Stopped: the API is overloaded or failing');
+  assert.equal(apiErrorText('server_error'), 'Stopped: the API is overloaded or failing', 'an overload (529) comes as server_error');
+  assert.equal(apiErrorText('authentication_failed'), 'Stopped: a problem with the account');
+  assert.equal(apiErrorText(''), 'Stopped on an API error');
+  const opts = { showActivity: true, showConversation: true, reduceMotion: false } as any;
+  assert.deepEqual(secondLine({ status: 'done', apiError: 'rate_limit', resume: { lastReply: 'API Error: 429' } }, opts), { text: 'Stopped: usage or rate limit', icon: 'warning' });
+  assert.equal(secondLine({ status: 'done', resume: { lastReply: 'All done' } }, opts).text, 'All done', 'a plain finish as before');
 });
 
 test('hook command is one line without characters that break JSON settings', () => {
