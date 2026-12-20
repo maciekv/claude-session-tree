@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.18.0 (unreleased)
+## 0.18.0 (2026-12-21)
 
 - **An order of your own.** Sessions are sorted by their last activity; to keep yours, drag a session onto another one in the same folder: dragged down, it lands right below it, dragged up, right above it. Only that session is pinned — a pushpin sticks in its icon — and it keeps that place (say, the third in the folder); the others move around it by their activity. <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> move the selected sessions one place. Right click → **Unpin** puts a session back among the others, **Unpin All** on a folder does it for the whole folder. A pinned session at the top level does not go under **Older**; moving it to another folder unpins it. With All Projects on, the other projects show their order read-only.
 - **F2** renames the selected folder and **Delete** (<kbd>⌘⌫</kbd> on macOS) deletes it, as in the Explorer (it asks first). These keys and <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> work while the tree has the focus, not in its find field.
