@@ -23,6 +23,8 @@ A collapsed folder shows the most urgent state inside it. The status bar counts 
 
 Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels you make (In progress, Blocked, Testing, whatever fits your work) colour the session's name. A new tree starts without labels: right-click a session → **Label** → **New Label…** makes the first one, and **Choose Label…** sets one. This works on several selected sessions at once.
 
+Sessions in a folder are sorted by their last activity, newest first. To keep an order of your own, drag a session onto another one in the same folder: dragged down, it lands right below it; dragged up, right above it. It gets a pin (📌) and keeps its place, and so does every session above it; the rest follow, newest first. <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> move the selected session one place. Right-click → **Unpin** puts it back among the others, and **Unpin All** on a folder does it for the whole folder. <kbd>F2</kbd> renames the selected folder, <kbd>Delete</kbd> (<kbd>⌘⌫</kbd>) deletes it.
+
 <img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Mark as Read, Label, Move to Folder…, Copy Session ID, Hide Session; the Label submenu: Choose Label…, No Label, New Label…, Manage Labels…">
 
 Right-click a session to **Mark as Unread** (it gets the green check again, so you come back to it) or **Mark as Read**, or to **Hide** it: it moves to **Hidden** at the bottom of the tree and counts nowhere until you unhide it or it does something. Hidden only in this tree: it stays in Claude Code's history (`/resume`).
@@ -83,7 +85,7 @@ What is read and written, in full: [details](docs/details.md#how-it-works).
 
 | Setting | Default | |
 |---|---|---|
-| `sessionTree.recentDays` | 7 | Sessions without a folder that were inactive for longer go under **Older**. |
+| `sessionTree.recentDays` | 7 | Sessions without a folder that were inactive for longer go under **Older** (not the pinned ones). |
 | `sessionTree.staleMinutes` | 15 | A working session with no signal for this long shows "no signal". |
 | `sessionTree.idleIcon` | conversation | Icon of idle sessions: `conversation`, `dot` or `none`. |
 | `sessionTree.showConversationInTooltip` | true | Your last prompt and Claude's reply in the tooltip and on the second line. |

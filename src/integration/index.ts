@@ -281,6 +281,39 @@ export async function run(): Promise<void> {
     assert.deepEqual(provider.getParent({ kind: 'session', id: b.id }), { kind: 'folder', id: sub });
     step('folders + drag & drop');
 
+    // placed by hand: dropped onto a session of its own folder → pinned there, a pin before its
+    // description; Alt+↑ / Alt+↓, Unpin and Unpin All as the commands they are
+    {
+      const dd = byTitle('Session D')!;
+      model.placeSession(store.state, dd.id, sub);
+      store.commit();
+      const order = () => provider.sessionOrder(sub);
+      assert.deepEqual([...order()].sort(), [b.id, dd.id].sort());
+      const [first, second] = order();
+      const dtPin = new vscode.DataTransfer();
+      provider.handleDrag([provider.sessionNode(second)], dtPin);
+      provider.handleDrop(provider.sessionNode(first), dtPin); // dragged up: right above it
+      assert.deepEqual(order(), [second, first]);
+      assert.equal(store.get(second)?.pinned, true);
+      assert.ok(String(provider.getTreeItem(provider.sessionNode(second)).description).startsWith('\u{1F4CC}'), 'a pin first');
+      assert.match(provider.getTreeItem(provider.sessionNode(second)).contextValue ?? '', /Pinned$/);
+      assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folderPinned');
+      await vscode.commands.executeCommand('sessionTree.moveDown', provider.sessionNode(second));
+      assert.deepEqual(order(), [first, second], 'one place down');
+      assert.equal(store.get(first)?.pinned, true, 'the one above it holds its place');
+      await vscode.commands.executeCommand('sessionTree.moveUp', provider.sessionNode(second));
+      assert.deepEqual(order(), [second, first], 'one place up');
+      await vscode.commands.executeCommand('sessionTree.unpin', provider.sessionNode(first));
+      assert.equal(store.get(first)?.pinned, undefined);
+      await vscode.commands.executeCommand('sessionTree.unpinAll', provider.folderNode(sub));
+      assert.deepEqual(Object.keys(store.state.pins), []);
+      assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folder');
+      model.placeSession(store.state, dd.id, null);
+      store.commit();
+      assert.equal(store.get(dd.id)?.folderId, undefined);
+    }
+    step('placed by hand: pinned');
+
     // labels: a new tree starts without any; then as in a tree that kept the defaults of earlier versions
     assert.deepEqual(store.state.labelDefs, [], 'no default labels');
     assert.equal(store.state.defaultLabelsPruned, true);

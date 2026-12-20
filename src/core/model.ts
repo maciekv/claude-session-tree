@@ -58,6 +58,13 @@ export interface TreeState {
    * until it is unhidden or something happens in it (core/status.ts wokeSinceHidden).
    */
   hidden: Record<string, number>;
+  /**
+   * sessionId → its place among the pinned sessions of its folder (or of the top level): 1, 2, 3…
+   * Pinned sessions come first in their folder, in this order, and stay there; the others follow,
+   * ordered by their activity. A session placed by hand is pinned, and so is every session above
+   * the spot (placeAt). Moving it to another folder unpins it. (States written before 0.18 have none.)
+   */
+  pins: Record<string, number>;
   labelDefs: LabelDef[];
   /** folderId (or OLDER_KEY, HIDDEN_KEY) → collapsed in the tree; missing = folders open, "Older" and "Hidden" closed */
   collapsed: Record<string, boolean>;
@@ -125,11 +132,11 @@ const V1_DEFAULTS: Record<string, [string, string]> = {
 };
 
 export function emptyState(): TreeState {
-  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, unread: {}, hidden: {}, labelDefs: [], collapsed: {}, defaultLabelsPruned: true };
+  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, unread: {}, hidden: {}, pins: {}, labelDefs: [], collapsed: {}, defaultLabelsPruned: true };
 }
 
 /**
- * Whether the user made anything here: folders, sessions placed, labelled or hidden, labels
+ * Whether the user made anything here: folders, sessions placed, labelled, hidden or pinned, labels
  * ("seen", "unread" and collapsed rows do not count). A tree starts without labels, and normalize
  * removes the defaults of older versions that nobody used or changed: any label left was made,
  * changed or used here.
@@ -140,6 +147,7 @@ export function hasContent(s: TreeState): boolean {
     Object.keys(s.placement).length > 0 ||
     Object.keys(s.labels).length > 0 ||
     Object.keys(s.hidden).length > 0 ||
+    Object.keys(s.pins).length > 0 ||
     s.labelDefs.length > 0
   );
 }
@@ -181,6 +189,9 @@ export function normalize(raw: unknown): TreeState {
     if (isObj(raw[key])) {
       for (const [k, v] of Object.entries(raw[key])) if (typeof v === 'number') s[key][k] = v;
     }
+  }
+  if (isObj(raw.pins)) {
+    for (const [k, v] of Object.entries(raw.pins)) if (typeof v === 'number' && Number.isFinite(v)) s.pins[k] = v;
   }
   if (Array.isArray(raw.labelDefs)) {
     const v1 = raw.v !== 2;
@@ -261,6 +272,7 @@ export function deleteFolder(s: TreeState, id: string): void {
     if (fid !== id) continue;
     if (f.parent) s.placement[sid] = f.parent;
     else delete s.placement[sid];
+    delete s.pins[sid]; // another folder: there it is ordered by activity
   }
   delete s.folders[id];
   delete s.collapsed[id];
@@ -286,9 +298,76 @@ export function moveFolder(s: TreeState, id: string, parent: string | null): boo
   return true;
 }
 
+/** Puts the session in a folder (null: the top level); in another folder than before it is no longer pinned. */
 export function placeSession(s: TreeState, sessionId: string, folderId: string | null): void {
+  const before = s.placement[sessionId] ?? null;
   if (folderId && s.folders[folderId]) s.placement[sessionId] = folderId;
   else delete s.placement[sessionId];
+  if ((s.placement[sessionId] ?? null) !== before) delete s.pins[sessionId];
+}
+
+/**
+ * The sessions of one folder (or of the top level) in the tree's order: the pinned ones first, by
+ * their place, then the others in `auto` order (their activity).
+ */
+export function orderSessions<T extends { id: string }>(pins: Record<string, number>, sessions: readonly T[], auto: (a: T, b: T) => number): T[] {
+  return [...sessions].sort((a, b) => {
+    const pa = pins[a.id];
+    const pb = pins[b.id];
+    if (pa !== undefined && pb !== undefined) return pa - pb || auto(a, b);
+    if (pa !== undefined) return -1;
+    if (pb !== undefined) return 1;
+    return auto(a, b);
+  });
+}
+
+/**
+ * Places sessions by hand: `moving` goes right below or right above `target`, both among `order` —
+ * the sessions of one folder as the tree shows them. The moved sessions and every session above the
+ * spot are pinned, so the spot holds: what is above it stays as it is now. Sessions pinned further
+ * down stay pinned after them. The folder's pins are numbered again 1, 2, 3… in the new order.
+ * Returns false (and changes nothing) when there is nothing to move: no moving session in `order`,
+ * or the target is one of them or not there.
+ */
+export function placeAt(s: TreeState, order: readonly string[], moving: readonly string[], target: string, below: boolean): boolean {
+  const set = new Set(moving.filter((id) => order.includes(id)));
+  if (!set.size || set.has(target) || !order.includes(target)) return false;
+  const moved = order.filter((id) => set.has(id)); // in the order they are shown
+  const rest = order.filter((id) => !set.has(id));
+  const at = rest.indexOf(target) + (below ? 1 : 0);
+  const next = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
+  const last = at + moved.length - 1;
+  let place = 1;
+  next.forEach((id, i) => {
+    if (i <= last || s.pins[id] !== undefined) s.pins[id] = place++;
+    else delete s.pins[id];
+  });
+  return true;
+}
+
+/** Moves sessions one place up (-1) or down (1) among `order` (one folder as the tree shows it) — placed by hand, as placeAt. */
+export function moveBy(s: TreeState, order: readonly string[], moving: readonly string[], step: -1 | 1): boolean {
+  const at = order.flatMap((id, i) => (moving.includes(id) ? [i] : []));
+  if (!at.length) return false;
+  if (step < 0) return at[0] > 0 && placeAt(s, order, moving, order[at[0] - 1], false);
+  const last = at[at.length - 1];
+  return last < order.length - 1 && placeAt(s, order, moving, order[last + 1], true);
+}
+
+/** Unpins sessions: they go back to the order by activity. Returns how many were pinned. */
+export function unpin(s: TreeState, ids: readonly string[]): number {
+  let n = 0;
+  for (const id of ids) {
+    if (s.pins[id] === undefined) continue;
+    delete s.pins[id];
+    n++;
+  }
+  return n;
+}
+
+/** Unpins every session of a folder (null: the top level), hidden ones too. Returns how many. */
+export function unpinFolder(s: TreeState, folderId: string | null): number {
+  return unpin(s, Object.keys(s.pins).filter((id) => (s.placement[id] ?? null) === folderId));
 }
 
 export function setLabel(s: TreeState, sessionId: string, labelId: string | null): void {

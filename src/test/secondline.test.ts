@@ -308,7 +308,7 @@ test('labels: the row menu\'s "Label" submenu lists the default labels a tree st
   const titles = Object.fromEntries(c.commands.map((x: { command: string; title: string }) => [x.command, x.title]));
   assert.ok(c.submenus.some((x: { id: string; label: string }) => x.id === 'sessionTree.labelMenu' && x.label === 'Label'));
   const row = (c.menus['view/item/context'] as Entry[]).find((m) => m.submenu === 'sessionTree.labelMenu')!;
-  assert.equal(row.when, 'view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?$/', "this window's sessions only, not hidden ones");
+  assert.equal(row.when, 'view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/', "this window's sessions only (pinned too), not hidden ones");
   assert.ok((c.menus['view/item/context'] as Entry[]).some((m) => m.command === 'sessionTree.setLabel' && m.group?.startsWith('inline')), 'the tag icon stays');
   const list = c.menus['sessionTree.labelMenu'] as Entry[];
   // package.json cannot read the model: its default labels and these items must stay in step

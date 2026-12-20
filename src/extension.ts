@@ -754,6 +754,30 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   reg('sessionTree.hideSession', (node?: Node, nodes?: Node[]) => store.hide(sessionIds(node, nodes)));
   reg('sessionTree.unhideSession', (node?: Node, nodes?: Node[]) => store.unhide(hiddenIds(node, nodes)));
 
+  // Sessions placed by hand keep their place at the top of their folder (TreeState.pins).
+  reg('sessionTree.unpin', (node?: Node, nodes?: Node[]) => {
+    if (model.unpin(store.state, sessionIds(node, nodes))) store.commit();
+  });
+  reg('sessionTree.unpinAll', (node?: Node) => {
+    const n = selection(node)[0];
+    if (n?.kind === 'folder' && model.unpinFolder(store.state, n.id)) store.commit();
+  });
+  /**
+   * Alt+↑ / Alt+↓: the selected sessions one place up or down in their folder — placed by hand, as
+   * by dragging (the sessions of another folder in the selection stay where they are).
+   */
+  const moveBy = (step: -1 | 1) => (node?: Node, nodes?: Node[]) => {
+    const ids = sessionIds(node, nodes);
+    const first = ids.length ? store.get(ids[0]) : undefined;
+    if (!first) return;
+    const folderId = first.folderId ?? null;
+    const order = provider.sessionOrder(folderId);
+    const moving = ids.filter((id) => order.includes(id) && (store.get(id)?.folderId ?? null) === folderId);
+    if (model.moveBy(store.state, order, moving, step)) store.commit();
+  };
+  reg('sessionTree.moveUp', moveBy(-1));
+  reg('sessionTree.moveDown', moveBy(1));
+
   reg('sessionTree.copyId', async (node?: Node, nodes?: Node[]) => {
     // also of another project's sessions (reading them changes nothing)
     const ids = selection(node, nodes).flatMap((n) => (n.kind === 'session' || n.kind === 'xsession' ? [n.id] : []));

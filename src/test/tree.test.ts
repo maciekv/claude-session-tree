@@ -291,6 +291,76 @@ test('tree: rows under "Hidden" — their own menu, no second line, not dragged,
   assert.equal(ctx(DONE), 'sessionDone');
 });
 
+test('tree: sessions placed by hand — pinned at the top of their folder in your order, with a pin; Unpin, "Older", another folder', () => {
+  const { store, tree, work, item } = setup();
+  const PIN = '\u{1F4CC}';
+  const drop = (moving: string[], target: Node) => {
+    const dt = new DataTransfer();
+    tree.handleDrag(moving.map((sid) => tree.sessionNode(sid)), dt as any);
+    tree.handleDrop(target, dt as any);
+  };
+  const top = () => tree.sessionOrder(null);
+  const pinned = () => top().filter((sid) => store.get(sid)?.pinned);
+  const [a, b, c, d] = top();
+  assert.equal(top().length, 4, 'the four recent ones; the two old ones under "Older"');
+  // dragged up onto the first: right above it, only it pinned
+  drop([d], tree.sessionNode(a));
+  assert.deepEqual(top(), [d, a, b, c]);
+  assert.deepEqual(pinned(), [d]);
+  assert.ok(String(item(tree.sessionNode(d)).description).startsWith(PIN), 'a pin before what it does');
+  assert.ok(!String(item(tree.sessionNode(a)).description ?? '').includes(PIN));
+  assert.match(item(tree.sessionNode(d)).contextValue!, /Pinned$/);
+  assert.match(String((tree.resolveTreeItem(item(tree.sessionNode(d)) as any, tree.sessionNode(d)).tooltip as MarkdownString).value), /\$\(pin\) Pinned — it keeps its place/);
+  // dragged down onto an unpinned one: right below it, and the ones above hold their places
+  drop([a], tree.sessionNode(b));
+  assert.deepEqual(top(), [d, b, a, c]);
+  assert.deepEqual(pinned(), [d, b, a]);
+  // the same from a sub-agent's or second line's row: its session
+  settings.showSecondLine = true;
+  tree.setSecondLine(true);
+  drop([c], tree.lineNode(d));
+  assert.deepEqual(top(), [c, d, b, a], 'dragged up onto the line of the first');
+  // the order of the tree's rows
+  const sessionsAtTop = () => tree.getChildren().flatMap((n) => (n.kind === 'session' ? [n.id] : []));
+  assert.deepEqual(sessionsAtTop(), [c, d, b, a]);
+  // Unpin: back among the others, by their activity
+  model.unpin(store.state, [d, b, a]);
+  store.commit();
+  assert.deepEqual(top()[0], c);
+  assert.deepEqual(pinned(), [c]);
+  // from "Older": dropped onto a session at the top, it lands above it, pinned — and stays out of "Older"
+  drop([OLD], tree.sessionNode(c));
+  assert.deepEqual(top().slice(0, 2), [OLD, c]);
+  assert.equal(tree.getParent(tree.sessionNode(OLD)), undefined, 'at the top level, not under "Older"');
+  assert.ok(!tree.getChildren({ kind: 'older' }).some((n) => n.kind === 'session' && n.id === OLD));
+  // onto a session of another folder: moved into that folder, as before — unpinned there
+  drop([c], tree.sessionNode(IN_FOLDER));
+  assert.equal(store.get(c)?.folderId, work);
+  assert.equal(store.get(c)?.pinned, undefined);
+  const folder = tree.folderNode(work);
+  assert.equal(item(folder).contextValue, 'folder');
+  drop([IN_FOLDER], tree.sessionNode(c));
+  assert.equal(store.get(IN_FOLDER)?.pinned, true);
+  assert.equal(item(folder).contextValue, 'folderPinned', 'Unpin All on the folder');
+  // hidden: under "Hidden" without its pin; back in its place when unhidden
+  const place = tree.sessionOrder(work).indexOf(IN_FOLDER);
+  store.hide([IN_FOLDER]);
+  assert.equal(store.get(IN_FOLDER)?.hidden, true);
+  assert.equal(item(tree.sessionNode(IN_FOLDER)).contextValue, 'hiddenSession');
+  assert.ok(!String(item(tree.sessionNode(IN_FOLDER)).description ?? '').includes(PIN), 'no pin under "Hidden"');
+  store.unhide([IN_FOLDER]);
+  assert.equal(tree.sessionOrder(work).indexOf(IN_FOLDER), place, 'back in its place');
+  assert.ok(model.unpinFolder(store.state, work) >= 1);
+  store.commit();
+  assert.equal(item(folder).contextValue, 'folder');
+  // a folder dragged along, or a drop onto the session itself: no placing by hand
+  const before = JSON.stringify(store.state.pins);
+  const dt = new DataTransfer();
+  tree.handleDrag([tree.sessionNode(OLD)], dt as any);
+  tree.handleDrop(tree.sessionNode(OLD), dt as any);
+  assert.equal(JSON.stringify(store.state.pins), before);
+});
+
 test('tree: a session marked as unread looks finished — the green check, out of "Older", in its folder\'s counts, the second line', () => {
   const { store, tree, work, item, icon, ids } = setup();
   settings.showSecondLine = true;
@@ -389,6 +459,31 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   const group = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}`)?.group;
   assert.deepEqual([group('open'), group('markRead'), group('markUnread'), group('hideSession'), group('unhideSession')], ['1_open@1', '1_open@2', '1_open@2', '4_hide@1', '4_hide@1']);
   for (const cmd of added) assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === `sessionTree.${cmd}`)?.when, 'false', `${cmd}: needs a row`);
+  // a pinned row: the menu of its state, and Unpin right after Move to…; a folder with one: Unpin All
+  for (const st of ['running', 'waiting', 'done', 'idle', 'stale'] as const) {
+    const pinned = sessionContext({ status: st, pinned: true });
+    assert.equal(pinned, `${ctx(st)}Pinned`);
+    assert.deepEqual(commandsFor(pinned), [...commandsFor(ctx(st)), 'unpin'].sort(), `pinned (${st}): Unpin too`);
+    assert.deepEqual(submenusFor(pinned), ['sessionTree.labelMenu']);
+    assert.ok(!commandsFor(ctx(st)).includes('unpin'), `not pinned (${st}): no Unpin`);
+    assert.equal(sessionContext({ status: st, hidden: true, pinned: true }), 'hiddenSession', 'under "Hidden" as any hidden one');
+  }
+  assert.deepEqual(commandsFor('folderPinned'), [...commandsFor('folder'), 'unpinAll'].sort());
+  assert.ok(!commandsFor('folder').includes('unpinAll'));
+  const sessionGroup = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}` && matches(m.when, 'sessionIdlePinned'))?.group;
+  const folderGroup = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}` && matches(m.when, 'folderPinned'))?.group;
+  assert.deepEqual([sessionGroup('moveTo'), sessionGroup('unpin'), folderGroup('moveTo'), folderGroup('unpinAll')], ['2_edit@2', '2_edit@3', '2_edit@3', '2_edit@4']);
+  assert.deepEqual(
+    ['unpin', 'unpinAll', 'moveUp', 'moveDown'].map((x) => [titles[`sessionTree.${x}`], c.menus.commandPalette.find((m: Entry) => m.command === `sessionTree.${x}`)?.when]),
+    [['Unpin', 'false'], ['Unpin All', 'false'], ['Move Session Up', 'false'], ['Move Session Down', 'false']],
+  );
+  // keys while the tree has the focus (not in its find field): Alt+↑ / Alt+↓, F2 and Delete on a folder
+  const keys = Object.fromEntries((c.keybindings as { command: string; key: string; mac?: string; when: string }[]).map((k) => [k.command.replace('sessionTree.', ''), k]));
+  const inTree = 'focusedView == sessionTree.view && !inputFocus';
+  assert.deepEqual(
+    ['moveUp', 'moveDown', 'renameFolder', 'deleteFolder'].map((x) => [keys[x]?.key, keys[x]?.mac, keys[x]?.when]),
+    [['alt+up', undefined, inTree], ['alt+down', undefined, inTree], ['f2', undefined, inTree], ['delete', 'cmd+backspace', inTree]],
+  );
 });
 
 test('tree: a task started in the background — a row under its quiet session (no line of its own), the tooltip and the second line count it', () => {

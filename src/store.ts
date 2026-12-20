@@ -73,6 +73,8 @@ export interface SessionView {
   status: Status;
   event?: HookEvent;
   folderId?: string;
+  /** Placed by hand: it keeps its place at the top of its folder (TreeState.pins). */
+  pinned?: boolean;
   label?: model.LabelDef;
   /** Last prompt, start of the last reply, git branch — for the tooltip. */
   resume?: Resume;
@@ -780,6 +782,7 @@ export class SessionStore implements vscode.Disposable {
         status,
         event,
         folderId: scope.tree.placement[id],
+        pinned: scope.tree.pins[id] !== undefined || undefined,
         label: labelId ? scope.tree.labelDefs.find((l) => l.id === labelId) : undefined,
         resume,
         agents: showAgents ? [...agents, ...tasks.map((t) => taskRow(id, t))] : [],

@@ -93,21 +93,26 @@ export const OTHER_CONTEXT = { project: 'otherProject', folder: 'otherFolder', s
 /**
  * This window's session rows, by what their menu offers (package.json "viewItem …"): Mark as Unread
  * on a quiet one, Mark as Read on a finished one not seen yet, Hide on any of these and on one with
- * no signal; neither on a working or waiting one. Under "Hidden": only Copy Session ID and Unhide.
+ * no signal; neither on a working or waiting one. A pinned one ends in "Pinned" (Unpin). Under
+ * "Hidden": only Copy Session ID and Unhide.
  */
-export function sessionContext(v: { status: Status; hidden?: boolean } | undefined): string {
+export function sessionContext(v: { status: Status; hidden?: boolean; pinned?: boolean } | undefined): string {
   if (v?.hidden) return 'hiddenSession';
+  const pinned = v?.pinned ? 'Pinned' : '';
   switch (v?.status) {
     case 'idle':
-      return 'sessionIdle';
+      return `sessionIdle${pinned}`;
     case 'done':
-      return 'sessionDone';
+      return `sessionDone${pinned}`;
     case 'stale':
-      return 'sessionStale';
+      return `sessionStale${pinned}`;
     default:
-      return 'session';
+      return `session${pinned}`;
   }
 }
+
+/** Before the description of a pinned session: it keeps its place (TreeState.pins). */
+export const PIN_MARK = '\u{1F4CC}';
 
 /**
  * Is the row this session's, or one of its rows (sub-agents, background tasks, second lines)? A
@@ -622,14 +627,15 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   private containerLayouts(): Map<string, string> {
     const s = this.store.state;
     const own = [JSON.stringify(s.folders), JSON.stringify(s.labelDefs)];
-    for (const container of [null, ...Object.keys(s.folders)]) own.push(this.sessionsIn(container).map((v) => v.id).join(','));
+    // a pin changes the row's menu and the folder's ("Unpin All"), also when the order stays
+    for (const container of [null, ...Object.keys(s.folders)]) own.push(this.sessionsIn(container).map((v) => `${v.id}${v.pinned ? '*' : ''}`).join(','));
     own.push(this.olderSessions().map((v) => v.id).join(','));
     own.push(this.hiddenSessions().map((v) => v.id).join(','));
     const out = new Map<string, string>([['', own.join('\u0002')]]);
     if (!this.allOn) return out;
     for (const p of this.store.others()) {
       const parts = [JSON.stringify(p.state.folders), JSON.stringify(p.state.labelDefs)];
-      for (const container of [null, ...Object.keys(p.state.folders)]) parts.push(this.otherSessionsIn(p, container).map((v) => v.id).join(','));
+      for (const container of [null, ...Object.keys(p.state.folders)]) parts.push(this.otherSessionsIn(p, container).map((v) => `${v.id}${v.pinned ? '*' : ''}`).join(','));
       out.set(p.key, parts.join('\u0002'));
     }
     return out;
@@ -690,7 +696,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       const v = e.v;
       // a mark "unread" that ends while the session stays finished: its tooltip says so no more
       // (the tooltip counts the tasks in the background)
-      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.markedUnread !== undefined ? 'u' : ''}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}\u0001${v.backgroundTasks ?? 0}`);
+      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.markedUnread !== undefined ? 'u' : ''}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}\u0001${v.backgroundTasks ?? 0}\u0001${v.pinned ? 'p' : ''}`);
       if (e.line) lines.set(this.lineNodeOf(e), lineKey(secondLine(v, options)));
       agentSets.set(e.node, v.agents.map((a) => a.id).join(','));
       // with its own line, what a sub-agent does is shown there, not on its row
@@ -868,24 +874,42 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.store.all().filter((v) => !v.hidden);
   }
 
+  /** The sessions of a folder (null: the top level, "Older" included): the pinned ones first, then by activity. */
   private sessionsIn(folderId: string | null): SessionView[] {
-    return this.placed()
-      .filter((s) => (s.folderId ?? null) === folderId)
-      .sort(bySortOrder);
+    return model.orderSessions(
+      this.store.state.pins,
+      this.placed().filter((s) => (s.folderId ?? null) === folderId),
+      bySortOrder,
+    );
   }
 
   private otherSessionsIn(p: OtherProject, folderId: string | null): SessionView[] {
-    return [...p.sessions.values()].filter((s) => (s.folderId ?? null) === folderId).sort(bySortOrder);
+    return model.orderSessions(
+      p.state.pins,
+      [...p.sessions.values()].filter((s) => (s.folderId ?? null) === folderId),
+      bySortOrder,
+    );
+  }
+
+  /**
+   * The ids of the sessions a folder shows (null: the top level, without "Older"), in their order —
+   * what placing by hand (model.placeAt, moveBy) works on.
+   */
+  sessionOrder(folderId: string | null): string[] {
+    const cutoff = this.recentCutoff();
+    return this.sessionsIn(folderId)
+      .filter((v) => !this.isOlder(v, cutoff))
+      .map((v) => v.id);
   }
 
   private olderSessions(): SessionView[] {
     const cutoff = this.recentCutoff();
-    return this.sessionsIn(null).filter((s) => s.lastActivity < cutoff && !isLive(s));
+    return this.sessionsIn(null).filter((s) => this.isOlder(s, cutoff));
   }
 
-  /** Is the session under "Older"? (no folder, inactive for longer than recentDays, nothing going on, not hidden) */
+  /** Is the session under "Older"? (no folder, inactive for longer than recentDays, nothing going on, not pinned, not hidden) */
   private isOlder(v: SessionView, cutoff = this.recentCutoff()): boolean {
-    return !v.hidden && !v.folderId && v.lastActivity < cutoff && !isLive(v);
+    return !v.hidden && !v.folderId && !v.pinned && v.lastActivity < cutoff && !isLive(v);
   }
 
   /** The sessions under "Hidden", in the order of "Older": by their last activity. */
@@ -894,6 +918,12 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       .all()
       .filter((v) => v.hidden)
       .sort(bySortOrder);
+  }
+
+  /** Does the folder have a pinned session of its own (shown or hidden) — "Unpin All" on it? */
+  private hasPinned(folderId: string): boolean {
+    const s = this.store.state;
+    return Object.keys(s.pins).some((id) => s.placement[id] === folderId && this.store.get(id));
   }
 
   /** Recursive status counts for a folder's description. */
@@ -912,7 +942,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const cutoff = this.recentCutoff();
     const folders: Node[] = model.childFolders(s, null).map((id) => this.folderNode(id));
     const loose: Node[] = this.sessionsIn(null)
-      .filter((x) => x.lastActivity >= cutoff || isLive(x))
+      .filter((x) => !this.isOlder(x, cutoff))
       .map((x) => this.sessionNode(x.id));
     const older: Node[] = this.olderSessions().length ? [OLDER] : [];
     const hidden: Node[] = this.hiddenSessions().length ? [HIDDEN] : [];
@@ -1074,7 +1104,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
       const item = new vscode.TreeItem(f?.name ?? '?', collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
       const counts = node.kind === 'folder' ? this.folderCounts(node.id) : p && f ? this.otherFolderCounts(p, node.id) : countStatuses([]);
       item.id = node.kind === 'folder' ? `f:${node.id}` : `${this.prefixOf(node.project)}f:${node.id}`;
-      item.contextValue = node.kind === 'folder' ? 'folder' : OTHER_CONTEXT.folder;
+      item.contextValue = node.kind === 'folder' ? (this.hasPinned(node.id) ? 'folderPinned' : 'folder') : OTHER_CONTEXT.folder;
       // Collapsed with something going on inside: the session icon of the most urgent state
       // (blinking while working) — a call to open it. Otherwise a closed / opened folder.
       const inside = collapsed ? insideOf(counts) : undefined;
@@ -1143,7 +1173,9 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     // The time is a decoration badge (see SessionDecorations) so it stays visible in a narrow view.
     // What it does or asks first: a narrow view cuts the end, and the label still shows as the colour
     // of the name. With the second line, that is where it goes: here only the label.
-    item.description = line ? v.label?.name ?? '' : [v.action, v.label?.name].filter(Boolean).join(' · ');
+    const text = line ? v.label?.name ?? '' : [v.action, v.label?.name].filter(Boolean).join(' · ');
+    // placed by hand: a pin first (a narrow view cuts the end); under "Hidden" it has no place
+    item.description = v.pinned && !v.hidden ? [PIN_MARK, text].filter(Boolean).join(' ') : text;
     item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [node] };
     return item;
   }
@@ -1335,6 +1367,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     if (agents.length) facts.push(`$(type-hierarchy-sub) Sub-agent${agents.length > 1 ? 's' : ''}: ${agentCounts(agents)}`);
     if (v.backgroundTasks) facts.push(`$(server-process) ${tasksText(v.backgroundTasks)}`);
     if (!project) facts.push(this.isOpenInTab(v.title) ? '$(window) Open in a tab' : '$(history) Not open in a tab');
+    if (v.pinned && !v.hidden) facts.push(project ? '$(pin) Pinned in its window' : '$(pin) Pinned — it keeps its place; Unpin puts it back in the order by activity');
     if (v.hidden) facts.push('$(eye-closed) Hidden — counted nowhere until you unhide it or it does something');
     md.appendMarkdown(`${facts.join('  ·  ')}\n\n`);
     const showConversation = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showConversationInTooltip', true);
@@ -1411,6 +1444,7 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     // when handleDrag set nothing (a hidden session, "Older", a sub-agent row, another project's row)
     if (!Array.isArray(item.value)) return;
     const nodes = (item.value as Node[]).filter((n) => n.kind === 'folder' || (n.kind === 'session' && !this.store.get(n.id)?.hidden));
+    if (this.dropInPlace(target, nodes)) return;
     let dest: string | null = null;
     if (target?.kind === 'folder') dest = target.id;
     else if (target?.kind === 'session') dest = this.store.get(target.id)?.folderId ?? null;
@@ -1425,6 +1459,33 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     }
     this.store.commit();
     if (rejected) void vscode.window.showWarningMessage('A folder cannot be moved into itself.');
+  }
+
+  /**
+   * Sessions dropped onto a session of their own folder (or onto one of its rows): placed by hand
+   * there — dragged down, right below it; dragged up, right above it — and pinned with every session
+   * above the spot (model.placeAt). Anything else (a folder among them, a session of another folder,
+   * a target under "Older") is a move to a folder as before: returns false.
+   */
+  private dropInPlace(target: Node | undefined, nodes: readonly Node[]): boolean {
+    const targetId = target?.kind === 'session' ? target.id : target?.kind === 'agent' || target?.kind === 'line' || target?.kind === 'aline' ? target.sessionId : undefined;
+    const t = targetId ? this.store.get(targetId) : undefined;
+    if (!t || t.hidden || !nodes.length) return false;
+    const folderId = t.folderId ?? null;
+    const ids: string[] = [];
+    for (const n of nodes) {
+      const v = n.kind === 'session' ? this.store.get(n.id) : undefined;
+      if (!v || (v.folderId ?? null) !== folderId) return false;
+      ids.push(v.id);
+    }
+    const shown = this.sessionOrder(folderId);
+    if (!shown.includes(t.id)) return false;
+    // one dragged from "Older" comes after all the shown ones: dropped onto one, it lands above it
+    const order = [...shown, ...ids.filter((id) => !shown.includes(id))];
+    const from = Math.min(...ids.map((id) => order.indexOf(id)));
+    if (!model.placeAt(this.store.state, order, ids, t.id, from < order.indexOf(t.id))) return ids.includes(t.id);
+    this.store.commit();
+    return true;
   }
 }
 

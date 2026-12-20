@@ -189,6 +189,26 @@
         "category": "Session Tree"
       },
       {
+        "command": "sessionTree.unpin",
+        "title": "Unpin",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.unpinAll",
+        "title": "Unpin All",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.moveUp",
+        "title": "Move Session Up",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.moveDown",
+        "title": "Move Session Down",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.refresh",
         "title": "Refresh",
         "category": "Session Tree",
@@ -323,82 +343,92 @@
       "view/item/context": [
         {
           "command": "sessionTree.newSession",
-          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|folderPinned|project)$/",
           "group": "inline@1"
         },
         {
           "command": "sessionTree.newFolder",
-          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|folderPinned|project)$/",
           "group": "inline@2"
         },
         {
           "command": "sessionTree.newSession",
-          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|folderPinned|project)$/",
           "group": "1_new@1"
         },
         {
           "command": "sessionTree.newFolder",
-          "when": "view == sessionTree.view && viewItem =~ /^(folder|project)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder|folderPinned|project)$/",
           "group": "1_new@2"
         },
         {
           "command": "sessionTree.renameFolder",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
           "group": "2_edit@1"
         },
         {
           "command": "sessionTree.setFolderColor",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
           "group": "2_edit@2"
         },
         {
           "command": "sessionTree.moveTo",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
           "group": "2_edit@3"
         },
         {
+          "command": "sessionTree.unpinAll",
+          "when": "view == sessionTree.view && viewItem == folderPinned",
+          "group": "2_edit@4"
+        },
+        {
           "command": "sessionTree.deleteFolder",
-          "when": "view == sessionTree.view && viewItem == folder",
+          "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
           "group": "3_delete@1"
         },
         {
           "command": "sessionTree.setLabel",
-          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?$/",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
           "group": "inline@1"
         },
         {
           "command": "sessionTree.open",
-          "when": "view == sessionTree.view && viewItem =~ /^(session(Idle|Done|Stale)?|otherSession)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(session(Idle|Done|Stale)?(Pinned)?|otherSession)$/",
           "group": "1_open@1"
         },
         {
           "command": "sessionTree.markRead",
-          "when": "view == sessionTree.view && viewItem == sessionDone",
+          "when": "view == sessionTree.view && viewItem =~ /^sessionDone(Pinned)?$/",
           "group": "1_open@2"
         },
         {
           "command": "sessionTree.markUnread",
-          "when": "view == sessionTree.view && viewItem == sessionIdle",
+          "when": "view == sessionTree.view && viewItem =~ /^sessionIdle(Pinned)?$/",
           "group": "1_open@2"
         },
         {
           "submenu": "sessionTree.labelMenu",
-          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?$/",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
           "group": "2_edit@1"
         },
         {
           "command": "sessionTree.moveTo",
-          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?$/",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
           "group": "2_edit@2"
         },
         {
+          "command": "sessionTree.unpin",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?Pinned$/",
+          "group": "2_edit@3"
+        },
+        {
           "command": "sessionTree.copyId",
-          "when": "view == sessionTree.view && viewItem =~ /^(session(Idle|Done|Stale)?|otherSession|hiddenSession)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(session(Idle|Done|Stale)?(Pinned)?|otherSession|hiddenSession)$/",
           "group": "3_copy@1"
         },
         {
           "command": "sessionTree.hideSession",
-          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)(Pinned)?$/",
           "group": "4_hide@1"
         },
         {
@@ -446,6 +476,22 @@
         },
         {
           "command": "sessionTree.unhideSession",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.unpin",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.unpinAll",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.moveUp",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.moveDown",
           "when": "false"
         },
         {
@@ -696,6 +742,27 @@
         "key": "ctrl+alt+j",
         "mac": "cmd+alt+j",
         "when": "!notebookEditorFocused"
+      },
+      {
+        "command": "sessionTree.moveUp",
+        "key": "alt+up",
+        "when": "focusedView == sessionTree.view && !inputFocus"
+      },
+      {
+        "command": "sessionTree.moveDown",
+        "key": "alt+down",
+        "when": "focusedView == sessionTree.view && !inputFocus"
+      },
+      {
+        "command": "sessionTree.renameFolder",
+        "key": "f2",
+        "when": "focusedView == sessionTree.view && !inputFocus"
+      },
+      {
+        "command": "sessionTree.deleteFolder",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == sessionTree.view && !inputFocus"
       }
     ],
     "colors": [

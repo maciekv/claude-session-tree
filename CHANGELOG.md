@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.0 (unreleased)
+
+- **An order of your own.** Sessions are sorted by their last activity; to keep yours, drag a session onto another one in the same folder: dragged down, it lands right below it, dragged up, right above it. It is pinned there — a 📌 before its description — together with every session above the spot, so nothing jumps in between: the pinned sessions come first, in your order, the others follow by activity (a new one right below the pinned). <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> move the selected sessions one place. Right click → **Unpin** puts a session back among the others, **Unpin All** on a folder does it for the whole folder. A pinned session at the top level does not go under **Older**; moving it to another folder unpins it. With All Projects on, the other projects show their order read-only.
+- **F2** renames the selected folder and **Delete** (<kbd>⌘⌫</kbd> on macOS) deletes it, as in the Explorer (it asks first). These keys and <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> work while the tree has the focus, not in its find field.
+
 ## 0.17.1 (2026-12-20)
 
 - **A sub-agent in the background ends on time.** Claude Code's notice that an agent ended is read in all three forms it is written in — handed to Claude as a message, attached while Claude works, or only queued — not just the first. In recent transcripts most of these notices came only queued or attached: such an agent could stay listed as working until another sign of its end. Several notices in one line count, each.
