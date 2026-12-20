@@ -337,58 +337,53 @@ test('folders: add, nest, refuse cycles, delete moves content up', () => {
   assert.deepEqual(model.childFolders(s, null), [c]);
 });
 
-test('pins: sessions placed by hand come first in their folder, in their order; the rest by activity', () => {
+test('pins: a session placed by hand stays at its place, alone pinned; the others flow around it by activity', () => {
   const s = model.emptyState();
   const auto = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id); // stands in for "by activity"
-  const order = () => model.orderSessions(s.pins, ['A', 'B', 'C', 'D', 'E'].map((id) => ({ id })), auto).map((x) => x.id);
+  const ids = ['A', 'B', 'C', 'D', 'E'];
+  const order = (list = ids) => model.orderSessions(s.pins, list.map((id) => ({ id })), auto).map((x) => x.id);
   assert.deepEqual(order(), ['A', 'B', 'C', 'D', 'E'], 'nothing pinned: by activity');
-  // dragged up onto the first: right above it, only it pinned (nothing above the spot)
+  // dragged up onto the first: right above it, pinned at place 1
   assert.equal(model.placeAt(s, order(), ['E'], 'A', false), true);
   assert.deepEqual(order(), ['E', 'A', 'B', 'C', 'D']);
   assert.deepEqual(s.pins, { E: 1 });
-  // dragged down onto an unpinned one: right below it — it and all above it pinned, so the spot holds
+  // dragged down onto an unpinned one: right below it — only the moved one pinned, at place 3
   assert.equal(model.placeAt(s, order(), ['A'], 'B', true), true);
   assert.deepEqual(order(), ['E', 'B', 'A', 'C', 'D']);
-  assert.deepEqual(s.pins, { E: 1, B: 2, A: 3 });
-  // a pinned one moved up stays pinned, the ones it passed stay pinned after it, renumbered
+  assert.deepEqual({ ...s.pins }, { E: 1, A: 3 }, 'B, above it, stays free');
+  // the others flow around the pinned ones: one that becomes the most active takes the first free place
+  assert.deepEqual(order(['0', ...ids]), ['E', '0', 'A', 'B', 'C', 'D'], 'E and A keep places 1 and 3');
+  // a pinned one moved: the pinned ones keep the places they have now
   model.placeAt(s, order(), ['A'], 'E', false);
   assert.deepEqual(order(), ['A', 'E', 'B', 'C', 'D']);
-  assert.deepEqual(s.pins, { A: 1, E: 2, B: 3 });
-  // a pinned one moved down past the unpinned: everything above its new spot pinned
-  model.placeAt(s, order(), ['E'], 'C', true);
-  assert.deepEqual(order(), ['A', 'B', 'C', 'E', 'D']);
-  assert.deepEqual(s.pins, { A: 1, B: 2, C: 3, E: 4 });
-  // several at once, in the order they are shown
-  model.placeAt(s, order(), ['D', 'A'], 'B', true);
-  assert.deepEqual(order(), ['B', 'A', 'D', 'C', 'E']);
-  assert.deepEqual(s.pins, { B: 1, A: 2, D: 3, C: 4, E: 5 });
+  assert.deepEqual({ ...s.pins }, { A: 1, E: 2 });
+  // several at once, in the order they are shown, each at its place
+  model.placeAt(s, order(), ['D', 'A'], 'C', true);
+  assert.deepEqual(order(), ['E', 'B', 'C', 'A', 'D']);
+  assert.deepEqual({ ...s.pins }, { E: 1, A: 4, D: 5 });
   // nothing to move: the target among the moving, unknown ids, unknown target
   const before = JSON.stringify(s.pins);
   assert.equal(model.placeAt(s, order(), ['A'], 'A', true), false);
   assert.equal(model.placeAt(s, order(), ['X'], 'A', true), false);
   assert.equal(model.placeAt(s, order(), ['A'], 'X', true), false);
   assert.equal(JSON.stringify(s.pins), before);
-  // Unpin: back among the others, by activity; the pinned below it keep their order
+  // a place past the end (sessions gone): last
+  assert.deepEqual(order(['A', 'B', 'D']), ['B', 'A', 'D'], 'A at 4 and D at 5 with only one free: after it');
+  // Unpin: it flows again, the others keep their places
   assert.equal(model.unpin(s, ['A', 'nope']), 1);
-  assert.deepEqual(order(), ['B', 'D', 'C', 'E', 'A']);
+  assert.deepEqual(order(), ['E', 'A', 'B', 'C', 'D']);
 });
 
-test('pins: a pinned session the tree does not show now (hidden) keeps its place after the same session as before', () => {
+test('pins: a pinned session the tree does not show now (hidden) keeps its place and comes back to it', () => {
   const s = model.emptyState();
   const order = (ids: string[]) => model.orderSessions(s.pins, ids.map((id) => ({ id })), (a, b) => a.id.localeCompare(b.id)).map((x) => x.id);
-  // all four pinned, Q first; then Q hidden (not in the order the tree shows), and N put first
-  Object.assign(s.pins, { Q: 1, W: 2, N: 3, F: 4, H: 5 });
-  model.placeAt(s, ['W', 'N', 'F'], ['N'], 'W', false);
-  assert.deepEqual(order(['Q', 'W', 'N', 'F', 'H']), ['Q', 'N', 'W', 'F', 'H'], 'Q comes back first, H after F — no two on one place');
-  assert.deepEqual(new Set(Object.values(s.pins)).size, 5);
-  // one that was after W stays after W when W moves
-  Object.assign(s.pins, { A: 1, B: 2, X: 3, C: 4 });
-  for (const id of ['Q', 'W', 'N', 'F', 'H']) delete s.pins[id];
-  model.placeAt(s, ['A', 'B', 'C'], ['B'], 'C', true);
-  assert.deepEqual(order(['A', 'B', 'X', 'C']), ['A', 'C', 'B', 'X']);
+  s.pins.Q = 2; // Q hidden: not among what the tree shows
+  model.placeAt(s, ['A', 'B', 'C'], ['C'], 'A', false);
+  assert.deepEqual({ ...s.pins }, { Q: 2, C: 1 });
+  assert.deepEqual(order(['A', 'B', 'C', 'Q']), ['C', 'Q', 'A', 'B'], 'unhidden: back at place 2');
 });
 
-test('pins: one place up or down (Alt+↑ / Alt+↓), not past the ends', () => {
+test('pins: one place up or down (Alt+↑ / Alt+↓), not past the ends; only the moved ones pinned', () => {
   const s = model.emptyState();
   const ids = ['A', 'B', 'C', 'D'];
   const order = () => model.orderSessions(s.pins, ids.map((id) => ({ id })), (a, b) => a.id.localeCompare(b.id)).map((x) => x.id);
@@ -397,11 +392,11 @@ test('pins: one place up or down (Alt+↑ / Alt+↓), not past the ends', () => 
   assert.deepEqual(s.pins, {});
   assert.equal(model.moveBy(s, order(), ['C'], -1), true);
   assert.deepEqual(order(), ['A', 'C', 'B', 'D']);
-  assert.deepEqual(s.pins, { A: 1, C: 2 }, 'it and the one above it hold their places');
+  assert.deepEqual({ ...s.pins }, { C: 2 });
   model.moveBy(s, order(), ['A'], 1);
   assert.deepEqual(order(), ['C', 'A', 'B', 'D']);
-  assert.deepEqual(s.pins, { C: 1, A: 2 });
-  // two apart: they close up as a block below the one above the first
+  assert.deepEqual({ ...s.pins }, { C: 1, A: 2 });
+  // two apart: they close up as a block above the one before the first
   model.moveBy(s, order(), ['A', 'D'], -1);
   assert.deepEqual(order(), ['A', 'D', 'C', 'B']);
   assert.equal(model.moveBy(s, order(), ['X'], 1), false, 'not in the folder');
@@ -415,7 +410,7 @@ test('pins: another folder unpins (move, folder deleted), the same folder keeps 
   for (const id of ['S1', 'S2', 'S3']) model.placeSession(s, id, b);
   model.placeAt(s, ['S1', 'S2', 'S3'], ['S3'], 'S1', false);
   model.placeAt(s, ['S3', 'S1', 'S2'], ['S1'], 'S2', true);
-  assert.deepEqual({ ...s.pins }, { S3: 1, S2: 2, S1: 3 }); // (a copy: the assertion would narrow the type of s.pins)
+  assert.deepEqual({ ...s.pins }, { S3: 1, S1: 3 });
   model.placeSession(s, 'S3', b);
   assert.equal(s.pins.S3, 1, 'the same folder: kept');
   model.placeSession(s, 'S3', a);

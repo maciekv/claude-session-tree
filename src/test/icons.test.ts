@@ -122,10 +122,16 @@ test('pinned sessions: every session icon has a twin with the pin (media/pinned)
       const svg = fs.readFileSync(f, 'utf8');
       assert.ok(svg.includes(`d="${pin}"`), `${name}-${t}: the pin`);
       if (!source) continue;
-      // the same shapes as the plain icon: its bubbles, colours and animation
-      const shapes = (s: string) => (s.match(/<path d="M[37] [15]\.5H[^"]+"[^>]*stroke="[^"]+"/g) ?? []).map((x) => x.replace(/ mask="[^"]*"/, ''));
-      assert.deepEqual(shapes(svg), shapes(fs.readFileSync(path.join(root, 'media', `${source}-${t}.svg`), 'utf8')), `${name}-${t}: the drawing of ${source}`);
-      assert.equal((svg.match(/<animate /g) ?? []).length, (fs.readFileSync(path.join(root, 'media', `${source}-${t}.svg`), 'utf8').match(/<animate /g) ?? []).length);
+      // the front bubble of the plain icon as it is (colour, glyph, dashes, blinking); the pin where the back bubble was
+      const front = (x: string) =>
+        x
+          .replace(/<mask[\s\S]*?<\/mask>/g, '')
+          .match(/<path d="M3 5\.5H[^"]+"[^>]*?(\/>|>[\s\S]*?<\/path>)/)?.[0]
+          .replace(/ mask="[^"]*"/, '');
+      const plain = fs.readFileSync(path.join(root, 'media', `${source}-${t}.svg`), 'utf8');
+      assert.ok(front(plain), `${source}-${t}: its front bubble`);
+      assert.equal(front(svg), front(plain), `${name}-${t}: the front bubble of ${source}`);
+      assert.ok(!svg.includes('d="M7 1.5H13'), `${name}-${t}: no back bubble`);
     }
   }
 });

@@ -59,10 +59,10 @@ export interface TreeState {
    */
   hidden: Record<string, number>;
   /**
-   * sessionId → its place among the pinned sessions of its folder (or of the top level): 1, 2, 3…
-   * Pinned sessions come first in their folder, in this order, and stay there; the others follow,
-   * ordered by their activity. A session placed by hand is pinned, and so is every session above
-   * the spot (placeAt). Moving it to another folder unpins it. (States written before 0.18 have none.)
+   * sessionId → its place in its folder (or at the top level), 1 = first. A pinned session stays at
+   * its place; the others fill the places around it, ordered by their activity (orderSessions).
+   * Placing a session by hand pins it there (placeAt). Moving it to another folder unpins it.
+   * (States written before 0.18 have none.)
    */
   pins: Record<string, number>;
   labelDefs: LabelDef[];
@@ -307,29 +307,30 @@ export function placeSession(s: TreeState, sessionId: string, folderId: string |
 }
 
 /**
- * The sessions of one folder (or of the top level) in the tree's order: the pinned ones first, by
- * their place, then the others in `auto` order (their activity).
+ * The sessions of one folder (or of the top level) in the tree's order: each pinned one at its place
+ * (1 = first; past the end: last, in the order of their places), the others in the places left, in
+ * `auto` order (their activity) — they flow around the pinned ones.
  */
 export function orderSessions<T extends { id: string }>(pins: Record<string, number>, sessions: readonly T[], auto: (a: T, b: T) => number): T[] {
-  return [...sessions].sort((a, b) => {
-    const pa = pins[a.id];
-    const pb = pins[b.id];
-    if (pa !== undefined && pb !== undefined) return pa - pb || auto(a, b);
-    if (pa !== undefined) return -1;
-    if (pb !== undefined) return 1;
-    return auto(a, b);
-  });
+  const pinned = sessions.filter((x) => pins[x.id] !== undefined).sort((a, b) => pins[a.id] - pins[b.id] || auto(a, b));
+  const free = sessions.filter((x) => pins[x.id] === undefined).sort(auto);
+  const out: T[] = [];
+  let p = 0;
+  let f = 0;
+  while (p < pinned.length || f < free.length) {
+    if (p < pinned.length && (f >= free.length || pins[pinned[p].id] <= out.length + 1)) out.push(pinned[p++]);
+    else out.push(free[f++]);
+  }
+  return out;
 }
 
 /**
  * Places sessions by hand: `moving` goes right below or right above `target`, both among `order` —
- * the sessions of one folder as the tree shows them. The moved sessions and every session above the
- * spot are pinned, so the spot holds: what is above it stays as it is now. Sessions pinned further
- * down stay pinned after them. The folder's pins are numbered again 1, 2, 3… in the new order; a
- * pinned session of the folder that is not in `order` (a hidden one) keeps its place after the same
- * session as before.
- * Returns false (and changes nothing) when there is nothing to move: no moving session in `order`,
- * or the target is one of them or not there.
+ * the sessions of one folder as the tree shows them. Only the moved sessions are pinned, each at the
+ * place it lands on; the sessions pinned before keep the places they have now (numbered again), the
+ * others flow around them. A pinned session of the folder that is not in `order` (a hidden one)
+ * keeps its place. Returns false (and changes nothing) when there is nothing to move: no moving
+ * session in `order`, or the target is one of them or not there.
  */
 export function placeAt(s: TreeState, order: readonly string[], moving: readonly string[], target: string, below: boolean): boolean {
   const set = new Set(moving.filter((id) => order.includes(id)));
@@ -338,24 +339,9 @@ export function placeAt(s: TreeState, order: readonly string[], moving: readonly
   const rest = order.filter((id) => !set.has(id));
   const at = rest.indexOf(target) + (below ? 1 : 0);
   const next = [...rest.slice(0, at), ...moved, ...rest.slice(at)];
-  const last = at + moved.length - 1;
-  const pinned = next.filter((id, i) => i <= last || s.pins[id] !== undefined);
-  // Pinned sessions of the folder the tree does not show now (hidden ones) keep their place: right
-  // after the same session as before (or first), so they come back where they were.
-  const folder = s.placement[target] ?? null;
-  const before = Object.keys(s.pins)
-    .filter((id) => (s.placement[id] ?? null) === folder)
-    .sort((a, b) => s.pins[a] - s.pins[b]);
-  const after = new Map<string | null, string[]>();
-  let anchor: string | null = null;
-  for (const id of before) {
-    if (order.includes(id)) anchor = id;
-    else after.set(anchor, [...(after.get(anchor) ?? []), id]);
-  }
-  const all = [...(after.get(null) ?? [])];
-  for (const id of pinned) all.push(id, ...(after.get(id) ?? []));
-  for (const id of next) if (!pinned.includes(id)) delete s.pins[id];
-  all.forEach((id, i) => (s.pins[id] = i + 1));
+  next.forEach((id, i) => {
+    if (set.has(id) || s.pins[id] !== undefined) s.pins[id] = i + 1;
+  });
   return true;
 }
 

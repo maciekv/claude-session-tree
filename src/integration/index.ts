@@ -300,7 +300,7 @@ export async function run(): Promise<void> {
       assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folderPinned');
       await vscode.commands.executeCommand('sessionTree.moveDown', provider.sessionNode(second));
       assert.deepEqual(order(), [first, second], 'one place down');
-      assert.equal(store.get(first)?.pinned, true, 'the one above it holds its place');
+      assert.equal(store.get(first)?.pinned, undefined, 'only the moved one is pinned');
       // as the key calls it: no argument, the selected row
       await vscode.commands.executeCommand('sessionTree.view.focus');
       await until(() => api.view.visible, 'the view shown');
@@ -308,8 +308,11 @@ export async function run(): Promise<void> {
       await until(() => api.view.selection.length === 1 && api.view.selection[0].kind === 'session' && (api.view.selection[0] as { id: string }).id === second, 'the session selected');
       await vscode.commands.executeCommand('sessionTree.moveUp');
       assert.deepEqual(order(), [second, first], 'one place up, from the selection');
-      await vscode.commands.executeCommand('sessionTree.unpin', provider.sessionNode(first));
-      assert.equal(store.get(first)?.pinned, undefined);
+      await vscode.commands.executeCommand('sessionTree.unpin', provider.sessionNode(second));
+      assert.equal(store.get(second)?.pinned, undefined);
+      assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folder');
+      await vscode.commands.executeCommand('sessionTree.moveDown', provider.sessionNode(order()[0]));
+      assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folderPinned');
       await vscode.commands.executeCommand('sessionTree.unpinAll', provider.folderNode(sub));
       assert.deepEqual(Object.keys(store.state.pins), []);
       assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folder');

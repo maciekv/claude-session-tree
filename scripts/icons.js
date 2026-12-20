@@ -223,21 +223,28 @@ for (const theme of ['dark', 'light']) {
 console.log(`${Object.keys(FOLDER_COLORS.dark).length * 2} icons in ${labelOut}`);
 
 // ---- pinned sessions ----------------------------------------------------------------------------
-// A session placed in an order of your own (pinned) keeps its icon, with a small tilted pin (like
-// codicon "pin") in the empty top-left corner, in the icon colour — cut out of the bubbles with a
-// gap, as the two bubbles are cut from each other. VS Code draws one icon left of a title, so the
-// pin is part of it. media/pinned/<name>-<theme>.svg: w<N> working, waiting / done / stale, idle
-// (open in a tab), idle-dim (not open), dot and none (sessionTree.idleIcon), still (working with
-// workbench.reduceMotion).
+// A session placed in an order of your own (pinned): its front bubble as it is (the state's colour,
+// glyph, dashes, blinking) and, where the back bubble was, a pushpin stuck into it (like codicon
+// "pin"), in the icon colour, cut out of the bubble with a gap. VS Code draws one icon left of a
+// title, so the pin is part of it — big enough to be seen at a glance. media/pinned/<name>-<theme>.svg:
+// w<N> working, waiting / done / stale, idle (open in a tab), idle-dim (not open), dot and none
+// (sessionTree.idleIcon), still (working with workbench.reduceMotion).
 const PIN = 'M1.25 0.2H4.75V1.1H4.1V2.45L5.25 3.3V3.8H3.4V5.6H2.6V3.8H0.75V3.3L1.9 2.45V1.1H1.25Z';
-const pinGlyph = (attrs) => `<g transform="rotate(45 3 3)"><path d="${PIN}" ${attrs}/></g>`;
-const PIN_CUT = pinGlyph('fill="#000" stroke="#000" stroke-width="1.1" stroke-linejoin="round"');
+const PIN_SCALE = 1.45;
+const pinGlyph = (attrs) => `<g transform="translate(7 -0.8) rotate(45 ${fmt(3 * PIN_SCALE)} ${fmt(3 * PIN_SCALE)}) scale(${PIN_SCALE})"><path d="${PIN}" ${attrs}/></g>`;
+const PIN_CUT = pinGlyph(`fill="#000" stroke="#000" stroke-width="${fmt(1.1 / PIN_SCALE)}" stroke-linejoin="round"`);
 
-/** The same icon with the pin: every mask also cuts the pin out, every unmasked shape gets that cut, the pin on top. */
+/**
+ * The pinned twin of a session icon: without the back bubble (and the mask that cut it), every mask
+ * also cuts the pin out, every unmasked shape gets that cut, the pin on top.
+ */
 function pinned(svg, fg) {
-  const masked = svg
+  const front = svg
+    .replace(new RegExp(`  <path d="${BACK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*?(/>|>[\\s\\S]*?</path>)\\n`, 'g'), '')
+    .replace(/  <mask id="(m|b)">[^\n]*<\/mask>\n/g, '');
+  const masked = front
     .replace(/(<mask id="[^"]+"><rect width="16" height="16" fill="#fff"\/>)/g, `$1${PIN_CUT}`)
-    .replace(/<(path|circle)(?![^>]*\bmask=)([^>]*?)(\/?)>/g, (m, tag, attrs, close) => (/fill="#(000|fff)"/.test(attrs) ? m : `<${tag}${attrs} mask="url(#pin)"${close}>`));
+    .replace(/<(path|circle)(?![^>]*\bmask=)([^>]*?)(\/?)>/g, (m, tag, attrs, close) => `<${tag}${attrs} mask="url(#pin)"${close}>`);
   // shapes inside a mask keep no mask of their own
   const clean = masked.replace(/(<mask id="[^"]+">[\s\S]*?<\/mask>)/g, (m) => m.replace(/ mask="url\(#pin\)"/g, ''));
   return clean
@@ -245,19 +252,11 @@ function pinned(svg, fg) {
     .replace(/<\/svg>\n$/, `  ${pinGlyph(`fill="${fg}"`)}\n</svg>\n`);
 }
 
-/** The two bubbles as an outline in one colour (codicon comment-discussion), optionally faded (not open in a tab). */
-function bubblesSvg(color, faded) {
-  const g = faded ? ' opacity=".5"' : '';
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n` +
-    `  <mask id="m"><rect width="16" height="16" fill="#fff"/><path d="${FRONT}" fill="#000" stroke="#000" stroke-width="2.4" stroke-linejoin="round"/></mask>\n` +
-    `  <g${g}>\n` +
-    `  <path d="${BACK}" fill="none" stroke="${color}" stroke-width="1" stroke-linejoin="round" mask="url(#m)"/>\n` +
-    `  <path d="${FRONT}" fill="none" stroke="${color}" stroke-width="1" stroke-linejoin="round"/>\n` +
-    `  </g>\n` +
-    `</svg>\n`
-  );
-}
+/** The front bubble as an outline in one colour (the idle conversation icon). */
+const frontSvg = (color) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n` +
+  `  <path d="${FRONT}" fill="none" stroke="${color}" stroke-width="1" stroke-linejoin="round"/>\n` +
+  `</svg>\n`;
 
 const pinnedOut = path.join(__dirname, '..', 'media', 'pinned');
 fs.rmSync(pinnedOut, { recursive: true, force: true });
@@ -266,17 +265,18 @@ let pinnedIcons = 0;
 for (const theme of ['dark', 'light']) {
   const fg = STATUS_COLORS[theme].fg;
   const write = (name, svg) => {
-    fs.writeFileSync(path.join(pinnedOut, `${name}-${theme}.svg`), pinned(svg, fg));
+    fs.writeFileSync(path.join(pinnedOut, `${name}-${theme}.svg`), svg);
     pinnedIcons++;
   };
-  for (let v = 0; v < VARIANTS; v++) write(`w${v}`, fs.readFileSync(path.join(out, `w${v}-${theme}.svg`), 'utf8'));
-  for (const state of ['waiting', 'done', 'stale']) write(state, statusSvg(state, STATUS_COLORS[theme]));
-  write('idle', bubblesSvg(fg, false));
-  // the faded one: the whole row is dimmed (disabledForeground), its pin too
-  fs.writeFileSync(path.join(pinnedOut, `idle-dim-${theme}.svg`), pinned(bubblesSvg(fg, true), fg).replace(`<g transform="rotate(45 3 3)"><path d="${PIN}" fill="${fg}"/></g>`, `<g transform="rotate(45 3 3)" opacity=".5"><path d="${PIN}" fill="${fg}"/></g>`));
-  pinnedIcons++;
-  write('dot', `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n  <circle cx="8" cy="8" r="5.5" fill="none" stroke="${fg}" stroke-width="1"/>\n</svg>\n`);
-  write('none', `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n</svg>\n`);
-  write('still', bubblesSvg(PALETTE[theme][0], false));
+  for (let v = 0; v < VARIANTS; v++) write(`w${v}`, pinned(fs.readFileSync(path.join(out, `w${v}-${theme}.svg`), 'utf8'), fg));
+  for (const state of ['waiting', 'done', 'stale']) write(state, pinned(statusSvg(state, STATUS_COLORS[theme]), fg));
+  write('idle', pinned(frontSvg(fg), fg));
+  // not open in a tab: the whole icon dimmed, as the codicon is (disabledForeground)
+  write('idle-dim', pinned(frontSvg(fg), fg).replace(/(<svg [^>]*>\n)([\s\S]*)(<\/svg>\n)$/, '$1<g opacity=".5">\n$2</g>\n$3'));
+  // the plain styles (a dot, nothing): the pin alone, in the middle — a dot with a pin read as ♂
+  const alone = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">\n  <g transform="translate(2.9 3.07) rotate(45 5.1 4.93) scale(1.7)"><path d="${PIN}" fill="${fg}"/></g>\n</svg>\n`;
+  write('dot', alone);
+  write('none', alone);
+  write('still', pinned(frontSvg(PALETTE[theme][0]), fg));
 }
 console.log(`${pinnedIcons} icons in ${pinnedOut}`);

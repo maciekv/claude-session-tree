@@ -291,7 +291,7 @@ test('tree: rows under "Hidden" — their own menu, no second line, not dragged,
   assert.equal(ctx(DONE), 'sessionDone');
 });
 
-test('tree: sessions placed by hand — pinned at the top of their folder in your order, with a pin; Unpin, "Older", another folder', () => {
+test('tree: a session placed by hand — pinned at its place, a pin on its icon; the others flow around; Unpin, "Older", another folder', () => {
   const { store, tree, work, item } = setup();
   // the folder of a row's icon: media/pinned for a pinned session
   const iconDir = (n: Node) => path.basename(path.dirname((item(n).iconPath as { dark?: { path: string } } | undefined)?.dark?.path ?? ''));
@@ -313,10 +313,11 @@ test('tree: sessions placed by hand — pinned at the top of their folder in you
   assert.ok(!String(item(tree.sessionNode(d)).description ?? '').includes('\u{1F4CC}'), 'nothing added to the description');
   assert.match(item(tree.sessionNode(d)).contextValue!, /Pinned$/);
   assert.match(String((tree.resolveTreeItem(item(tree.sessionNode(d)) as any, tree.sessionNode(d)).tooltip as MarkdownString).value), /\$\(pin\) Pinned — it keeps its place/);
-  // dragged down onto an unpinned one: right below it, and the ones above hold their places
+  // dragged down onto an unpinned one: right below it, only it pinned (one moved, one pinned)
   drop([a], tree.sessionNode(b));
   assert.deepEqual(top(), [d, b, a, c]);
-  assert.deepEqual(pinned(), [d, b, a]);
+  assert.deepEqual(pinned(), [d, a]);
+  assert.notEqual(iconDir(tree.sessionNode(b)), 'pinned');
   // the same from a sub-agent's or second line's row: its session
   settings.showSecondLine = true;
   tree.setSecondLine(true);
@@ -380,8 +381,8 @@ test('tree: every change of the pins redraws — a drop, a move within the pinne
   model.moveBy(store.state, tree.sessionOrder(null), [a], 1);
   store.commit();
   assert.deepEqual(tree.sessionOrder(null).slice(0, 3), [c, b, a]);
-  redrawn('pinned ones swapped (only their places change)');
-  model.unpin(store.state, [b]);
+  redrawn('one place down');
+  model.unpin(store.state, [a]);
   store.commit();
   redrawn('Unpin');
   // a folder whose only pinned session is hidden: Unpin All leaves its menu
