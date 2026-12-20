@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0 (unreleased)
+## 0.17.0 (2026-12-20)
 
 - **A turn stopped on an API error** (a usage or rate limit, an overload, a problem with the account) shows as finished, not seen yet, with the reason in the second line and the tooltip — no longer as working, then "no signal". Read from the error notice Claude Code writes into the transcript (no Stop hook event follows such a turn); the hooks stay as they are.
 - **Tasks in the background, as Claude Code lists them.** With Claude Code 2.1.145 or later the Stop at the end of a turn lists what still runs in the background: that list now counts. A task started long before in a long session (further back than the transcript is read) gets its row too, and one that ended without a notice in the transcript goes. Without the list (an older Claude Code, a list cut off with a very long last reply), the transcript as before.
