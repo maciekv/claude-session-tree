@@ -301,12 +301,27 @@ function subAgentChecks(cli, { trace, window = 256 * 2 ** 20, overlap = 2 ** 20 
 function check(dir) {
   const read = (rel) => fs.readFileSync(path.join(dir, rel));
   const pkg = JSON.parse(read('package.json'));
-  const extJs = read(pkg.main ? pkg.main.replace(/^\.\//, '') : 'extension.js').toString('latin1');
+  // the code: pkg.main, and extension.js behind a loader (2.1.353: start.js runs it from what V8 compiled)
+  const mainRel = pkg.main ? pkg.main.replace(/^\.\//, '') : 'extension.js';
+  const extJs = [mainRel, ...(mainRel !== 'extension.js' && fs.existsSync(path.join(dir, 'extension.js')) ? ['extension.js'] : [])]
+    .map((rel) => read(rel).toString('latin1'))
+    .join('\n');
   const schema = JSON.parse(read('claude-code-settings.schema.json'));
   const cliRel = ['resources/native-binary/claude', 'resources/native-binary/claude.exe'].find((r) => fs.existsSync(path.join(dir, r)));
   const cli = cliRel ? read(cliRel) : Buffer.alloc(0);
   const inCli = (...strings) => strings.filter((s) => cli.indexOf(s) < 0);
   const sub = subAgentChecks(cli);
+  /**
+   * A claude binary that carries its code compiled (bytecode, 2.1.353 on) and not as source: the
+   * shape of that code cannot be read, only the names and texts it uses. A check whose code pattern
+   * is not found then passes as "names only" when every name it relies on is there.
+   */
+  const sourceless = cli.length > 0 && cli.indexOf('hook_event_name:"') < 0;
+  const viaNames = (key, missing) => {
+    if (!missing.length || !sourceless) return missing;
+    const gone = NAMES[key].filter((n) => cli.indexOf(n) < 0);
+    return gone.length ? gone.map((n) => `name ${n}`) : NAMES_ONLY;
+  };
   const commands = new Set((pkg.contributes?.commands ?? []).map((c) => c.command));
   const hookEvents = new Set(schema.properties?.hooks?.propertyNames?.enum ?? []);
 
@@ -319,24 +334,40 @@ function check(dir) {
     ['hook events in settings schema', 'live status', HOOK_SPECS.map((s) => s.event).filter((e) => !hookEvents.has(e))],
     ['setting `disableAllHooks`', 'Check Setup', schema.properties?.disableAllHooks ? [] : ['disableAllHooks']],
     ['Notification types', 'waiting for you', inCli('permission_prompt', 'elicitation_dialog')],
-    ['permission notification names the tool as Claude Code shows it ("Click")', 'the line of a waiting session', sub.permissionPrompt()],
+    ['permission notification names the tool as Claude Code shows it ("Click")', 'the line of a waiting session', viaNames('permissionPrompt', sub.permissionPrompt())],
     ['hook payload fields', 'live status', inCli('session_id', 'hook_event_name', 'transcript_path', 'tool_name', 'notification_type')],
     ['transcript title lines', 'titles', inCli('"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt')],
     ['transcript message fields', 'last activity, branch, sub-agents', inCli('timestamp', 'gitBranch', 'isSidechain')],
-    ['`[Request interrupted by user` messages', 'interrupted = idle', sub.interrupted()],
-    ['sub-agent hook payloads: `agent_id` before `tool_input`', 'sub-agent live status', sub.hookAgentId()],
-    ['`SubagentStop` payload with `agent_id`', 'sub-agent ended', sub.subagentStop()],
-    ['files `subagents/[workflows/<run>/]agent-<id>.jsonl` and `.meta.json`', 'sub-agents under the session', sub.files()],
-    ['meta fields agentType, description, workflowPhase, spawnDepth, requestShape, inWorkflowRun, finished', 'sub-agent type, phase, background, ended', sub.metaFields()],
-    ['transcript markers `isApiErrorMessage`, `toolEndsTurn`, `is_error`', 'last reply, sub-agent ended', sub.endMarkers()],
-    ['final tools `StructuredOutput`, `SubagentHandback` end the turn', 'sub-agent ended', sub.finalTools()],
-    ['background agents: `async_launched`, task notifications, `stoppedByUser`, workflow run file', 'sub-agent ended, moved to the background', sub.backgroundSignals()],
+    ['`[Request interrupted by user` messages', 'interrupted = idle', viaNames('interrupted', sub.interrupted())],
+    ['sub-agent hook payloads: `agent_id` before `tool_input`', 'sub-agent live status', viaNames('hookAgentId', sub.hookAgentId())],
+    ['`SubagentStop` payload with `agent_id`', 'sub-agent ended', viaNames('subagentStop', sub.subagentStop())],
+    ['files `subagents/[workflows/<run>/]agent-<id>.jsonl` and `.meta.json`', 'sub-agents under the session', viaNames('files', sub.files())],
+    ['meta fields agentType, description, workflowPhase, spawnDepth, requestShape, inWorkflowRun, finished', 'sub-agent type, phase, background, ended', viaNames('metaFields', sub.metaFields())],
+    ['transcript markers `isApiErrorMessage`, `toolEndsTurn`, `is_error`', 'last reply, sub-agent ended', viaNames('endMarkers', sub.endMarkers())],
+    ['final tools `StructuredOutput`, `SubagentHandback` end the turn', 'sub-agent ended', viaNames('finalTools', sub.finalTools())],
+    ['background agents: `async_launched`, task notifications, `stoppedByUser`, workflow run file', 'sub-agent ended, moved to the background', viaNames('backgroundSignals', sub.backgroundSignals())],
     ['background tasks: `backgroundTaskId`, `<tool-use-id>` in task notifications, `TaskStop`, the registry of processes (`procStart`)', 'tasks in the background under the session', inCli('backgroundTaskId', '<tool-use-id>', 'TaskStop', 'procStart')],
     ['Stop hook lists `background_tasks`', 'tasks in the background under the session', inCli('background_tasks')],
   ];
   if (!cliRel) results.push(['bundled `claude` binary', 'transcript / hook checks', ['resources/native-binary/claude']]);
   return { version: pkg.version, results };
 }
+
+/** What each code check relies on, by name: looked for where the code cannot be read (bytecode). */
+const NAMES = {
+  hookAgentId: ['agent_id', 'tool_input', 'hook_event_name', 'PreToolUse', 'PostToolUse', 'PermissionRequest'],
+  subagentStop: ['SubagentStop', 'agent_id', 'agent_transcript_path'],
+  files: ['subagents', 'workflows', '.meta.json', 'agent-', '.jsonl'],
+  metaFields: ['agentType', 'workflowPhase', 'spawnDepth', 'requestShape', 'inWorkflowRun', 'finished', 'persistAgentMetadata'],
+  endMarkers: ['isApiErrorMessage', 'toolEndsTurn', 'is_error', 'endsTurn'],
+  finalTools: ['StructuredOutput', 'SubagentHandback', 'endsTurn'],
+  backgroundSignals: ['async_launched', 'task-notification', '<task-notification>', '<task-id>', '<status>', 'stoppedByUser'],
+  interrupted: ['[Request interrupted by user]', '[Request interrupted by user for tool use]'],
+  permissionPrompt: ['Claude needs your permission to use', 'permission_prompt'],
+};
+/** A check passed on names alone (the code is compiled: its shape cannot be checked). */
+const NAMES_ONLY = 'names';
+const failedOf = (missing) => Array.isArray(missing) && missing.length > 0;
 
 async function main() {
   const arg = process.argv[2];
@@ -349,16 +380,19 @@ async function main() {
     if (downloaded) fs.rmSync(path.dirname(dir), { recursive: true, force: true }); // ~600 MB unpacked
   }
   const { version, results } = checked;
-  const failed = results.filter(([, , missing]) => missing.length);
+  const failed = results.filter(([, , missing]) => failedOf(missing));
+  const namesOnly = results.filter(([, , missing]) => missing === NAMES_ONLY).length;
 
   console.log(`Claude Code for VS Code ${version} (${dir.replace(os.homedir(), '~')})\n`);
   for (const [what, usedFor, missing] of results) {
-    console.log(`${missing.length ? '✗' : '✓'} ${what.replace(/`/g, '')} — ${usedFor}${missing.length ? `  MISSING: ${missing.join(', ')}` : ''}`);
+    const mark = missing === NAMES_ONLY ? '~' : failedOf(missing) ? '✗' : '✓';
+    console.log(`${mark} ${what.replace(/`/g, '')} — ${usedFor}${failedOf(missing) ? `  MISSING: ${missing.join(', ')}` : missing === NAMES_ONLY ? '  (names only)' : ''}`);
   }
+  if (namesOnly) console.log(`\n~ ${namesOnly} check(s) by names only: this claude binary carries its code compiled, so the shape of the code cannot be read — the names and texts it relies on are there.`);
   console.log(failed.length ? `\n${failed.length} check(s) failed.` : '\nAll good.');
 
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const rows = results.map(([what, usedFor, missing]) => `| ${missing.length ? '❌' : '✅'} | ${what} | ${usedFor} | ${missing.map((m) => `\`${m}\``).join(', ')} |`);
+    const rows = results.map(([what, usedFor, missing]) => `| ${missing === NAMES_ONLY ? '🟡 names only' : failedOf(missing) ? '❌' : '✅'} | ${what} | ${usedFor} | ${failedOf(missing) ? missing.map((m) => `\`${m}\``).join(', ') : ''} |`);
     const md = [`### Claude Code for VS Code ${version}`, '', '| | Relied on | Used for | Missing |', '|---|---|---|---|', ...rows, ''].join('\n');
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
   }
@@ -372,4 +406,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { check, subAgentChecks, topLevelArgs };
+module.exports = { check, subAgentChecks, topLevelArgs, NAMES, NAMES_ONLY };

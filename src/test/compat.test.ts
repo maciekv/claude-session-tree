@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 
@@ -214,5 +216,35 @@ test('compat: a lookbehind at the start of a window sees the text before it', ()
   const tp = decoy.lastIndexOf(META);
   for (const window of [tp - 1, tp, tp + 1]) {
     assert.deepEqual(checks(decoy, { window }).files(), ['.meta.json next to the .jsonl'], `window ${window}`);
+  }
+});
+
+test('compat: extension.js behind a loader is read, and a claude binary with compiled code passes on names only', () => {
+  const { check, NAMES, NAMES_ONLY } = require(path.resolve(__dirname, '..', '..', 'scripts', 'compat-check.js'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'st-compat-'));
+  try {
+    const write = (rel: string, text: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), text);
+    };
+    write('package.json', JSON.stringify({ version: '9.9.9', main: './start.js', contributes: { commands: [{ command: 'claude-vscode.primaryEditor.open' }, { command: 'claude-vscode.editor.open' }] } }));
+    write('start.js', "const file = path.join(__dirname, 'extension.js')");
+    write('extension.js', 'viewType:"claudeVSCodePanel";case"/open":{let s=u.get("session")}');
+    write('claude-code-settings.schema.json', JSON.stringify({ properties: { disableAllHooks: {}, hooks: { additionalProperties: {} } } }));
+    // a string table of a compiled binary: every name, no code around them
+    const names = new Set<string>(Object.values(NAMES as Record<string, string[]>).flat());
+    for (const n of ['permission_prompt', 'elicitation_dialog', 'session_id', 'hook_event_name', 'transcript_path', 'tool_name', 'notification_type', '"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt', 'timestamp', 'gitBranch', 'isSidechain', 'backgroundTaskId', '<tool-use-id>', 'TaskStop', 'procStart', 'background_tasks']) names.add(n);
+    write('resources/native-binary/claude', [...names].join(''));
+    const byWhat = (r: { results: [string, string, unknown][] }) => new Map(r.results.map(([what, , missing]) => [what, missing]));
+    let res = byWhat(check(dir));
+    assert.deepEqual(res.get('tab type `claudeVSCodePanel`'), [], 'found in extension.js, not in the loader');
+    assert.equal(res.get('`[Request interrupted by user` messages'), NAMES_ONLY);
+    assert.equal(res.get('transcript markers `isApiErrorMessage`, `toolEndsTurn`, `is_error`'), NAMES_ONLY);
+    // a name gone: that check fails, by name
+    write('resources/native-binary/claude', [...names].filter((n) => n !== 'toolEndsTurn').join(''));
+    res = byWhat(check(dir));
+    assert.deepEqual(res.get('transcript markers `isApiErrorMessage`, `toolEndsTurn`, `is_error`'), ['name toolEndsTurn']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
