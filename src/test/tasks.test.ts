@@ -222,6 +222,7 @@ test('registry: live processes by session — a pid that runs, not one that is g
   const registry = new ProcessRegistry(
     () => reg,
     (pid) => (asked++, alive.has(pid)),
+    () => T0 - 86_400_000, // booted a day before the entries, whenever the machine running the test did
   );
   assert.equal(registry.read(), undefined, 'Claude Code before the registry');
   fs.mkdirSync(reg);
