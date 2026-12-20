@@ -293,7 +293,8 @@ test('tree: rows under "Hidden" — their own menu, no second line, not dragged,
 
 test('tree: sessions placed by hand — pinned at the top of their folder in your order, with a pin; Unpin, "Older", another folder', () => {
   const { store, tree, work, item } = setup();
-  const PIN = '\u{1F4CC}';
+  // the folder of a row's icon: media/pinned for a pinned session
+  const iconDir = (n: Node) => path.basename(path.dirname((item(n).iconPath as { dark?: { path: string } } | undefined)?.dark?.path ?? ''));
   const drop = (moving: string[], target: Node) => {
     const dt = new DataTransfer();
     tree.handleDrag(moving.map((sid) => tree.sessionNode(sid)), dt as any);
@@ -307,8 +308,9 @@ test('tree: sessions placed by hand — pinned at the top of their folder in you
   drop([d], tree.sessionNode(a));
   assert.deepEqual(top(), [d, a, b, c]);
   assert.deepEqual(pinned(), [d]);
-  assert.ok(String(item(tree.sessionNode(d)).description).startsWith(PIN), 'a pin before what it does');
-  assert.ok(!String(item(tree.sessionNode(a)).description ?? '').includes(PIN));
+  assert.equal(iconDir(tree.sessionNode(d)), 'pinned', 'its icon with the pin, left of the title');
+  assert.notEqual(iconDir(tree.sessionNode(a)), 'pinned');
+  assert.ok(!String(item(tree.sessionNode(d)).description ?? '').includes('\u{1F4CC}'), 'nothing added to the description');
   assert.match(item(tree.sessionNode(d)).contextValue!, /Pinned$/);
   assert.match(String((tree.resolveTreeItem(item(tree.sessionNode(d)) as any, tree.sessionNode(d)).tooltip as MarkdownString).value), /\$\(pin\) Pinned — it keeps its place/);
   // dragged down onto an unpinned one: right below it, and the ones above hold their places
@@ -347,7 +349,7 @@ test('tree: sessions placed by hand — pinned at the top of their folder in you
   store.hide([IN_FOLDER]);
   assert.equal(store.get(IN_FOLDER)?.hidden, true);
   assert.equal(item(tree.sessionNode(IN_FOLDER)).contextValue, 'hiddenSession');
-  assert.ok(!String(item(tree.sessionNode(IN_FOLDER)).description ?? '').includes(PIN), 'no pin under "Hidden"');
+  assert.notEqual(iconDir(tree.sessionNode(IN_FOLDER)), 'pinned', 'no pin under "Hidden"');
   store.unhide([IN_FOLDER]);
   assert.equal(tree.sessionOrder(work).indexOf(IN_FOLDER), place, 'back in its place');
   assert.ok(model.unpinFolder(store.state, work) >= 1);

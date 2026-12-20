@@ -295,7 +295,7 @@ export async function run(): Promise<void> {
       provider.handleDrop(provider.sessionNode(first), dtPin); // dragged up: right above it
       assert.deepEqual(order(), [second, first]);
       assert.equal(store.get(second)?.pinned, true);
-      assert.ok(String(provider.getTreeItem(provider.sessionNode(second)).description).startsWith('\u{1F4CC}'), 'a pin first');
+      assert.match(((provider.getTreeItem(provider.sessionNode(second)).iconPath as { dark: vscode.Uri }).dark).path, /\/media\/pinned\/[\w-]+-dark\.svg$/, 'its icon with the pin');
       assert.match(provider.getTreeItem(provider.sessionNode(second)).contextValue ?? '', /Pinned$/);
       assert.equal(provider.getTreeItem(provider.folderNode(sub)).contextValue, 'folderPinned');
       await vscode.commands.executeCommand('sessionTree.moveDown', provider.sessionNode(second));

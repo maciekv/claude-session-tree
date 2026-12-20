@@ -111,8 +111,6 @@ export function sessionContext(v: { status: Status; hidden?: boolean; pinned?: b
   }
 }
 
-/** Before the description of a pinned session: it keeps its place (TreeState.pins). */
-export const PIN_MARK = '\u{1F4CC}';
 
 /**
  * Is the row this session's, or one of its rows (sub-agents, background tasks, second lines)? A
@@ -206,12 +204,17 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
    * Waiting / done / no signal: the same two bubbles — front bubble lit orange with "?", lit green
    * with a check, or a dashed amber outline (media/status, scripts/icons.js), so every state looks like one set.
    */
-  private statusIcon(status: 'waiting' | 'done' | 'stale'): vscode.TreeItem['iconPath'] {
+  private statusIcon(status: 'waiting' | 'done' | 'stale', pinned = false): vscode.TreeItem['iconPath'] {
     const st = STATUS[status];
     if (!this.extensionUri) return new vscode.ThemeIcon(st.icon, st.color ? new vscode.ThemeColor(st.color) : undefined);
+    return this.mediaIcon(pinned ? 'pinned' : 'status', status);
+  }
+
+  /** media/<dir>/<name>-light.svg and -dark.svg. */
+  private mediaIcon(dir: string, name: string): vscode.TreeItem['iconPath'] {
     return {
-      light: vscode.Uri.joinPath(this.extensionUri, 'media', 'status', `${status}-light.svg`),
-      dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'status', `${status}-dark.svg`),
+      light: vscode.Uri.joinPath(this.extensionUri!, 'media', dir, `${name}-light.svg`),
+      dark: vscode.Uri.joinPath(this.extensionUri!, 'media', dir, `${name}-dark.svg`),
     };
   }
 
@@ -228,15 +231,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
   }
 
   /** Working: the conversation icon with both bubbles blinking in changing colours (media/working, scripts/icons.js). */
-  private workingIcon(sessionId: string): vscode.TreeItem['iconPath'] {
+  private workingIcon(sessionId: string, pinned = false): vscode.TreeItem['iconPath'] {
+    if (this.extensionUri && pinned && reduceMotion()) return this.mediaIcon('pinned', 'still');
     if (!this.extensionUri || reduceMotion()) return new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('charts.blue'));
     let h = 0;
     for (let i = 0; i < sessionId.length; i++) h = (h * 31 + sessionId.charCodeAt(i)) >>> 0;
     const n = h % WORKING_VARIANTS; // each session its own rhythm and colours, always the same one
-    return {
-      light: vscode.Uri.joinPath(this.extensionUri, 'media', 'working', `w${n}-light.svg`),
-      dark: vscode.Uri.joinPath(this.extensionUri, 'media', 'working', `w${n}-dark.svg`),
-    };
+    return this.mediaIcon(pinned ? 'pinned' : 'working', `w${n}`);
   }
 
   /**
@@ -595,14 +596,17 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return this.openTabLabels;
   }
 
-  /** Idle sessions: a conversation icon (bright = open in a tab, dimmed = history), plain dots, or nothing. */
-  private idleIcon(v: SessionView): vscode.ThemeIcon {
+  /**
+   * Idle sessions: a conversation icon (bright = open in a tab, dimmed = history), plain dots, or
+   * nothing. A pinned one: the same drawn with the pin (media/pinned), as codicons cannot carry one.
+   */
+  private idleIcon(v: SessionView, pinned = false): vscode.TreeItem['iconPath'] {
     const style = vscode.workspace.getConfiguration('sessionTree').get<string>('idleIcon', 'conversation');
+    const open = style !== 'conversation' || this.isOpenInTab(v.title);
+    if (pinned && this.extensionUri) return this.mediaIcon('pinned', style === 'dot' ? 'dot' : style === 'none' ? 'none' : open ? 'idle' : 'idle-dim');
     if (style === 'dot') return new vscode.ThemeIcon('circle-outline');
     if (style === 'none') return new vscode.ThemeIcon('blank');
-    return this.isOpenInTab(v.title)
-      ? new vscode.ThemeIcon('comment-discussion')
-      : new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('disabledForeground'));
+    return open ? new vscode.ThemeIcon('comment-discussion') : new vscode.ThemeIcon('comment-discussion', new vscode.ThemeColor('disabledForeground'));
   }
 
   /** Shows a clickable "Turn on live status" row at the top while the hooks are missing. */
@@ -1169,14 +1173,14 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
           : vscode.TreeItemCollapsibleState.None,
     );
     if (!v) return item;
-    item.iconPath = v.status === 'idle' ? this.idleIcon(v) : v.status === 'running' ? this.workingIcon(v.id) : this.statusIcon(v.status);
+    // placed by hand: its icon with a pin in the corner (left of the title, where it is seen); under "Hidden" it has no place
+    const pinned = !!v.pinned && !v.hidden;
+    item.iconPath = v.status === 'idle' ? this.idleIcon(v, pinned) : v.status === 'running' ? this.workingIcon(v.id, pinned) : this.statusIcon(v.status, pinned);
     item.resourceUri = sessionUri(v.id);
     // The time is a decoration badge (see SessionDecorations) so it stays visible in a narrow view.
     // What it does or asks first: a narrow view cuts the end, and the label still shows as the colour
     // of the name. With the second line, that is where it goes: here only the label.
-    const text = line ? v.label?.name ?? '' : [v.action, v.label?.name].filter(Boolean).join(' · ');
-    // placed by hand: a pin first (a narrow view cuts the end); under "Hidden" it has no place
-    item.description = v.pinned && !v.hidden ? [PIN_MARK, text].filter(Boolean).join(' ') : text;
+    item.description = line ? v.label?.name ?? '' : [v.action, v.label?.name].filter(Boolean).join(' · ');
     item.command = { command: 'sessionTree.open', title: 'Open Session', arguments: [node] };
     return item;
   }

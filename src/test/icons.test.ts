@@ -90,11 +90,42 @@ test('icons: files in media/ use exactly the palette (run npm run icons after ed
       '#000',
       '#fff',
     ]);
-    for (const dir of ['working', 'status', 'agent', 'folder', 'label']) {
+    for (const dir of ['working', 'status', 'agent', 'folder', 'label', 'pinned']) {
       for (const f of fs.readdirSync(path.join(root, 'media', dir)).filter((n) => n.endsWith(`-${t}.svg`))) {
         const svg = fs.readFileSync(path.join(root, 'media', dir, f), 'utf8');
         for (const c of svg.match(/#[0-9a-fA-F]{3,6}\b/g) ?? []) assert.ok(allowed.has(c.toLowerCase()), `${dir}/${f}: ${c} is not in the palette`);
       }
+    }
+  }
+});
+
+test('pinned sessions: every session icon has a twin with the pin (media/pinned), the same drawing plus the pin, in both themes', () => {
+  const tree = fs.readFileSync(path.join(root, 'src', 'tree.ts'), 'utf8');
+  const variants = Number(/const WORKING_VARIANTS = (\d+)/.exec(tree)?.[1]);
+  const pin = /const PIN = '([^']+)'/.exec(fs.readFileSync(path.join(root, 'scripts', 'icons.js'), 'utf8'))?.[1];
+  assert.ok(pin, 'the pin in scripts/icons.js');
+  for (const t of THEMES) {
+    const twins: [string, string | undefined][] = [
+      ...Array.from({ length: variants }, (_, n): [string, string] => [`w${n}`, `working/w${n}`]),
+      ['waiting', 'status/waiting'],
+      ['done', 'status/done'],
+      ['stale', 'status/stale'],
+      ['idle', undefined],
+      ['idle-dim', undefined],
+      ['dot', undefined],
+      ['none', undefined],
+      ['still', undefined],
+    ];
+    for (const [name, source] of twins) {
+      const f = path.join(root, 'media', 'pinned', `${name}-${t}.svg`);
+      assert.ok(fs.existsSync(f), `media/pinned/${name}-${t}.svg is missing (npm run icons)`);
+      const svg = fs.readFileSync(f, 'utf8');
+      assert.ok(svg.includes(`d="${pin}"`), `${name}-${t}: the pin`);
+      if (!source) continue;
+      // the same shapes as the plain icon: its bubbles, colours and animation
+      const shapes = (s: string) => (s.match(/<path d="M[37] [15]\.5H[^"]+"[^>]*stroke="[^"]+"/g) ?? []).map((x) => x.replace(/ mask="[^"]*"/, ''));
+      assert.deepEqual(shapes(svg), shapes(fs.readFileSync(path.join(root, 'media', `${source}-${t}.svg`), 'utf8')), `${name}-${t}: the drawing of ${source}`);
+      assert.equal((svg.match(/<animate /g) ?? []).length, (fs.readFileSync(path.join(root, 'media', `${source}-${t}.svg`), 'utf8').match(/<animate /g) ?? []).length);
     }
   }
 });
