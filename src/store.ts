@@ -73,6 +73,8 @@ export interface SessionView {
   status: Status;
   event?: HookEvent;
   folderId?: string;
+  /** The transcript this view was read from (none for a session known only from its events). */
+  file?: string;
   /** Placed by hand: it keeps its place at the top of its folder (TreeState.pins). */
   pinned?: boolean;
   label?: model.LabelDef;
@@ -737,7 +739,7 @@ export class SessionStore implements vscode.Disposable {
      * and `workAt` (the transcript's last message of the conversation itself, SessionInfo.lastWorkAt)
      * come with a session that has a transcript (not with one known only from its events).
      */
-    const build = (id: string, title: string, activityAt: number, end: { interrupted: boolean; apiError?: string }, resume?: Resume, workAt?: number, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
+    const build = (id: string, title: string, activityAt: number, end: { interrupted: boolean; apiError?: string; file?: string }, resume?: Resume, workAt?: number, projectDir?: string, parent?: ParentSignals, scope = ownScope): SessionView => {
       const event = this.events.get(id);
       const seenAt = scope.seenAt(id);
       let own = effectiveStatus(event, {
@@ -785,6 +787,7 @@ export class SessionStore implements vscode.Disposable {
         status,
         event,
         folderId: scope.tree.placement[id],
+        file: end.file,
         pinned: scope.tree.pins[id] !== undefined || undefined,
         label: labelId ? scope.tree.labelDefs.find((l) => l.id === labelId) : undefined,
         resume,
@@ -1263,12 +1266,12 @@ export class SessionStore implements vscode.Disposable {
 
   /** The transcript of one of this window's sessions and the workspace folder it ran in, or undefined (none, or not in this window's project). */
   transcriptOf(id: string): { file: string; folder: string } | undefined {
-    if (!/^[\w-]{1,128}$/.test(id)) return undefined;
-    for (let i = 0; i < this.projectDirs.length; i++) {
-      const file = path.join(this.projectDirs[i], `${id}.jsonl`);
-      if (fs.existsSync(file)) return { file, folder: this.projectFolders[i] };
-    }
-    return undefined;
+    // the file the tree shows the session from (with a transcript in two project dirs: that one)
+    const file = this.sessions.get(id)?.file;
+    if (!file || !fs.existsSync(file)) return undefined;
+    const dir = pathKey(path.dirname(file));
+    const i = this.projectDirs.findIndex((d) => pathKey(d) === dir);
+    return i >= 0 ? { file, folder: this.projectFolders[i] } : undefined;
   }
 
   /**

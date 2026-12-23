@@ -30,7 +30,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": true,
-      "description": "Only reads Claude Code data; nothing from the folder is executed. Claude Code itself stays off until the folder is trusted."
+      "description": "Reads Claude Code data (Rename… adds one line to a session's transcript); nothing from the folder is executed, and Open in Terminal waits until the folder is trusted. Claude Code itself stays off until the folder is trusted."
     },
     "virtualWorkspaces": {
       "supported": false,

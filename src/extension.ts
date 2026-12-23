@@ -10,6 +10,7 @@ import { settingsFile } from './core/paths';
 import { untitledWorkspaceFile, WindowTarget } from './core/projects';
 import { Reselect } from './core/reselect';
 import { appendCustomTitle, cleanSessionName } from './core/rename';
+import { fullTitle } from './core/transcripts';
 import { ViewStateStore } from './core/viewstate';
 import { checkSetup, SetupReport } from './diagnostics';
 import { ProjectHub } from './projects';
@@ -470,28 +471,52 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const id = sessionIds(node)[0];
     return id ? store.get(id) : undefined;
   };
-  /** The session the active Claude tab shows, when only one session has its title. */
-  const activeTabSession = (): string | undefined => {
-    const tab = activeClaude();
-    return tab ? model.sessionShownInTab(tab.label, store.all()) : undefined;
-  };
   const hasCommand = async (id: string): Promise<boolean> => (await vscode.commands.getCommands(true)).includes(id);
+  /** Claude tabs of this window. */
+  const claudeTabs = (): vscode.Tab[] =>
+    vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputWebview && t.input.viewType.includes('claudeVSCodePanel'));
+  /**
+   * The Claude tab that shows this session for sure: the only open Claude tab whose label fits its
+   * title (Claude Code cuts a tab's label after 24 characters), a label no other session fits.
+   */
+  const tabOf = (v: SessionView): vscode.Tab | undefined => {
+    const fitting = claudeTabs().filter((t) => model.tabShowsTitle(t.label, v.title));
+    return fitting.length === 1 && model.sessionShownInTab(fitting[0].label, store.all()) === v.id ? fitting[0] : undefined;
+  };
+  /**
+   * Is the session open in Claude Code — in a tab, a terminal or another window? By Claude Code's
+   * registry of processes; without it (Claude Code before it), by a tab that may show it and by what
+   * the session does.
+   */
+  const openInClaude = (v: SessionView): boolean => {
+    const runs = store.processRuns(v.id);
+    if (runs !== undefined) return runs;
+    return provider.isOpenInTab(v.title) || v.status === 'running' || v.status === 'waiting';
+  };
+  const renameThere = (v: SessionView): void =>
+    void vscode.window.showInformationMessage(
+      provider.isOpenInTab(v.title)
+        ? `“${v.title}” is open in Claude Code — rename it in its tab or terminal with /rename.`
+        : `“${v.title}” is open in Claude Code in a terminal or another window — rename it there with /rename.`,
+    );
 
   /**
-   * Rename… (also F2): as Claude Code's /rename. A session open in a Claude tab here: its tab comes
-   * to the front and Claude Code renames it through its running process (its own box). One no Claude
-   * Code process has open: the custom-title line Claude Code writes, appended to its transcript
-   * (core/rename). One open in a terminal or another window: renamed there — its process keeps the
-   * old name and could write it again.
+   * Rename… (also F2): as Claude Code's /rename. A session whose Claude tab here can be told for sure:
+   * that tab comes to the front and Claude Code renames it through its running process (its own box).
+   * One no Claude Code process has open: the custom-title line Claude Code writes, appended to the
+   * transcript the tree shows it from (core/rename). Anything else (a terminal, another window, a tab
+   * that cannot be told from another one): renamed there with /rename — its process keeps the old
+   * name and could write it again.
    */
   reg('sessionTree.renameSession', async (node?: Node) => {
     const v = oneSession(node);
     if (!v) return;
-    if (provider.isOpenInTab(v.title) && (await hasCommand(CLAUDE_RENAME_TAB))) {
+    const tab = tabOf(v);
+    if (tab && (await hasCommand(CLAUDE_RENAME_TAB))) {
       await openSession(v.id);
-      // its tab in front, or Claude Code would rename the tab that is
+      // that very tab in front, or Claude Code would rename the tab that is
       const deadline = Date.now() + 3000;
-      while (activeTabSession() !== v.id) {
+      while (activeClaude() !== tab) {
         if (Date.now() >= deadline) {
           void vscode.window.showInformationMessage(`Session Tree: could not bring the tab of “${v.title}” to the front — rename it in its tab with /rename.`);
           return;
@@ -501,17 +526,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       await vscode.commands.executeCommand(CLAUDE_RENAME_TAB);
       return;
     }
-    const runs = (): boolean => {
-      const r = store.processRuns(v.id);
-      // without Claude Code's registry of processes: by what the session does
-      return r ?? (v.status === 'running' || v.status === 'waiting');
-    };
-    const elsewhere = (): string =>
-      provider.isOpenInTab(v.title)
-        ? `“${v.title}” is open in a Claude tab — rename it there with /rename.`
-        : `“${v.title}” is open in Claude Code in a terminal or another window — rename it there with /rename.`;
-    if (runs()) {
-      void vscode.window.showInformationMessage(elsewhere());
+    if (openInClaude(v)) {
+      renameThere(v);
       return;
     }
     const at = store.transcriptOf(v.id);
@@ -519,17 +535,20 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       void vscode.window.showWarningMessage(`Session Tree: the conversation of “${v.title}” was not found, so it cannot be renamed.`);
       return;
     }
+    // the whole name (the tree cuts it shorter), as Claude Code keeps it
+    const current = fullTitle(at.file) ?? v.title;
     const name = await vscode.window.showInputBox({
       prompt: 'Rename session',
-      value: v.title,
+      value: current,
       validateInput: (x) => (cleanSessionName(x) ? undefined : 'Enter a session name'),
     });
     if (name === undefined) return;
     const title = cleanSessionName(name);
-    if (!title || title === v.title) return;
+    if (!title || title === current) return;
     // it may have been opened while the box was open
-    if (runs()) {
-      void vscode.window.showInformationMessage(elsewhere());
+    const now = store.get(v.id) ?? v;
+    if (openInClaude(now) || tabOf(now)) {
+      renameThere(now);
       return;
     }
     let result: ReturnType<typeof appendCustomTitle>;
@@ -540,7 +559,9 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       result = 'missing';
     }
     if (result === 'missing') void vscode.window.showWarningMessage(`Session Tree: could not rename “${v.title}” — its conversation could not be written to.`);
-    if (result === 'unfinished') void vscode.window.showWarningMessage(`Session Tree: could not rename “${v.title}” — its conversation does not end with a whole line. Open it and rename it with /rename.`);
+    if (result === 'unfinished' || result === 'stub') {
+      void vscode.window.showWarningMessage(`Session Tree: could not rename “${v.title}” here — open it and rename it with /rename.`);
+    }
     store.refresh();
   });
 
@@ -573,13 +594,18 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   reg('sessionTree.openInTerminal', async (node?: Node) => {
     const v = oneSession(node);
     if (!v) return;
-    if (store.processRuns(v.id)) {
-      const inTab = provider.isOpenInTab(v.title);
+    // open in Claude Code already — also a tab that may show it (a restored tab starts its process later)
+    const inTab = provider.isOpenInTab(v.title);
+    if (inTab || openInClaude(v)) {
       const pick = await vscode.window.showInformationMessage(
         `“${v.title}” is already open in Claude Code${inTab ? ' in a tab' : ' in a terminal or another window'} — a second one would write the same conversation.`,
         ...(inTab ? ['Show It'] : []),
       );
       if (pick) await openSession(v.id);
+      return;
+    }
+    if (!vscode.workspace.isTrusted) {
+      void vscode.window.showInformationMessage('Session Tree: trust this folder to open a Claude session in a terminal — nothing runs in Restricted Mode.');
       return;
     }
     const at = store.transcriptOf(v.id);
@@ -594,7 +620,14 @@ export function activate(ctx: vscode.ExtensionContext): Api {
       await vscode.commands.executeCommand(CLAUDE_TERMINAL, undefined, ['--resume', v.id]);
       return;
     }
-    const term = vscode.window.createTerminal({ name: 'Claude Code', cwd: at.folder, location: { viewColumn: vscode.ViewColumn.Beside } });
+    // as Claude Code's launcher: a "claude" in the folder itself is not run (cmd.exe looks there first)
+    const term = vscode.window.createTerminal({
+      name: 'Claude Code',
+      cwd: at.folder,
+      location: { viewColumn: vscode.ViewColumn.Beside },
+      isTransient: true,
+      env: { NoDefaultCurrentDirectoryInExePath: '1' },
+    });
     term.show();
     term.sendText(`claude --resume ${v.id}`);
   });

@@ -60,18 +60,34 @@ export function chunkLines(chunk: string, startsMidLine: boolean): string[] {
   return lines.filter((l) => l.trim().length > 0);
 }
 
-function cleanTitle(s: string): string {
+function cleanTitle(s: string, max = MAX_TITLE): string {
   const one = s.replace(/\s+/g, ' ').trim();
-  return one.length > MAX_TITLE ? one.slice(0, MAX_TITLE - 1) + '…' : one;
+  return one.length > max ? one.slice(0, max - 1) + '…' : one;
 }
 
-function lastOf(lines: string[], type: string, key: string): string | undefined {
+/** How much of the end Claude Code reads for a session's custom title (and of the start): 64 KB. */
+export const CLAUDE_TITLE_BYTES = 64 * 1024;
+
+/** The lines of the last `bytes` of a file, from lines read further back (the tail). */
+export function lastBytesOf(lines: string[], bytes: number): string[] {
+  let n = 0;
+  let i = lines.length;
+  while (i > 0) {
+    const size = Buffer.byteLength(lines[i - 1], 'utf8') + 1;
+    if (n + size > bytes) break;
+    n += size;
+    i--;
+  }
+  return lines.slice(i);
+}
+
+function lastOf(lines: string[], type: string, key: string, max = MAX_TITLE): string | undefined {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
     if (!l.includes(`"${type}"`)) continue;
     try {
       const o = JSON.parse(l);
-      if (o && o.type === type && typeof o[key] === 'string' && o[key].trim()) return cleanTitle(o[key]);
+      if (o && o.type === type && typeof o[key] === 'string' && o[key].trim()) return cleanTitle(o[key], max);
     } catch {
       /* partial line */
     }
@@ -91,14 +107,14 @@ function messageText(o: any): string {
   return '';
 }
 
-function firstPrompt(lines: string[]): string | undefined {
+function firstPrompt(lines: string[], max = MAX_TITLE): string | undefined {
   for (const l of lines) {
     if (!l.includes('"type":"user"')) continue;
     try {
       const o = JSON.parse(l);
       if (o.type !== 'user' || o.isMeta) continue;
       const t = messageText(o).trim();
-      if (t && !t.startsWith('<')) return cleanTitle(t.split('\n')[0]);
+      if (t && !t.startsWith('<')) return cleanTitle(t.split('\n')[0], max);
     } catch {
       /* ignore */
     }
@@ -108,19 +124,27 @@ function firstPrompt(lines: string[]): string | undefined {
 
 /**
  * Same priority as Claude Code: custom title → AI title → last prompt → summary → first prompt. A
- * custom title in the tail first, then the one Claude Code keeps in its side file (`side`, see
- * sideTitleFile), then one in the head — a long session's /rename line may be far from both ends.
+ * custom title in the last 64 KB first (what Claude Code reads of the end — of the end only that, for
+ * every kind of title line), then the one Claude Code
+ * keeps in its side file (`side`, read only then — see sideTitleFile), then one in the head: a long
+ * session's /rename line may be far from both ends. `max`: the length a title is cut to.
  */
-export function extractTitle(head: string[], tail: string[], side?: string): string | undefined {
+export function extractTitle(head: string[], tail: string[], side?: string | (() => string | undefined), max = MAX_TITLE): string | undefined {
+  // of the end, Claude Code reads its last 64 KB for a title
+  const end = lastBytesOf(tail, CLAUDE_TITLE_BYTES);
+  const fromSide = (): string | undefined => {
+    const t = typeof side === 'function' ? side() : side;
+    return t?.trim() ? cleanTitle(t, max) : undefined;
+  };
   return (
-    lastOf(tail, 'custom-title', 'customTitle') ??
-    (side?.trim() ? cleanTitle(side) : undefined) ??
-    lastOf(head, 'custom-title', 'customTitle') ??
-    lastOf(tail, 'ai-title', 'aiTitle') ??
-    lastOf(head, 'ai-title', 'aiTitle') ??
-    lastOf(tail, 'last-prompt', 'lastPrompt') ??
-    lastOf(tail, 'summary', 'summary') ??
-    firstPrompt(head)
+    lastOf(end, 'custom-title', 'customTitle', max) ??
+    fromSide() ??
+    lastOf(head, 'custom-title', 'customTitle', max) ??
+    lastOf(end, 'ai-title', 'aiTitle', max) ??
+    lastOf(head, 'ai-title', 'aiTitle', max) ??
+    lastOf(end, 'last-prompt', 'lastPrompt', max) ??
+    lastOf(end, 'summary', 'summary', max) ??
+    firstPrompt(head, max)
   );
 }
 
@@ -414,11 +438,36 @@ export function readSideTitle(file: string): string | undefined {
 /** The time of the side file (a title it changes is read again), '' when there is none. */
 function sideStamp(file: string): string {
   try {
-    return String(fs.statSync(file).mtimeMs);
+    const st = fs.statSync(file, { throwIfNoEntry: false });
+    return st ? String(st.mtimeMs) : '';
   } catch {
     return '';
   }
 }
+
+/**
+ * A session's title in full (cut as Claude Code cuts a name: 200 characters), for a box that edits
+ * it — the tree's title is cut shorter. undefined: unreadable.
+ */
+export function fullTitle(file: string): string | undefined {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const head = chunkLines(readRange(fd, 0, Math.min(HEAD_BYTES, size)), false);
+      const tailStart = Math.max(0, size - TAIL_BYTES);
+      const tail = size <= HEAD_BYTES ? head : chunkLines(readRange(fd, tailStart, size - tailStart), tailStart > 0);
+      return extractTitle(head, tail, () => readSideTitle(sideTitleFile(file)), CLAUDE_NAME_LENGTH);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/** The longest name Claude Code gives a session (it cuts a /rename name to this many characters). */
+export const CLAUDE_NAME_LENGTH = 200;
 
 export class TranscriptCache {
   private cache = new Map<string, SessionInfo | null>();
@@ -446,7 +495,8 @@ export class TranscriptCache {
       try {
         const head = chunkLines(readRange(fd, 0, Math.min(HEAD_BYTES, st.size)), false);
         const tailStart = Math.max(0, st.size - TAIL_BYTES);
-        const tail = tailStart === 0 ? head : chunkLines(readRange(fd, tailStart, st.size - tailStart), true);
+        // the whole file when it fits in the head; else its last TAIL_BYTES (all of it for a file up to that size)
+        const tail = st.size <= HEAD_BYTES ? head : chunkLines(readRange(fd, tailStart, st.size - tailStart), tailStart > 0);
         if (!isSidechain(head)) {
           // No message that tells in the tail (a large compaction, many lines Claude Code writes on its
           // own): as read before when all that was added since is in the tail, else read back further
@@ -472,7 +522,7 @@ export class TranscriptCache {
             file,
             mtimeMs: st.mtimeMs,
             size: st.size,
-            title: extractTitle(head, tail, readSideTitle(side)) ?? 'Untitled session',
+            title: extractTitle(head, tail, () => readSideTitle(side)) ?? 'Untitled session',
             interrupted: interrupted ?? false,
             ...(typeof apiError === 'string' ? { apiError } : {}),
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),
