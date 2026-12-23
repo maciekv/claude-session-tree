@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.19.0 (unreleased)
+
+- **Rename…** on a session (right click, or <kbd>F2</kbd>) names it as Claude Code's `/rename` does — its tab, `/resume`, Claude Code's list of sessions and this tree show the new name. A session open in a Claude tab is renamed by Claude Code itself (its tab comes to the front, Claude Code asks for the name). A session that is not open anywhere gets the line Claude Code writes for `/rename` at the end of its transcript; nothing else in it changes. One open in a terminal or another window is renamed there with `/rename`.
+- **Open to the Side** opens a session in a tab next to the editor in front; **Open in Terminal** resumes it in a terminal (`claude --resume`), through Claude Code's own *Open in Terminal* — not for a session already open in Claude Code.
+- A session's custom title is also read from the side file Claude Code keeps next to the transcript, as Claude Code does: a long session renamed long ago keeps its name.
+- <kbd>F2</kbd> renames the selected folder or session.
+
 ## 0.18.0 (2026-12-21)
 
 - **An order of your own.** Sessions are sorted by their last activity; to keep yours, drag a session onto another one in the same folder: dragged down, it lands right below it, dragged up, right above it. Only that session is pinned — a pushpin sticks in its icon — and it keeps that place (say, the third in the folder); the others move around it by their activity. <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> move the selected sessions one place. Right click → **Unpin** puts a session back among the others, **Unpin All** on a folder does it for the whole folder. A pinned session at the top level does not go under **Older**; moving it to another folder unpins it. With All Projects on, the other projects show their order read-only.

@@ -106,10 +106,15 @@ function firstPrompt(lines: string[]): string | undefined {
   return undefined;
 }
 
-/** Same priority as Claude Code: custom title → AI title → last prompt → summary → first prompt. */
-export function extractTitle(head: string[], tail: string[]): string | undefined {
+/**
+ * Same priority as Claude Code: custom title → AI title → last prompt → summary → first prompt. A
+ * custom title in the tail first, then the one Claude Code keeps in its side file (`side`, see
+ * sideTitleFile), then one in the head — a long session's /rename line may be far from both ends.
+ */
+export function extractTitle(head: string[], tail: string[], side?: string): string | undefined {
   return (
     lastOf(tail, 'custom-title', 'customTitle') ??
+    (side?.trim() ? cleanTitle(side) : undefined) ??
     lastOf(head, 'custom-title', 'customTitle') ??
     lastOf(tail, 'ai-title', 'aiTitle') ??
     lastOf(head, 'ai-title', 'aiTitle') ??
@@ -385,6 +390,36 @@ function isSidechain(head: string[]): boolean {
   return false;
 }
 
+/**
+ * Claude Code's side file with a session's custom title: <project dir>/<session id>/custom-title.json,
+ * next to the transcript ({"customTitle": …, "by": …, "at": …}). Written by Claude Code, only read here.
+ */
+export function sideTitleFile(transcript: string): string {
+  return path.join(path.dirname(transcript), path.basename(transcript, '.jsonl'), 'custom-title.json');
+}
+
+const MAX_SIDE_BYTES = 64 * 1024;
+
+/** The custom title in Claude Code's side file, or undefined (none, unreadable, not that shape). */
+export function readSideTitle(file: string): string | undefined {
+  try {
+    if (fs.statSync(file).size > MAX_SIDE_BYTES) return undefined;
+    const o = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return o && typeof o === 'object' && typeof o.customTitle === 'string' && o.customTitle.trim() ? o.customTitle : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The time of the side file (a title it changes is read again), '' when there is none. */
+function sideStamp(file: string): string {
+  try {
+    return String(fs.statSync(file).mtimeMs);
+  } catch {
+    return '';
+  }
+}
+
 export class TranscriptCache {
   private cache = new Map<string, SessionInfo | null>();
   private stamps = new Map<string, string>();
@@ -400,7 +435,8 @@ export class TranscriptCache {
       this.stamps.delete(file);
       return undefined;
     }
-    const stamp = `${st.mtimeMs}:${st.size}`;
+    const side = sideTitleFile(file);
+    const stamp = `${st.mtimeMs}:${st.size}:${sideStamp(side)}`;
     if (this.stamps.get(file) === stamp) return this.cache.get(file) ?? undefined;
 
     const prev = this.cache.get(file);
@@ -436,7 +472,7 @@ export class TranscriptCache {
             file,
             mtimeMs: st.mtimeMs,
             size: st.size,
-            title: extractTitle(head, tail) ?? 'Untitled session',
+            title: extractTitle(head, tail, readSideTitle(side)) ?? 'Untitled session',
             interrupted: interrupted ?? false,
             ...(typeof apiError === 'string' ? { apiError } : {}),
             lastMessageAt: lastMessageTime(tail) ?? (tailStart === 0 ? undefined : lastMessageTime(head)),

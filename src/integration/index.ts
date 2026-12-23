@@ -322,6 +322,71 @@ export async function run(): Promise<void> {
     }
     step('placed by hand: pinned');
 
+    // Rename… of a session no Claude Code process has open: the custom-title line appended to its
+    // transcript (core/rename); F2 does the same. Open to the Side and Open in Terminal go through
+    // Claude Code's commands — stand-ins here (no Claude Code in this VS Code, and claude never runs)
+    {
+      const dir = path.dirname(store.transcriptOf(byTitle('Session D')!.id)!.file);
+      const rid = '55555555-0000-4000-8000-000000000001';
+      const rfile = path.join(dir, `${rid}.jsonl`);
+      const ts = new Date(Date.now() - 3600_000).toISOString();
+      fs.writeFileSync(
+        rfile,
+        [{ type: 'user', timestamp: ts, message: { role: 'user', content: 'Work' } }, { type: 'ai-title', aiTitle: 'Rename me' }, { type: 'assistant', timestamp: ts, message: { role: 'assistant', content: [{ type: 'text', text: 'Done' }] } }]
+          .map((r) => JSON.stringify(r))
+          .join('\n') + '\n',
+      );
+      store.refresh();
+      await until(() => !!byTitle('Rename me'), 'the session to rename listed');
+      const node = provider.sessionNode(rid);
+      const win = vscode.window as unknown as { showInputBox: unknown; createTerminal: unknown };
+      const realInput = win.showInputBox;
+      const realTerminal = win.createTerminal;
+      const asked: string[] = [];
+      const answers = ['Renamed in the tree', 'Again with F2'];
+      win.showInputBox = async (o: vscode.InputBoxOptions) => {
+        asked.push(o.value ?? '');
+        return answers.shift();
+      };
+      let terminalMade = false;
+      win.createTerminal = () => {
+        terminalMade = true;
+        return { show: () => undefined, sendText: () => undefined, dispose: () => undefined };
+      };
+      const calls: Record<string, unknown[]> = {};
+      const stubs = ['claude-vscode.editor.open', 'claude-vscode.terminal.open'].map((c) => vscode.commands.registerCommand(c, (...args: unknown[]) => void (calls[c] = args)));
+      try {
+        await vscode.commands.executeCommand('sessionTree.renameSession', node);
+        await until(() => store.get(rid)?.title === 'Renamed in the tree', 'renamed');
+        assert.deepEqual(asked, ['Rename me'], 'the box shows the name it has');
+        const lines = fs.readFileSync(rfile, 'utf8').trim().split('\n');
+        assert.deepEqual(JSON.parse(lines[lines.length - 1]), { type: 'custom-title', sessionId: rid, customTitle: 'Renamed in the tree' }, 'the line Claude Code writes, at the end');
+        assert.equal(lines.length, 4, 'nothing else changed');
+        await vscode.commands.executeCommand('sessionTree.rename', node);
+        await until(() => store.get(rid)?.title === 'Again with F2', 'F2 renames a session too');
+        await vscode.commands.executeCommand('sessionTree.openToSide', node);
+        const side = calls['claude-vscode.editor.open'] as unknown[];
+        assert.equal(side?.[0], rid);
+        assert.equal(side?.[2], vscode.ViewColumn.Beside, 'next to the editor in front');
+        assert.ok((side?.[5] as { programmatic?: unknown })?.programmatic, 'without changing where Claude Code opens sessions');
+        await vscode.commands.executeCommand('sessionTree.openInTerminal', node);
+        if ((vscode.workspace.workspaceFolders ?? []).length === 1) {
+          assert.deepEqual((calls['claude-vscode.terminal.open'] as unknown[])?.slice(0, 2), [undefined, ['--resume', rid]], "through Claude Code's Open in Terminal");
+          assert.equal(terminalMade, false);
+        } else {
+          assert.equal(terminalMade, true, 'a terminal of its folder');
+        }
+      } finally {
+        win.showInputBox = realInput;
+        win.createTerminal = realTerminal;
+        for (const d of stubs) d.dispose();
+        fs.rmSync(rfile, { force: true });
+        store.refresh();
+      }
+      await until(() => !store.get(rid), 'gone again');
+    }
+    step('Rename…, Open to the Side, Open in Terminal');
+
     // labels: a new tree starts without any; then as in a tree that kept the defaults of earlier versions
     assert.deepEqual(store.state.labelDefs, [], 'no default labels');
     assert.equal(store.state.defaultLabelsPruned, true);

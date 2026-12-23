@@ -9,15 +9,20 @@ import * as model from './core/model';
 import { settingsFile } from './core/paths';
 import { untitledWorkspaceFile, WindowTarget } from './core/projects';
 import { Reselect } from './core/reselect';
+import { appendCustomTitle, cleanSessionName } from './core/rename';
 import { ViewStateStore } from './core/viewstate';
 import { checkSetup, SetupReport } from './diagnostics';
 import { ProjectHub } from './projects';
-import { SessionStore } from './store';
+import { SessionStore, SessionView } from './store';
 import { agentLineSetting, allProjectsSetting, escapeMd, Node, rowOfSession, secondLineSetting, SessionDecorations, SessionTreeProvider } from './tree';
 import { gitBashHere } from './windows';
 
 const CLAUDE_OPEN_SESSION = 'claude-vscode.primaryEditor.open';
 const CLAUDE_NEW_SESSION = 'claude-vscode.editor.open';
+/** Claude Code's rename of the session in the active tab (through its running process: the tab, its list, /resume). */
+const CLAUDE_RENAME_TAB = 'claude-vscode.renameSessionTab';
+/** Claude Code's "Open in Terminal": runs claude with the arguments given, through its own launcher. */
+const CLAUDE_TERMINAL = 'claude-vscode.terminal.open';
 const CLAUDE_EXTENSION = 'anthropic.claude-code';
 const PROMPT_DISMISSED_KEY = 'sessionTree.hooksPromptDismissed';
 /** How long a window waits for Claude Code to start before it says it cannot open a session another window asked for. */
@@ -458,6 +463,140 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     if (target?.kind !== 'session') return;
     store.markSeen([target.id]);
     await openSession(target.id);
+  });
+
+  /** The session a command on one session row works on: the row clicked, else the first selected one of this window (not a hidden one). */
+  const oneSession = (node?: Node): SessionView | undefined => {
+    const id = sessionIds(node)[0];
+    return id ? store.get(id) : undefined;
+  };
+  /** The session the active Claude tab shows, when only one session has its title. */
+  const activeTabSession = (): string | undefined => {
+    const tab = activeClaude();
+    return tab ? model.sessionShownInTab(tab.label, store.all()) : undefined;
+  };
+  const hasCommand = async (id: string): Promise<boolean> => (await vscode.commands.getCommands(true)).includes(id);
+
+  /**
+   * Rename… (also F2): as Claude Code's /rename. A session open in a Claude tab here: its tab comes
+   * to the front and Claude Code renames it through its running process (its own box). One no Claude
+   * Code process has open: the custom-title line Claude Code writes, appended to its transcript
+   * (core/rename). One open in a terminal or another window: renamed there — its process keeps the
+   * old name and could write it again.
+   */
+  reg('sessionTree.renameSession', async (node?: Node) => {
+    const v = oneSession(node);
+    if (!v) return;
+    if (provider.isOpenInTab(v.title) && (await hasCommand(CLAUDE_RENAME_TAB))) {
+      await openSession(v.id);
+      // its tab in front, or Claude Code would rename the tab that is
+      const deadline = Date.now() + 3000;
+      while (activeTabSession() !== v.id) {
+        if (Date.now() >= deadline) {
+          void vscode.window.showInformationMessage(`Session Tree: could not bring the tab of “${v.title}” to the front — rename it in its tab with /rename.`);
+          return;
+        }
+        await sleep(100);
+      }
+      await vscode.commands.executeCommand(CLAUDE_RENAME_TAB);
+      return;
+    }
+    const runs = (): boolean => {
+      const r = store.processRuns(v.id);
+      // without Claude Code's registry of processes: by what the session does
+      return r ?? (v.status === 'running' || v.status === 'waiting');
+    };
+    const elsewhere = (): string =>
+      provider.isOpenInTab(v.title)
+        ? `“${v.title}” is open in a Claude tab — rename it there with /rename.`
+        : `“${v.title}” is open in Claude Code in a terminal or another window — rename it there with /rename.`;
+    if (runs()) {
+      void vscode.window.showInformationMessage(elsewhere());
+      return;
+    }
+    const at = store.transcriptOf(v.id);
+    if (!at) {
+      void vscode.window.showWarningMessage(`Session Tree: the conversation of “${v.title}” was not found, so it cannot be renamed.`);
+      return;
+    }
+    const name = await vscode.window.showInputBox({
+      prompt: 'Rename session',
+      value: v.title,
+      validateInput: (x) => (cleanSessionName(x) ? undefined : 'Enter a session name'),
+    });
+    if (name === undefined) return;
+    const title = cleanSessionName(name);
+    if (!title || title === v.title) return;
+    // it may have been opened while the box was open
+    if (runs()) {
+      void vscode.window.showInformationMessage(elsewhere());
+      return;
+    }
+    let result: ReturnType<typeof appendCustomTitle>;
+    try {
+      result = appendCustomTitle(at.file, v.id, title);
+    } catch (e) {
+      log.warn(`rename: could not write to the transcript: ${redact(String(e))}`);
+      result = 'missing';
+    }
+    if (result === 'missing') void vscode.window.showWarningMessage(`Session Tree: could not rename “${v.title}” — its conversation could not be written to.`);
+    if (result === 'unfinished') void vscode.window.showWarningMessage(`Session Tree: could not rename “${v.title}” — its conversation does not end with a whole line. Open it and rename it with /rename.`);
+    store.refresh();
+  });
+
+  /** F2: a folder or a session — the first selected row decides. */
+  reg('sessionTree.rename', async (node?: Node) => {
+    const n = selection(node)[0];
+    if (n?.kind === 'folder') await vscode.commands.executeCommand('sessionTree.renameFolder', n);
+    else if (n?.kind === 'session') await vscode.commands.executeCommand('sessionTree.renameSession', n);
+  });
+
+  /** Open to the Side: the session in an editor tab next to the one in front (one open already comes to the front where it is). */
+  reg('sessionTree.openToSide', async (node?: Node) => {
+    const v = oneSession(node);
+    if (!v) return;
+    if (!(await hasCommand(CLAUDE_NEW_SESSION))) {
+      void vscode.window.showErrorMessage('Claude Code for VS Code is not installed or not active.');
+      return;
+    }
+    store.markSeen([v.id]);
+    // programmatic: Claude Code opens it in a tab without changing where it opens sessions from now on
+    await vscode.commands.executeCommand(CLAUDE_NEW_SESSION, v.id, undefined, vscode.ViewColumn.Beside, undefined, undefined, { programmatic: 'session-tree' });
+  });
+
+  /**
+   * Open in Terminal: claude --resume <id> in a terminal next to the editor. Through Claude Code's own
+   * "Open in Terminal" (its launcher, its settings) when its terminal starts where the session ran — a
+   * single folder, no terminal.integrated.cwd; else in a terminal of the session's folder. Not for a
+   * session a Claude Code process has open: a second one would write the same conversation.
+   */
+  reg('sessionTree.openInTerminal', async (node?: Node) => {
+    const v = oneSession(node);
+    if (!v) return;
+    if (store.processRuns(v.id)) {
+      const inTab = provider.isOpenInTab(v.title);
+      const pick = await vscode.window.showInformationMessage(
+        `“${v.title}” is already open in Claude Code${inTab ? ' in a tab' : ' in a terminal or another window'} — a second one would write the same conversation.`,
+        ...(inTab ? ['Show It'] : []),
+      );
+      if (pick) await openSession(v.id);
+      return;
+    }
+    const at = store.transcriptOf(v.id);
+    if (!at) {
+      void vscode.window.showWarningMessage(`Session Tree: the conversation of “${v.title}” was not found in this window's folders.`);
+      return;
+    }
+    store.markSeen([v.id]);
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file');
+    const ownCwd = vscode.workspace.getConfiguration('terminal.integrated').get<string>('cwd');
+    if (folders.length === 1 && !ownCwd?.trim() && (await hasCommand(CLAUDE_TERMINAL))) {
+      await vscode.commands.executeCommand(CLAUDE_TERMINAL, undefined, ['--resume', v.id]);
+      return;
+    }
+    const term = vscode.window.createTerminal({ name: 'Claude Code', cwd: at.folder, location: { viewColumn: vscode.ViewColumn.Beside } });
+    term.show();
+    term.sendText(`claude --resume ${v.id}`);
   });
 
   /** Waiting for you first, then finished; pressing again moves on to the next one. */

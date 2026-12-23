@@ -481,7 +481,7 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   const submenusFor = (viewItem: string) => items.filter((m) => m.submenu && matches(m.when, viewItem)).map((m) => m.submenu);
   // the context values the tree gives this window's session rows, by their state
   const ctx = (status: 'running' | 'waiting' | 'done' | 'idle' | 'stale', hidden?: boolean) => sessionContext({ status, hidden });
-  const always = ['copyId', 'moveTo', 'open', 'setLabel'];
+  const always = ['copyId', 'moveTo', 'open', 'openInTerminal', 'openToSide', 'renameSession', 'setLabel'];
   assert.deepEqual(commandsFor(ctx('running')), always, 'working: none of them');
   assert.deepEqual(commandsFor(ctx('waiting')), always, 'waiting for you: none of them');
   assert.deepEqual(commandsFor(ctx('idle')), [...always, 'hideSession', 'markUnread'].sort(), 'quiet: Mark as Unread, Hide');
@@ -499,7 +499,16 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   assert.deepEqual(commandsFor('hidden'), [], 'the "Hidden" row has no menu');
   // next to the session commands: Read / Unread right after Open, Hide in a group of its own at the end
   const group = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}`)?.group;
-  assert.deepEqual([group('open'), group('markRead'), group('markUnread'), group('hideSession'), group('unhideSession')], ['1_open@1', '1_open@2', '1_open@2', '4_hide@1', '4_hide@1']);
+  assert.deepEqual(
+    [group('open'), group('openToSide'), group('openInTerminal'), group('markRead'), group('markUnread'), group('renameSession'), group('hideSession'), group('unhideSession')],
+    ['1_open@1', '1_open@2', '1_open@3', '1_open@4', '1_open@4', '2_edit@0', '4_hide@1', '4_hide@1'],
+    'Open, to the Side, in Terminal, Read / Unread; Rename… first in the edit group',
+  );
+  assert.deepEqual(
+    ['renameSession', 'rename', 'openToSide', 'openInTerminal'].map((x) => [titles[`sessionTree.${x}`], c.menus.commandPalette.find((m: Entry) => m.command === `sessionTree.${x}`)?.when]),
+    [['Rename…', 'false'], ['Rename', 'false'], ['Open to the Side', 'false'], ['Open in Terminal', 'false']],
+    'they need a row',
+  );
   for (const cmd of added) assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === `sessionTree.${cmd}`)?.when, 'false', `${cmd}: needs a row`);
   // a pinned row: the menu of its state, and Unpin right after Move to…; a folder with one: Unpin All
   for (const st of ['running', 'waiting', 'done', 'idle', 'stale'] as const) {
@@ -523,7 +532,7 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   const keys = Object.fromEntries((c.keybindings as { command: string; key: string; mac?: string; when: string }[]).map((k) => [k.command.replace('sessionTree.', ''), k]));
   const inTree = 'focusedView == sessionTree.view && !inputFocus';
   assert.deepEqual(
-    ['moveUp', 'moveDown', 'renameFolder', 'deleteFolder'].map((x) => [keys[x]?.key, keys[x]?.mac, keys[x]?.when]),
+    ['moveUp', 'moveDown', 'rename', 'deleteFolder'].map((x) => [keys[x]?.key, keys[x]?.mac, keys[x]?.when]),
     [['alt+up', undefined, inTree], ['alt+down', undefined, inTree], ['f2', undefined, inTree], ['delete', 'cmd+backspace', inTree]],
   );
 });

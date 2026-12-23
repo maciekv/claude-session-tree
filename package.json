@@ -189,6 +189,26 @@
         "category": "Session Tree"
       },
       {
+        "command": "sessionTree.renameSession",
+        "title": "Rename…",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.rename",
+        "title": "Rename",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.openToSide",
+        "title": "Open to the Side",
+        "category": "Session Tree"
+      },
+      {
+        "command": "sessionTree.openInTerminal",
+        "title": "Open in Terminal",
+        "category": "Session Tree"
+      },
+      {
         "command": "sessionTree.unpin",
         "title": "Unpin",
         "category": "Session Tree"
@@ -397,14 +417,29 @@
           "group": "1_open@1"
         },
         {
+          "command": "sessionTree.openToSide",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "sessionTree.openInTerminal",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
+          "group": "1_open@3"
+        },
+        {
           "command": "sessionTree.markRead",
           "when": "view == sessionTree.view && viewItem =~ /^sessionDone(Pinned)?$/",
-          "group": "1_open@2"
+          "group": "1_open@4"
         },
         {
           "command": "sessionTree.markUnread",
           "when": "view == sessionTree.view && viewItem =~ /^sessionIdle(Pinned)?$/",
-          "group": "1_open@2"
+          "group": "1_open@4"
+        },
+        {
+          "command": "sessionTree.renameSession",
+          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
+          "group": "2_edit@0"
         },
         {
           "submenu": "sessionTree.labelMenu",
@@ -476,6 +511,22 @@
         },
         {
           "command": "sessionTree.unhideSession",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.renameSession",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.rename",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.openToSide",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.openInTerminal",
           "when": "false"
         },
         {
@@ -754,7 +805,7 @@
         "when": "focusedView == sessionTree.view && !inputFocus"
       },
       {
-        "command": "sessionTree.renameFolder",
+        "command": "sessionTree.rename",
         "key": "f2",
         "when": "focusedView == sessionTree.view && !inputFocus"
       },

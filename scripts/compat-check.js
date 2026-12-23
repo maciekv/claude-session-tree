@@ -328,7 +328,10 @@ function check(dir) {
   /** [what we rely on, where it is used, missing pieces ([] = ok)] */
   const results = [
     ['command `claude-vscode.primaryEditor.open`', 'opening / focusing a session', commands.has('claude-vscode.primaryEditor.open') ? [] : ['command']],
-    ['command `claude-vscode.editor.open`', 'New Claude Session', commands.has('claude-vscode.editor.open') ? [] : ['command']],
+    ['command `claude-vscode.editor.open`', 'New Claude Session, Open to the Side', commands.has('claude-vscode.editor.open') ? [] : ['command']],
+    ['command `claude-vscode.renameSessionTab`', 'Rename… of a session open in a tab', commands.has('claude-vscode.renameSessionTab') ? [] : ['command']],
+    ['command `claude-vscode.terminal.open` with claude arguments', 'Open in Terminal', commands.has('claude-vscode.terminal.open') ? (/"claude-vscode\.terminal\.open",\(\w+,\w+,\w+,\w+\)=>/.test(extJs) ? [] : ['its arguments']) : ['command']],
+    ['side file `custom-title.json` of a custom title', 'titles', extJs.includes('custom-title.json') ? [] : ['custom-title.json']],
     ['tab type `claudeVSCodePanel`', 'which sessions are open, "seen"', extJs.includes('claudeVSCodePanel') ? [] : ['viewType']],
     ['URI `/open?session=`', 'fallback for opening', /case"\/open"[\s\S]{0,400}get\("session"\)/.test(extJs) ? [] : ['/open handler']],
     ['hook events in settings schema', 'live status', HOOK_SPECS.map((s) => s.event).filter((e) => !hookEvents.has(e))],
@@ -336,7 +339,7 @@ function check(dir) {
     ['Notification types', 'waiting for you', inCli('permission_prompt', 'elicitation_dialog')],
     ['permission notification names the tool as Claude Code shows it ("Click")', 'the line of a waiting session', viaNames('permissionPrompt', sub.permissionPrompt())],
     ['hook payload fields', 'live status', inCli('session_id', 'hook_event_name', 'transcript_path', 'tool_name', 'notification_type')],
-    ['transcript title lines', 'titles', inCli('"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt')],
+    ['transcript title lines', 'titles, Rename…', inCli('"custom-title"', 'customTitle', '"ai-title"', 'aiTitle', '"last-prompt"', 'lastPrompt')],
     ['transcript message fields', 'last activity, branch, sub-agents', inCli('timestamp', 'gitBranch', 'isSidechain')],
     ['`[Request interrupted by user` messages', 'interrupted = idle', viaNames('interrupted', sub.interrupted())],
     ['sub-agent hook payloads: `agent_id` before `tool_input`', 'sub-agent live status', viaNames('hookAgentId', sub.hookAgentId())],

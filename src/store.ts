@@ -172,6 +172,8 @@ export class SessionStore implements vscode.Disposable {
   private tasks = new TaskTracker();
   private registry = new ProcessRegistry();
   private projectDirs: string[] = [];
+  /** The workspace folder of each of projectDirs (the same order). */
+  private projectFolders: string[] = [];
   private watchers = new Map<string, fs.FSWatcher>();
   /** Watched sub-agent folder → its inode: removed by another window and made again, it needs a new watcher. */
   private watchedIno = new Map<string, number>();
@@ -284,8 +286,9 @@ export class SessionStore implements vscode.Disposable {
   }
 
   computeProjectDirs(): void {
-    const folders = vscode.workspace.workspaceFolders ?? [];
-    this.projectDirs = folders.filter((f) => f.uri.scheme === 'file').map((f) => findProjectDir(f.uri.fsPath));
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file');
+    this.projectDirs = folders.map((f) => findProjectDir(f.uri.fsPath));
+    this.projectFolders = folders.map((f) => f.uri.fsPath);
     this.othersDirty = true;
   }
 
@@ -1256,6 +1259,25 @@ export class SessionStore implements vscode.Disposable {
 
   all(): SessionView[] {
     return [...this.sessions.values()];
+  }
+
+  /** The transcript of one of this window's sessions and the workspace folder it ran in, or undefined (none, or not in this window's project). */
+  transcriptOf(id: string): { file: string; folder: string } | undefined {
+    if (!/^[\w-]{1,128}$/.test(id)) return undefined;
+    for (let i = 0; i < this.projectDirs.length; i++) {
+      const file = path.join(this.projectDirs[i], `${id}.jsonl`);
+      if (fs.existsSync(file)) return { file, folder: this.projectFolders[i] };
+    }
+    return undefined;
+  }
+
+  /**
+   * Does a Claude Code process have this session open (in a tab, a terminal or another window)?
+   * undefined: it cannot be told — Claude Code before its registry of processes (core/registry.ts).
+   */
+  processRuns(id: string): boolean | undefined {
+    const live = this.registry.read();
+    return live ? (live.get(id)?.length ?? 0) > 0 : undefined;
   }
 
   get(id: string): SessionView | undefined {
