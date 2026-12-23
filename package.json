@@ -439,22 +439,22 @@
         {
           "command": "sessionTree.renameSession",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
-          "group": "2_edit@0"
+          "group": "2_edit@1"
         },
         {
           "submenu": "sessionTree.labelMenu",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
-          "group": "2_edit@1"
+          "group": "2_edit@2"
         },
         {
           "command": "sessionTree.moveTo",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
-          "group": "2_edit@2"
+          "group": "2_edit@3"
         },
         {
           "command": "sessionTree.unpin",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?Pinned$/",
-          "group": "2_edit@3"
+          "group": "2_edit@4"
         },
         {
           "command": "sessionTree.copyId",

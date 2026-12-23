@@ -523,7 +523,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
         }
         await sleep(100);
       }
-      await vscode.commands.executeCommand(CLAUDE_RENAME_TAB);
+      try {
+        await vscode.commands.executeCommand(CLAUDE_RENAME_TAB);
+      } catch (e) {
+        log.warn(`rename in its tab: ${redact(String(e))}`);
+        void vscode.window.showWarningMessage(`Session Tree: Claude Code could not rename “${v.title}” — rename it in its tab with /rename.`);
+      }
       return;
     }
     if (openInClaude(v)) {
@@ -582,7 +587,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     }
     store.markSeen([v.id]);
     // programmatic: Claude Code opens it in a tab without changing where it opens sessions from now on
-    await vscode.commands.executeCommand(CLAUDE_NEW_SESSION, v.id, undefined, vscode.ViewColumn.Beside, undefined, undefined, { programmatic: 'session-tree' });
+    try {
+      await vscode.commands.executeCommand(CLAUDE_NEW_SESSION, v.id, undefined, vscode.ViewColumn.Beside, undefined, undefined, { programmatic: 'session-tree' });
+    } catch (e) {
+      log.warn(`open to the side: ${redact(String(e))}`);
+      void vscode.window.showWarningMessage(`Session Tree: Claude Code could not open “${v.title}” to the side.`);
+    }
   });
 
   /**
@@ -617,7 +627,12 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file');
     const ownCwd = vscode.workspace.getConfiguration('terminal.integrated').get<string>('cwd');
     if (folders.length === 1 && !ownCwd?.trim() && (await hasCommand(CLAUDE_TERMINAL))) {
-      await vscode.commands.executeCommand(CLAUDE_TERMINAL, undefined, ['--resume', v.id]);
+      try {
+        await vscode.commands.executeCommand(CLAUDE_TERMINAL, undefined, ['--resume', v.id]);
+      } catch (e) {
+        log.warn(`open in terminal: ${redact(String(e))}`);
+        void vscode.window.showWarningMessage(`Session Tree: Claude Code could not open “${v.title}” in a terminal.`);
+      }
       return;
     }
     // as Claude Code's launcher: a "claude" in the folder itself is not run (cmd.exe looks there first)

@@ -501,7 +501,7 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   const group = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}`)?.group;
   assert.deepEqual(
     [group('open'), group('openToSide'), group('openInTerminal'), group('markRead'), group('markUnread'), group('renameSession'), group('hideSession'), group('unhideSession')],
-    ['1_open@1', '1_open@2', '1_open@3', '1_open@4', '1_open@4', '2_edit@0', '4_hide@1', '4_hide@1'],
+    ['1_open@1', '1_open@2', '1_open@3', '1_open@4', '1_open@4', '2_edit@1', '4_hide@1', '4_hide@1'],
     'Open, to the Side, in Terminal, Read / Unread; Rename… first in the edit group',
   );
   assert.deepEqual(
@@ -521,9 +521,10 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   }
   assert.deepEqual(commandsFor('folderPinned'), [...commandsFor('folder'), 'unpinAll'].sort());
   assert.ok(!commandsFor('folder').includes('unpinAll'));
+  for (const m of items) if (m.group?.includes('@')) assert.ok(Number(m.group.split('@')[1]) > 0, `${m.command ?? m.submenu}: an order VS Code reads (${m.group})`);
   const sessionGroup = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}` && matches(m.when, 'sessionIdlePinned'))?.group;
   const folderGroup = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}` && matches(m.when, 'folderPinned'))?.group;
-  assert.deepEqual([sessionGroup('moveTo'), sessionGroup('unpin'), folderGroup('moveTo'), folderGroup('unpinAll')], ['2_edit@2', '2_edit@3', '2_edit@3', '2_edit@4']);
+  assert.deepEqual([sessionGroup('moveTo'), sessionGroup('unpin'), folderGroup('moveTo'), folderGroup('unpinAll')], ['2_edit@3', '2_edit@4', '2_edit@3', '2_edit@4']);
   assert.deepEqual(
     ['unpin', 'unpinAll', 'moveUp', 'moveDown'].map((x) => [titles[`sessionTree.${x}`], c.menus.commandPalette.find((m: Entry) => m.command === `sessionTree.${x}`)?.when]),
     [['Unpin', 'false'], ['Unpin All', 'false'], ['Move Session Up', 'false'], ['Move Session Down', 'false']],

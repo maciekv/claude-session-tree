@@ -82,19 +82,23 @@ test('transcripts: a file of 64–256 KB is read from its end — its title and 
   assert.equal(cache.read(file)?.title, 'Renamed at the end');
 });
 
-test("titles: of the end, only Claude Code's 64 KB count — a custom title further back gives way to its side file; the full name for the box", () => {
+test('titles: a custom title far from both ends gives way to the side file; the full name for the box', () => {
   const dir = tmp();
   const file = path.join(dir, `${ID}.jsonl`);
   const filler = line({ type: 'assistant', timestamp: '2026-12-01T10:00:06.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'y'.repeat(1000) }] } });
-  // in the middle: past the first 64 KB, ~100 KB before the end
-  let body = START + filler.repeat(80) + line({ type: 'custom-title', sessionId: ID, customTitle: 'Further back' });
-  body += filler.repeat(100);
+  // in the middle: past the first 64 KB, ~300 KB before the end (past the tail read)
+  let body = START + filler.repeat(80) + line({ type: 'custom-title', sessionId: ID, customTitle: 'Far in the middle' });
+  body += filler.repeat(300);
   fs.writeFileSync(file, body);
-  assert.equal(new TranscriptCache().read(file)?.title, 'From the AI', 'not in the last 64 KB: as Claude Code, the AI title from the start');
+  assert.equal(new TranscriptCache().read(file)?.title, 'From the AI', 'not read: the AI title from the start, as before');
   const side = sideTitleFile(file);
   fs.mkdirSync(path.dirname(side));
   fs.writeFileSync(side, JSON.stringify({ customTitle: 'In the side file' }));
   assert.equal(new TranscriptCache().read(file)?.title, 'In the side file');
+  // within the tail (wider than Claude Code's list reads): the tail's custom title, as a Claude tab shows it
+  const near = path.join(dir, `${ID.replace(/1$/, '2')}.jsonl`);
+  fs.writeFileSync(near, START + filler.repeat(80) + line({ type: 'custom-title', customTitle: 'Near the end' }) + filler.repeat(100));
+  assert.equal(new TranscriptCache().read(near)?.title, 'Near the end');
   const long = 'L'.repeat(150);
   appendCustomTitle(file, ID, long);
   const title = new TranscriptCache().read(file)?.title ?? '';

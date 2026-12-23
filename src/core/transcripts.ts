@@ -65,22 +65,6 @@ function cleanTitle(s: string, max = MAX_TITLE): string {
   return one.length > max ? one.slice(0, max - 1) + '…' : one;
 }
 
-/** How much of the end Claude Code reads for a session's custom title (and of the start): 64 KB. */
-export const CLAUDE_TITLE_BYTES = 64 * 1024;
-
-/** The lines of the last `bytes` of a file, from lines read further back (the tail). */
-export function lastBytesOf(lines: string[], bytes: number): string[] {
-  let n = 0;
-  let i = lines.length;
-  while (i > 0) {
-    const size = Buffer.byteLength(lines[i - 1], 'utf8') + 1;
-    if (n + size > bytes) break;
-    n += size;
-    i--;
-  }
-  return lines.slice(i);
-}
-
 function lastOf(lines: string[], type: string, key: string, max = MAX_TITLE): string | undefined {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i];
@@ -124,26 +108,25 @@ function firstPrompt(lines: string[], max = MAX_TITLE): string | undefined {
 
 /**
  * Same priority as Claude Code: custom title → AI title → last prompt → summary → first prompt. A
- * custom title in the last 64 KB first (what Claude Code reads of the end — of the end only that, for
- * every kind of title line), then the one Claude Code
- * keeps in its side file (`side`, read only then — see sideTitleFile), then one in the head: a long
- * session's /rename line may be far from both ends. `max`: the length a title is cut to.
+ * custom title in the tail first, then the one Claude Code keeps in its side file (`side`, read only
+ * then — see sideTitleFile), then one in the head: a long session's /rename line may be far from
+ * both ends. The tail is the last 256 KB, wider than the 64 KB Claude Code's list reads: a Claude tab
+ * shows the name its running process has, and the tree matches its titles with the tabs' labels.
+ * `max`: the length a title is cut to.
  */
 export function extractTitle(head: string[], tail: string[], side?: string | (() => string | undefined), max = MAX_TITLE): string | undefined {
-  // of the end, Claude Code reads its last 64 KB for a title
-  const end = lastBytesOf(tail, CLAUDE_TITLE_BYTES);
   const fromSide = (): string | undefined => {
     const t = typeof side === 'function' ? side() : side;
     return t?.trim() ? cleanTitle(t, max) : undefined;
   };
   return (
-    lastOf(end, 'custom-title', 'customTitle', max) ??
+    lastOf(tail, 'custom-title', 'customTitle', max) ??
     fromSide() ??
     lastOf(head, 'custom-title', 'customTitle', max) ??
-    lastOf(end, 'ai-title', 'aiTitle', max) ??
+    lastOf(tail, 'ai-title', 'aiTitle', max) ??
     lastOf(head, 'ai-title', 'aiTitle', max) ??
-    lastOf(end, 'last-prompt', 'lastPrompt', max) ??
-    lastOf(end, 'summary', 'summary', max) ??
+    lastOf(tail, 'last-prompt', 'lastPrompt', max) ??
+    lastOf(tail, 'summary', 'summary', max) ??
     firstPrompt(head, max)
   );
 }
