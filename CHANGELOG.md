@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.20.0 (unreleased)
+## 0.20.0 (2027-01-02)
 
 - **A colour for a session without a label.** Right click → **Colour…** gives a session's name one of the eight colours, as a folder gets one — also on several selected sessions. It wins over the colour of the session's label; **No colour** gives the label's back.
 - **The tooltip shows the session ID right under the title**, not at the bottom. The title is in the session's colour, the status in its colour (working blue, waiting orange, finished green), the label in its own, your prompt and Claude's reply are marked in colour, and the times are grey. *Copy Session ID* says which ID it copied.
