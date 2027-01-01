@@ -1351,23 +1351,32 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     return v ? this.sessionTooltip(item, v, this.hasLine(v.id)) : item;
   }
 
+  /**
+   * A session row's tooltip: the title in the session's colour and its id right below it (where it is
+   * seen without scrolling down), the status in its colour, the rest in the usual text, the times grey.
+   */
   private sessionTooltip(item: vscode.TreeItem, v: SessionView, line: boolean, project?: OtherProject): vscode.TreeItem {
     const st = STATUS[v.status];
     const md = new vscode.MarkdownString(undefined, true);
-    md.appendMarkdown(`**${escapeMd(v.title)}**\n\n`);
+    md.supportHtml = true; // only for the colours (inColor); every text from a session is escaped
+    const nameColor = v.color ?? v.label?.color;
+    md.appendMarkdown(`${inColor(nameColor ? colorId(nameColor) : undefined, `**${escapeMd(v.title)}**`)}  \n`);
+    md.appendMarkdown(`\`${v.id}\`\n\n`);
     const failed = v.status === 'done' && v.apiError !== undefined ? ` — ${apiErrorText(v.apiError)}` : '';
-    md.appendMarkdown(`$(${st.icon.replace('~spin', '')}) ${st.text}${failed}${v.markedUnread !== undefined && v.status === 'done' ? ' (marked as unread)' : ''}${v.viaAgents ? ' — in a sub-agent' : ''}`);
+    md.appendMarkdown(
+      inColor(st.color, `$(${st.icon.replace('~spin', '')}) ${st.text}${failed}${v.markedUnread !== undefined && v.status === 'done' ? ' (marked as unread)' : ''}${v.viaAgents ? ' — in a sub-agent' : ''}`),
+    );
     // the tool only with showSessionActivity (the event alone says nothing about what is done)
     const showActivity = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showSessionActivity', true);
     const tool = showActivity && v.event?.toolName ? `: ${escapeMd(v.event.toolName)}` : '';
-    if (v.event) md.appendMarkdown(`${v.viaAgents ? '; the session' : ' —'} last signal ${agoText(v.event.at)} (${v.event.event}${tool})`);
+    if (v.event) md.appendMarkdown(inColor(MUTED, `${v.viaAgents ? '; the session' : ' —'} last signal ${agoText(v.event.at)} (${escapeMd(v.event.event)}${tool})`));
     md.appendMarkdown('\n\n');
     // (with the second line it stands right below; this tooltip is not drawn again when it changes)
     if (v.action && !line) md.appendMarkdown(`Now: ${escapeMd(v.action)}\n\n`);
     const facts: string[] = [];
     if (project) facts.push(`$(root-folder) ${escapeMd(project.name)}`);
     if (v.resume?.gitBranch) facts.push(`$(git-branch) ${escapeMd(v.resume.gitBranch)}`);
-    if (v.label) facts.push(`$(tag) ${escapeMd(v.label.name)}`);
+    if (v.label) facts.push(inColor(v.label.color ? colorId(v.label.color) : undefined, `$(tag) ${escapeMd(v.label.name)}`));
     const agents = v.agents.filter((a) => !a.task);
     if (agents.length) facts.push(`$(type-hierarchy-sub) Sub-agent${agents.length > 1 ? 's' : ''}: ${agentCounts(agents)}`);
     if (v.backgroundTasks) facts.push(`$(server-process) ${tasksText(v.backgroundTasks)}`);
@@ -1378,14 +1387,13 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     const showConversation = vscode.workspace.getConfiguration('sessionTree').get<boolean>('showConversationInTooltip', true);
     if (showConversation && (v.resume?.lastPrompt || v.resume?.lastReply)) {
       md.appendMarkdown('---\n\n');
-      if (v.resume.lastPrompt) md.appendMarkdown(`**You:** ${escapeMd(v.resume.lastPrompt)}\n\n`);
-      if (v.resume.lastReply) md.appendMarkdown(`**Claude:** ${escapeMd(v.resume.lastReply)}\n\n`);
+      if (v.resume.lastPrompt) md.appendMarkdown(`${inColor(YOU_COLOR, '**You:**')} ${escapeMd(v.resume.lastPrompt)}\n\n`);
+      if (v.resume.lastReply) md.appendMarkdown(`${inColor(CLAUDE_COLOR, '**Claude:**')} ${escapeMd(v.resume.lastReply)}\n\n`);
       md.appendMarkdown('---\n\n');
     }
     const when = ago(v.lastActivity);
-    md.appendMarkdown(`Last activity: ${when === 'now' ? 'now' : `${when} ago`} (${new Date(v.lastActivity).toLocaleString()})\n\n`);
-    if (project) md.appendMarkdown(`Another project: it opens in its own window.\n\n`);
-    md.appendMarkdown(`\`${v.id}\``);
+    md.appendMarkdown(inColor(MUTED, `Last activity: ${when === 'now' ? 'now' : `${when} ago`} (${escapeMd(new Date(v.lastActivity).toLocaleString())})`));
+    if (project) md.appendMarkdown(`\n\n${inColor(MUTED, 'Another project: it opens in its own window.')}`);
     item.tooltip = md;
     return item;
   }
@@ -1518,7 +1526,7 @@ function insideOf(c: Record<Status, number>): Inside | undefined {
 
 /**
  * Right-edge badge with the time since the last activity (stays visible when the view is narrow)
- * and, for labelled sessions, the title in the label's colour.
+ * and the title in the session's own colour (Colour…), else in its label's.
  */
 export class SessionDecorations implements vscode.FileDecorationProvider, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
@@ -1586,7 +1594,7 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
     }
     for (const id of [...this.blink.keys()]) {
       if (!live.has(id)) {
-        this.blink.delete(id); // stopped working → back to the label colour
+        this.blink.delete(id); // stopped working → back to its own or its label's colour
         changed.push(sessionUri(id));
       }
     }
@@ -1595,7 +1603,7 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
   }
 
   private key(v: SessionView): string {
-    return `${compactAgo(v.lastActivity)}|${v.label?.name ?? ''}|${v.label?.color ?? ''}|${v.status === 'running' ? 'run' : ''}`;
+    return `${compactAgo(v.lastActivity)}|${v.label?.name ?? ''}|${v.label?.color ?? ''}|${v.color ?? ''}|${v.status === 'running' ? 'run' : ''}`;
   }
 
   /** Only rows whose badge or colour really changed are re-decorated — re-decorating everything made labelled rows blink. */
@@ -1670,7 +1678,9 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
     if (!v) return undefined;
     this.shown.set(v.id, this.key(v));
     const blink = v.status === 'running' && this.animateTitles() ? this.blink.get(v.id) : undefined;
-    const color = blink ? blink.color : v.label?.color ? colorId(v.label.color) : undefined;
+    // its own colour first, else its label's
+    const own = v.color ?? v.label?.color;
+    const color = blink ? blink.color : own ? colorId(own) : undefined;
     return new vscode.FileDecoration(compactAgo(v.lastActivity), v.label?.name, color ? new vscode.ThemeColor(color) : undefined);
   }
 }
@@ -1678,6 +1688,21 @@ export class SessionDecorations implements vscode.FileDecorationProvider, vscode
 export const sessionUri = (id: string): vscode.Uri => vscode.Uri.from({ scheme: SESSION_SCHEME, path: `/${id}` });
 /** The colour of a second line's text: the grey of descriptions. */
 export const LINE_TEXT_COLOR = 'descriptionForeground';
+/** Tooltips: times and other secondary text in the grey of descriptions. */
+const MUTED = 'descriptionForeground';
+/** Tooltips: who said it in the conversation — theme colours no status uses (blue = working, orange = waiting). */
+const YOU_COLOR = 'charts.purple';
+const CLAUDE_COLOR = 'textLink.foreground';
+
+/**
+ * Tooltip markdown in a theme colour: a span VS Code keeps in a MarkdownString with supportHtml
+ * (its sanitizer keeps a span's style only as "color:var(--vscode-…);", nothing else). The text
+ * inside stays markdown; without a colour it is returned as it is.
+ */
+export function inColor(themeColor: string | undefined, md: string): string {
+  if (!themeColor || !/^[a-zA-Z0-9]+(\.[a-zA-Z0-9]+)*$/.test(themeColor)) return md;
+  return `<span style="color:var(--vscode-${themeColor.replace(/\./g, '-')});">${md}</span>`;
+}
 /** A folder's URI; one of another project carries the project's hash (its folder ids may be the same as this window's). */
 export const folderUri = (id: string, projectHash?: string): vscode.Uri => vscode.Uri.from({ scheme: FOLDER_SCHEME, path: projectHash ? `/${projectHash}/${id}` : `/${id}` });
 export const agentUri = (sessionId: string, id: string): vscode.Uri => vscode.Uri.from({ scheme: AGENT_SCHEME, path: `/${sessionId}/${id}` });

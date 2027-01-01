@@ -49,6 +49,7 @@ class ThemeColor {
   constructor(public id: string) {}
 }
 class MarkdownString {
+  supportHtml?: boolean;
   constructor(
     public value = '',
     public supportThemeIcons = false,
@@ -57,6 +58,13 @@ class MarkdownString {
     this.value += s;
     return this;
   }
+}
+class FileDecoration {
+  constructor(
+    public badge?: string,
+    public tooltip?: string,
+    public color?: ThemeColor,
+  ) {}
 }
 const uri = (scheme: string, p: string) => ({ scheme, path: p, fsPath: p, toString: () => `${scheme}:${p}` });
 class DataTransferItem {
@@ -80,6 +88,7 @@ const vscodeStub = {
   ThemeIcon,
   ThemeColor,
   MarkdownString,
+  FileDecoration,
   DataTransfer,
   DataTransferItem,
   Uri: {
@@ -93,6 +102,7 @@ const vscodeStub = {
   },
   workspace: {
     workspaceFolders: [] as { uri: { scheme: string; fsPath: string } }[],
+    onDidChangeConfiguration: () => ({ dispose: () => undefined }),
     getConfiguration: (section?: string) => ({
       get: <T>(key: string, fallback: T) => (section === 'sessionTree' && key in settings ? (settings[key] as T) : fallback),
     }),
@@ -105,7 +115,7 @@ const load = (Module as any)._load;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const { SessionStore, SORT_WINDOW_MS } = require('../store') as typeof import('../store');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { rowOfSession, SessionTreeProvider, sessionContext } = require('../tree') as typeof import('../tree');
+const { inColor, rowOfSession, SessionDecorations, SessionTreeProvider, sessionContext, sessionUri } = require('../tree') as typeof import('../tree');
 type Node = import('../tree').Node;
 
 const DAY = 24 * 3600_000;
@@ -460,7 +470,7 @@ test('tree: a mark that ends while the session stays finished (a new Stop) draws
   assert.doesNotMatch(tooltip(), /marked as unread/);
 });
 
-test('menus: Mark as Read / Unread and Hide only on this window\'s session rows that fit; under "Hidden" only Copy Session ID and Unhide', () => {
+test('menus: Mark as Read / Unread and Hide only on this window\'s session rows that fit; under "Hidden" only Open, Copy Session ID and Unhide', () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pkg = require('../../package.json');
   const c = pkg.contributes;
@@ -471,6 +481,7 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
     ['Mark as Read', 'Mark as Unread', 'Hide Session', 'Unhide Session'],
   );
   const items = c.menus['view/item/context'] as Entry[];
+  const keysOf = (cmd: string) => (c.keybindings as { command: string; key: string }[]).find((k) => k.command === `sessionTree.${cmd}`)?.key;
   const matches = (when: string | undefined, viewItem: string): boolean => {
     const eq = /viewItem == (\w+)/.exec(when ?? '');
     if (eq) return eq[1] === viewItem;
@@ -481,14 +492,14 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   const submenusFor = (viewItem: string) => items.filter((m) => m.submenu && matches(m.when, viewItem)).map((m) => m.submenu);
   // the context values the tree gives this window's session rows, by their state
   const ctx = (status: 'running' | 'waiting' | 'done' | 'idle' | 'stale', hidden?: boolean) => sessionContext({ status, hidden });
-  const always = ['copyId', 'moveTo', 'open', 'openInTerminal', 'openToSide', 'renameSession', 'setLabel'];
+  const always = ['copyId', 'moveTo', 'open', 'openInTerminal', 'openToSide', 'rename', 'setColor', 'setLabel'];
   assert.deepEqual(commandsFor(ctx('running')), always, 'working: none of them');
   assert.deepEqual(commandsFor(ctx('waiting')), always, 'waiting for you: none of them');
   assert.deepEqual(commandsFor(ctx('idle')), [...always, 'hideSession', 'markUnread'].sort(), 'quiet: Mark as Unread, Hide');
   assert.deepEqual(commandsFor(ctx('done')), [...always, 'hideSession', 'markRead'].sort(), 'finished, not seen yet: Mark as Read, Hide');
   assert.deepEqual(commandsFor(ctx('stale')), [...always, 'hideSession'].sort(), 'no signal: Hide');
   for (const st of ['running', 'waiting', 'done', 'idle', 'stale'] as const) {
-    assert.deepEqual(commandsFor(ctx(st, true)), ['copyId', 'unhideSession'], `under "Hidden" (${st})`);
+    assert.deepEqual(commandsFor(ctx(st, true)), ['copyId', 'open', 'unhideSession'], `under "Hidden" (${st})`);
     assert.deepEqual(submenusFor(ctx(st, true)), [], 'no Label submenu there');
     assert.deepEqual(submenusFor(ctx(st)), ['sessionTree.labelMenu']);
   }
@@ -497,16 +508,19 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
     assert.deepEqual(commandsFor(row).filter((x) => added.includes(x)), [], `${row}: none of them`);
   }
   assert.deepEqual(commandsFor('hidden'), [], 'the "Hidden" row has no menu');
-  // next to the session commands: Read / Unread right after Open, Hide in a group of its own at the end
+  // Open, to the Side, in Terminal; Rename… (the command F2 runs: the menu shows the key), Colour…, Label,
+  // Move to…; Copy Session ID; Read / Unread and Hide together at the end (they change how it is counted)
   const group = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}`)?.group;
+  const sessionRow = (cmd: string) => items.find((m) => (m.command ?? m.submenu) === `sessionTree.${cmd}` && matches(m.when, 'sessionIdle'))?.group;
   assert.deepEqual(
-    [group('open'), group('openToSide'), group('openInTerminal'), group('markRead'), group('markUnread'), group('renameSession'), group('hideSession'), group('unhideSession')],
-    ['1_open@1', '1_open@2', '1_open@3', '1_open@4', '1_open@4', '2_edit@1', '4_hide@1', '4_hide@1'],
-    'Open, to the Side, in Terminal, Read / Unread; Rename… first in the edit group',
+    [group('open'), group('openToSide'), group('openInTerminal'), sessionRow('rename'), sessionRow('setColor'), sessionRow('labelMenu'), sessionRow('moveTo'), group('copyId'), group('markRead'), group('markUnread'), group('hideSession'), group('unhideSession')],
+    ['1_open@1', '1_open@2', '1_open@3', '2_edit@1', '2_edit@2', '2_edit@3', '2_edit@4', '3_copy@1', '4_state@1', '4_state@1', '4_state@2', '4_state@2'],
   );
+  assert.equal(keysOf('rename'), 'f2', 'Rename… in the menu is the command F2 runs');
+  assert.ok(!items.some((m) => m.command === 'sessionTree.renameSession' || m.command === 'sessionTree.renameFolder' || m.command === 'sessionTree.setFolderColor'), 'one Rename… and one Colour… for folders and sessions');
   assert.deepEqual(
-    ['renameSession', 'rename', 'openToSide', 'openInTerminal'].map((x) => [titles[`sessionTree.${x}`], c.menus.commandPalette.find((m: Entry) => m.command === `sessionTree.${x}`)?.when]),
-    [['Rename…', 'false'], ['Rename', 'false'], ['Open to the Side', 'false'], ['Open in Terminal', 'false']],
+    ['renameSession', 'rename', 'setColor', 'openToSide', 'openInTerminal'].map((x) => [titles[`sessionTree.${x}`], c.menus.commandPalette.find((m: Entry) => m.command === `sessionTree.${x}`)?.when]),
+    [['Rename…', 'false'], ['Rename…', 'false'], ['Colour…', 'false'], ['Open to the Side', 'false'], ['Open in Terminal', 'false']],
     'they need a row',
   );
   for (const cmd of added) assert.equal(c.menus.commandPalette.find((x: Entry) => x.command === `sessionTree.${cmd}`)?.when, 'false', `${cmd}: needs a row`);
@@ -524,7 +538,10 @@ test('menus: Mark as Read / Unread and Hide only on this window\'s session rows 
   for (const m of items) if (m.group?.includes('@')) assert.ok(Number(m.group.split('@')[1]) > 0, `${m.command ?? m.submenu}: an order VS Code reads (${m.group})`);
   const sessionGroup = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}` && matches(m.when, 'sessionIdlePinned'))?.group;
   const folderGroup = (cmd: string) => items.find((m) => m.command === `sessionTree.${cmd}` && matches(m.when, 'folderPinned'))?.group;
-  assert.deepEqual([sessionGroup('moveTo'), sessionGroup('unpin'), folderGroup('moveTo'), folderGroup('unpinAll')], ['2_edit@3', '2_edit@4', '2_edit@3', '2_edit@4']);
+  assert.deepEqual(
+    [folderGroup('rename'), folderGroup('setColor'), sessionGroup('moveTo'), sessionGroup('unpin'), folderGroup('moveTo'), folderGroup('unpinAll')],
+    ['2_edit@1', '2_edit@2', '2_edit@4', '2_edit@5', '2_edit@4', '2_edit@5'],
+  );
   assert.deepEqual(
     ['unpin', 'unpinAll', 'moveUp', 'moveDown'].map((x) => [titles[`sessionTree.${x}`], c.menus.commandPalette.find((m: Entry) => m.command === `sessionTree.${x}`)?.when]),
     [['Unpin', 'false'], ['Unpin All', 'false'], ['Move Session Up', 'false'], ['Move Session Down', 'false']],
@@ -602,3 +619,49 @@ test('tree: the rows of a session — its own, its sub-agents\', tasks\' and sec
   const others: Node[] = [{ kind: 'session', id: DONE }, { kind: 'agent', sessionId: DONE, id: 'a1' }, { kind: 'folder', id: S }, { kind: 'older' }, { kind: 'hidden' }, { kind: 'project', key: S }];
   for (const n of others) assert.equal(rowOfSession(n, S), false, n.kind);
 });
+
+test('colours: a session\'s own colour wins over its label\'s (name and tooltip title); "No colour" gives back the label\'s', () => {
+  const { store, tree, item } = setup();
+  const deco = new SessionDecorations(store);
+  const colorOf = (sid: string) => (deco.provideFileDecoration(sessionUri(sid) as any) as unknown as FileDecoration | undefined)?.color?.id;
+  const tip = (sid: string) => {
+    const n = tree.sessionNode(sid);
+    return tree.resolveTreeItem(item(n) as any, n).tooltip as unknown as MarkdownString;
+  };
+  assert.equal(colorOf(IDLE), undefined, 'no label, no colour: the normal text');
+  const l = model.addLabel(store.state, 'Review', 'pink');
+  model.setLabel(store.state, IDLE, l.id);
+  store.refresh();
+  assert.equal(colorOf(IDLE), 'sessionTree.color.pink', "the label's colour");
+  model.setSessionColor(store.state, IDLE, 'blue');
+  model.setSessionColor(store.state, DONE, 'red');
+  store.refresh();
+  assert.equal(store.get(IDLE)?.color, 'blue');
+  assert.equal(colorOf(IDLE), 'sessionTree.color.blue', 'its own colour over the label\'s');
+  assert.equal(colorOf(DONE), 'sessionTree.color.red', 'a colour without a label');
+  const t = tip(IDLE);
+  assert.equal(t.supportHtml, true);
+  assert.ok(t.value.startsWith(`<span style="color:var(--vscode-sessionTree-color-blue);">**Quiet**</span>  \n\`${IDLE}\`\n\n`), 'the title in its colour, the id right under it');
+  assert.match(t.value, /<span style="color:var\(--vscode-sessionTree-color-pink\);">\$\(tag\) Review<\/span>/, 'the label in its colour');
+  assert.ok(!t.value.trimEnd().endsWith(`\`${IDLE}\``), 'no longer at the bottom');
+  assert.match(tip(DONE).value, /<span style="color:var\(--vscode-charts-green\);">\$\(pass-filled\) Finished — not seen yet<\/span>/, 'the status in its colour');
+  model.setSessionColor(store.state, IDLE, null);
+  store.refresh();
+  assert.equal(colorOf(IDLE), 'sessionTree.color.pink', '"No colour": the label\'s again');
+  deco.dispose();
+});
+
+test('tooltips: inColor keeps only a theme colour id, the text stays escaped markdown', () => {
+  assert.equal(inColor('charts.blue', 'x'), '<span style="color:var(--vscode-charts-blue);">x</span>');
+  assert.equal(inColor(undefined, 'x'), 'x');
+  assert.equal(inColor('red;background:url(x)', 'x'), 'x', 'nothing but a theme colour id');
+  const { store, tree, item } = setup();
+  const f = store.get(IDLE)!.file!;
+  fs.appendFileSync(f, JSON.stringify({ type: 'custom-title', sessionId: IDLE, customTitle: '<img src=x onerror=alert(1)> *bold*' }) + '\n');
+  store.refresh();
+  const n = tree.sessionNode(IDLE);
+  const v = String((tree.resolveTreeItem(item(n) as any, n).tooltip as unknown as MarkdownString).value);
+  assert.doesNotMatch(v, /(^|[^\\])<img/, 'a title cannot bring its own HTML');
+  assert.ok(v.includes('\\<img') && v.includes('\\*bold\\*'), 'it shows as text');
+});
+

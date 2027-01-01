@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.20.0 (unreleased)
+
+- **A colour for a session without a label.** Right click → **Colour…** gives a session's name one of the eight colours, as a folder gets one — also on several selected sessions. It wins over the colour of the session's label; **No colour** gives the label's back.
+- **The tooltip shows the session ID right under the title**, not at the bottom. The title is in the session's colour, the status in its colour (working blue, waiting orange, finished green), the label in its own, your prompt and Claude's reply are marked in colour, and the times are grey. *Copy Session ID* says which ID it copied.
+- **A tidier right-click menu.** Rename… and Colour… are the same items on folders and sessions, with <kbd>F2</kbd> shown next to Rename…. Mark as Read / Unread sits next to Hide Session at the end, not among the Open items. A session under **Hidden** can be opened from its menu too.
+
 ## 0.19.0 (2026-12-23)
 
 - **Rename…** on a session (right click, or <kbd>F2</kbd>) names it as Claude Code's `/rename` does — its tab, `/resume`, Claude Code's list of sessions and this tree show the new name. A session open in a Claude tab is renamed by Claude Code itself (its tab comes to the front, Claude Code asks for the name). A session that is not open anywhere gets the line Claude Code writes for `/rename` at the end of its transcript; nothing else in it changes. One open in a terminal or another window is renamed there with `/rename`.

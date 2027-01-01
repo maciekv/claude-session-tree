@@ -722,23 +722,24 @@ export function activate(ctx: vscode.ExtensionContext): Api {
   };
 
   /**
-   * The colour picker of folders and labels. Opens on the current colour (or the suggested one).
-   * undefined = cancelled, null = no colour.
+   * The colour picker of folders, labels and sessions (their icons: filled folders, else dots). Opens
+   * on the current colour (or the suggested one). undefined = cancelled, null = no colour.
    */
-  const pickColor = (kind: 'folder' | 'label', title: string, current?: model.ColorName | null, suggested?: model.ColorName | null) =>
+  const pickColor = (kind: 'folder' | 'label' | 'session', title: string, current?: model.ColorName | null, suggested?: model.ColorName | null) =>
     new Promise<model.ColorName | null | undefined>((resolve) => {
       type Item = vscode.QuickPickItem & { color: model.ColorName | null };
       const items: Item[] = [
         ...model.COLORS.map((c): Item => ({
           label: model.COLOR_NAMES[c],
           description: c === current ? 'current' : c === suggested && current === undefined ? 'suggested' : undefined,
-          iconPath: colorIcon(kind, c),
+          iconPath: colorIcon(kind === 'folder' ? 'folder' : 'label', c),
           color: c,
         })),
         { label: '', kind: vscode.QuickPickItemKind.Separator, color: null },
         {
-          label: kind === 'folder' ? 'No colour' : 'No colour (normal text)',
-          description: current === null ? 'current' : undefined,
+          label: kind === 'label' ? 'No colour (normal text)' : 'No colour',
+          // a session without a colour of its own shows its label's
+          description: current === null ? 'current' : kind === 'session' ? 'the label’s colour, if it has one' : undefined,
           iconPath: new vscode.ThemeIcon(kind === 'folder' ? 'folder' : 'circle-outline'),
           color: null,
         },
@@ -768,6 +769,27 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const color = await pickColor('folder', title, current);
     if (color === undefined) return;
     for (const id of folders) model.setFolderColor(store.state, id, color);
+    store.commit();
+  });
+
+  /**
+   * Colour… of folders and sessions (one menu item on both): a session's name shows in it, over its
+   * label's colour; "No colour" gives it back its label's.
+   */
+  reg('sessionTree.setColor', async (node?: Node, nodes?: Node[]) => {
+    const folders = selection(node, nodes).flatMap((n) => (n.kind === 'folder' && store.state.folders[n.id] ? [n.id] : []));
+    const sessions = sessionIds(node, nodes);
+    const count = folders.length + sessions.length;
+    if (!count) return;
+    const current = count > 1 ? undefined : folders.length ? store.state.folders[folders[0]].color ?? null : store.state.colors[sessions[0]] ?? null;
+    const title =
+      count > 1
+        ? `Colour for ${!sessions.length ? `${count} folders` : !folders.length ? `${count} sessions` : `${count} folders and sessions`}`
+        : `Colour for “${folders.length ? store.state.folders[folders[0]].name : store.get(sessions[0])?.title ?? sessions[0]}”`;
+    const color = await pickColor(sessions.length ? 'session' : 'folder', title, current);
+    if (color === undefined) return;
+    for (const id of folders) model.setFolderColor(store.state, id, color);
+    for (const id of sessions) model.setSessionColor(store.state, id, color);
     store.commit();
   });
 
@@ -971,7 +993,8 @@ export function activate(ctx: vscode.ExtensionContext): Api {
     const ids = selection(node, nodes).flatMap((n) => (n.kind === 'session' || n.kind === 'xsession' ? [n.id] : []));
     if (!ids.length) return;
     await vscode.env.clipboard.writeText(ids.join('\n'));
-    void vscode.window.setStatusBarMessage(`Copied ${ids.length > 1 ? `${ids.length} session IDs` : 'session ID'}`, 2500);
+    // the menu cannot show the id (its items have fixed titles): the message names it
+    void vscode.window.setStatusBarMessage(`Copied ${ids.length > 1 ? `${ids.length} session IDs` : `session ID ${ids[0].slice(0, 8)}…`}`, 4000);
   });
 
   // "Check Setup": a report in a read-only editor tab, safe to paste into an issue.

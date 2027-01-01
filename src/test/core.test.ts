@@ -878,6 +878,22 @@ test('check setup: report lines, fixes and summary; newest hook event', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('sessions: their own colour is kept, checked, counts as content, and "No colour" removes it', () => {
+  const s = model.emptyState();
+  assert.deepEqual(s.colors, {});
+  assert.equal(model.hasContent(s), false);
+  model.setSessionColor(s, 'a', 'green');
+  assert.equal(model.hasContent(s), true, 'a coloured session is something made here');
+  model.setSessionColor(s, 'b', 'magenta' as any);
+  assert.equal('b' in s.colors, false, 'unknown colour = no colour');
+  const back = model.normalize(JSON.parse(JSON.stringify(s)));
+  assert.deepEqual(back.colors, { a: 'green' });
+  model.setSessionColor(s, 'a', null);
+  assert.deepEqual(s.colors, {});
+  assert.deepEqual(model.normalize({ colors: { x: 'blue', y: 'chartreuse', z: 3 } }).colors, { x: 'blue' }, 'only palette colours are read');
+  assert.deepEqual(model.normalize({ folders: {} }).colors, {}, 'a state from before 0.20: none');
+});
+
 test('folders: colour and collapsed state are kept, checked and cleaned up', () => {
   const s = model.emptyState();
   const a = model.addFolder(s, 'A', null);

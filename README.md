@@ -21,13 +21,13 @@ A collapsed folder shows the most urgent state inside it. The status bar counts 
 
 ### Folders and labels
 
-Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels you make (In progress, Blocked, Testing, whatever fits your work) colour the session's name. A new tree starts without labels: right-click a session → **Label** → **New Label…** makes the first one, and **Choose Label…** sets one. This works on several selected sessions at once.
+Folders work like folders in the file explorer: you can nest them, drag and drop sessions into them and give them colours. Labels you make (In progress, Blocked, Testing, whatever fits your work) colour the session's name, and right-click → **Colour…** colours a session without a label. A new tree starts without labels: right-click a session → **Label** → **New Label…** makes the first one, and **Choose Label…** sets one. This works on several selected sessions at once.
 
 Sessions in a folder are sorted by their last activity, newest first. To keep an order of your own, drag a session onto another one in the same folder: dragged down, it lands right below it; dragged up, right above it. It is pinned: a pin sticks in its icon and it keeps that place (say, the third), while the others move around it, newest first. <kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd> move the selected session one place. Right-click → **Unpin** puts it back among the others, and **Unpin All** on a folder does it for the whole folder. <kbd>F2</kbd> renames the selected folder or session, <kbd>Delete</kbd> (<kbd>⌘⌫</kbd>) deletes a folder.
 
 Right-click a session → **Rename…** names it as `/rename` does in Claude Code: the new name shows in its tab, in `/resume` and here. **Open to the Side** opens it next to the editor in front, **Open in Terminal** resumes it in a terminal (`claude --resume`).
 
-<img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Mark as Read, Label, Move to Folder…, Copy Session ID, Hide Session; the Label submenu: Choose Label…, No Label, New Label…, Manage Labels…">
+<img src="docs/images/label-menu.png" width="774" alt="Right-click menu of a finished session: Open Session, Open to the Side, Open in Terminal; Rename… (F2), Colour…, Label, Move to Folder…; Copy Session ID; Mark as Read, Hide Session; the Label submenu: Choose Label…, No Label, New Label…, Manage Labels…">
 
 Right-click a session to **Mark as Unread** (it gets the green check again, so you come back to it) or **Mark as Read**, or to **Hide** it: it moves to **Hidden** at the bottom of the tree and counts nowhere until you unhide it or it does something. Hidden only in this tree: it stays in Claude Code's history (`/resume`).
 
@@ -51,9 +51,9 @@ Optional: **… → View → Show All Projects**. The tree then shows the sessio
 
 ### Where it stopped
 
-Hover over a session to see your last prompt, the beginning of Claude's reply, the git branch, the label and the sub-agents.
+Hover over a session to see its ID, your last prompt, the beginning of Claude's reply, the git branch, the label and the sub-agents. On macOS VS Code shows tooltips after 1.5 seconds; `workbench.hover.delay` in your settings makes that shorter (for every tooltip of the window, not only the tree's).
 
-<img src="docs/images/tooltip.png" width="610" alt="The tooltip of a session: its status, git branch, label and sub-agents, your last prompt and the beginning of Claude's reply">
+<img src="docs/images/tooltip.png" width="610" alt="The tooltip of a session: its title in its label's colour with the session ID under it, its status in blue, git branch, label and sub-agents, your last prompt and the beginning of Claude's reply">
 
 ## Install
 

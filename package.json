@@ -92,6 +92,12 @@
         "icon": "$(symbol-color)"
       },
       {
+        "command": "sessionTree.setColor",
+        "title": "Colour…",
+        "category": "Session Tree",
+        "icon": "$(symbol-color)"
+      },
+      {
         "command": "sessionTree.deleteFolder",
         "title": "Delete Folder",
         "category": "Session Tree"
@@ -195,7 +201,7 @@
       },
       {
         "command": "sessionTree.rename",
-        "title": "Rename",
+        "title": "Rename…",
         "category": "Session Tree"
       },
       {
@@ -382,24 +388,24 @@
           "group": "1_new@2"
         },
         {
-          "command": "sessionTree.renameFolder",
-          "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
+          "command": "sessionTree.rename",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder(Pinned)?|session(Idle|Done|Stale)?(Pinned)?)$/",
           "group": "2_edit@1"
         },
         {
-          "command": "sessionTree.setFolderColor",
-          "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
+          "command": "sessionTree.setColor",
+          "when": "view == sessionTree.view && viewItem =~ /^(folder(Pinned)?|session(Idle|Done|Stale)?(Pinned)?)$/",
           "group": "2_edit@2"
         },
         {
           "command": "sessionTree.moveTo",
           "when": "view == sessionTree.view && viewItem =~ /^folder(Pinned)?$/",
-          "group": "2_edit@3"
+          "group": "2_edit@4"
         },
         {
           "command": "sessionTree.unpinAll",
           "when": "view == sessionTree.view && viewItem == folderPinned",
-          "group": "2_edit@4"
+          "group": "2_edit@5"
         },
         {
           "command": "sessionTree.deleteFolder",
@@ -413,7 +419,7 @@
         },
         {
           "command": "sessionTree.open",
-          "when": "view == sessionTree.view && viewItem =~ /^(session(Idle|Done|Stale)?(Pinned)?|otherSession)$/",
+          "when": "view == sessionTree.view && viewItem =~ /^(session(Idle|Done|Stale)?(Pinned)?|otherSession|hiddenSession)$/",
           "group": "1_open@1"
         },
         {
@@ -429,32 +435,27 @@
         {
           "command": "sessionTree.markRead",
           "when": "view == sessionTree.view && viewItem =~ /^sessionDone(Pinned)?$/",
-          "group": "1_open@4"
+          "group": "4_state@1"
         },
         {
           "command": "sessionTree.markUnread",
           "when": "view == sessionTree.view && viewItem =~ /^sessionIdle(Pinned)?$/",
-          "group": "1_open@4"
-        },
-        {
-          "command": "sessionTree.renameSession",
-          "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
-          "group": "2_edit@1"
+          "group": "4_state@1"
         },
         {
           "submenu": "sessionTree.labelMenu",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
-          "group": "2_edit@2"
+          "group": "2_edit@3"
         },
         {
           "command": "sessionTree.moveTo",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?(Pinned)?$/",
-          "group": "2_edit@3"
+          "group": "2_edit@4"
         },
         {
           "command": "sessionTree.unpin",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)?Pinned$/",
-          "group": "2_edit@4"
+          "group": "2_edit@5"
         },
         {
           "command": "sessionTree.copyId",
@@ -464,12 +465,12 @@
         {
           "command": "sessionTree.hideSession",
           "when": "view == sessionTree.view && viewItem =~ /^session(Idle|Done|Stale)(Pinned)?$/",
-          "group": "4_hide@1"
+          "group": "4_state@2"
         },
         {
           "command": "sessionTree.unhideSession",
           "when": "view == sessionTree.view && viewItem == hiddenSession",
-          "group": "4_hide@1"
+          "group": "4_state@2"
         }
       ],
       "commandPalette": [
@@ -547,6 +548,10 @@
         },
         {
           "command": "sessionTree.setFolderColor",
+          "when": "false"
+        },
+        {
+          "command": "sessionTree.setColor",
           "when": "false"
         },
         {

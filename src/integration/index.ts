@@ -215,7 +215,7 @@ export async function run(): Promise<void> {
     const aNode: Node = { kind: 'session', id: byTitle('Session A')!.id };
     const aTip = () => (provider.resolveTreeItem(provider.getTreeItem(aNode), aNode).tooltip as vscode.MarkdownString).value;
     assert.ok(aTip().includes('$(git-branch) feature/x'), 'git branch');
-    assert.ok(aTip().includes('**You:** hello') && aTip().includes('**Claude:** Working on it'), `where it stopped:\n${aTip()}`);
+    assert.ok(/\*\*You:\*\*(<\/span>)? hello/.test(aTip()) && /\*\*Claude:\*\*(<\/span>)? Working on it/.test(aTip()), `where it stopped:\n${aTip()}`);
     await vscode.workspace.getConfiguration('sessionTree').update('showConversationInTooltip', false, vscode.ConfigurationTarget.Global);
     assert.ok(!aTip().includes('**You:**') && aTip().includes('feature/x'), 'conversation hidden when sharing the screen');
     await vscode.workspace.getConfiguration('sessionTree').update('showConversationInTooltip', undefined, vscode.ConfigurationTarget.Global);
@@ -386,6 +386,54 @@ export async function run(): Promise<void> {
       await until(() => !store.get(rid), 'gone again');
     }
     step('Rename…, Open to the Side, Open in Terminal');
+
+    // Colour… on a session (over its label's colour) and on a folder: one command, the picker stood in
+    {
+      const sid = byTitle('Session D')!.id;
+      const win = vscode.window as unknown as { createQuickPick: unknown };
+      const realPick = win.createQuickPick;
+      let pick: model.ColorName | null = 'green';
+      const titles: string[] = [];
+      win.createQuickPick = () => {
+        let accept: (() => void) | undefined;
+        let hide: (() => void) | undefined;
+        const qp = {
+          items: [] as { color?: model.ColorName | null; kind?: number }[],
+          activeItems: [] as unknown[],
+          selectedItems: [] as unknown[],
+          placeholder: '',
+          onDidAccept: (f: () => void) => ((accept = f), { dispose: () => undefined }),
+          onDidHide: (f: () => void) => ((hide = f), { dispose: () => undefined }),
+          hide: () => hide?.(),
+          dispose: () => undefined,
+          show: () => {
+            titles.push(qp.placeholder);
+            qp.selectedItems = [qp.items.find((i) => i.kind !== vscode.QuickPickItemKind.Separator && i.color === pick)];
+            accept?.();
+          },
+        };
+        return qp;
+      };
+      try {
+        await vscode.commands.executeCommand('sessionTree.setColor', provider.sessionNode(sid));
+        await until(() => store.get(sid)?.color === 'green', 'the session coloured');
+        assert.equal(store.state.colors[sid], 'green');
+        assert.match(titles[0], /^Colour for “Session D”/);
+        pick = null;
+        await vscode.commands.executeCommand('sessionTree.setColor', provider.sessionNode(sid));
+        await until(() => store.get(sid)?.color === undefined, '"No colour"');
+        const f = model.addFolder(store.state, 'Coloured', null);
+        store.commit();
+        pick = 'purple';
+        await vscode.commands.executeCommand('sessionTree.setColor', provider.folderNode(f));
+        assert.equal(store.state.folders[f].color, 'purple', 'the same command colours a folder');
+        model.deleteFolder(store.state, f);
+        store.commit();
+      } finally {
+        win.createQuickPick = realPick;
+      }
+    }
+    step('Colour… of a session and of a folder');
 
     // labels: a new tree starts without any; then as in a tree that kept the defaults of earlier versions
     assert.deepEqual(store.state.labelDefs, [], 'no default labels');
@@ -1074,7 +1122,7 @@ export async function run(): Promise<void> {
       assert.ok(!provider.getChildren(cNode).some((k) => k.kind === 'line'), 'seen, quiet: no line');
       writeAtomic(path.join(stateDir, `${c.id}.json`), JSON.stringify({ session_id: c.id, cwd: '/x', hook_event_name: 'Stop' }));
       await until(() => store.get(c.id)?.status === 'done' && lineItem(c.id).label === 'You: hello', 'Session C finished again, not seen: its prompt', 5000);
-      assert.match(tipOf(c.id), /\*\*You:\*\* hello/);
+      assert.match(tipOf(c.id), /\*\*You:\*\*(<\/span>)? hello/);
       assert.match(tipOf(b.id), /\(PermissionRequest: Bash\)/);
       treeEvents.length = 0;
       await cfg().update('showConversationInTooltip', false, vscode.ConfigurationTarget.Global);

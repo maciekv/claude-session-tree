@@ -78,6 +78,8 @@ export interface SessionView {
   /** Placed by hand: it keeps its place at the top of its folder (TreeState.pins). */
   pinned?: boolean;
   label?: model.LabelDef;
+  /** Its own colour (Colour…): the name shows in it rather than in its label's colour (TreeState.colors). */
+  color?: model.ColorName;
   /** Last prompt, start of the last reply, git branch — for the tooltip. */
   resume?: Resume;
   /**
@@ -790,6 +792,7 @@ export class SessionStore implements vscode.Disposable {
         file: end.file,
         pinned: scope.tree.pins[id] !== undefined || undefined,
         label: labelId ? scope.tree.labelDefs.find((l) => l.id === labelId) : undefined,
+        color: scope.tree.colors?.[id],
         resume,
         agents: showAgents ? [...agents, ...tasks.map((t) => taskRow(id, t))] : [],
         backgroundTasks: tasks.length || undefined,
@@ -1229,6 +1232,7 @@ export class SessionStore implements vscode.Disposable {
         // a mark that ends while the session stays finished (a new Stop): its tab in front makes it seen now
         v.markedUnread !== undefined ? 'u' : '',
         v.label?.id ?? '',
+        v.color ?? '',
         v.backgroundTasks ?? '',
         Math.floor(v.lastActivity / SORT_WINDOW_MS),
         v.lastActivity < cutoff ? 'o' : '',

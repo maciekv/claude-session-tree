@@ -3,8 +3,8 @@
  * persisted by the extension in workspaceState. No VS Code imports, unit-tested.
  */
 /**
- * The colours of folders (icon filled in it, name in it) and labels (session name in it) — one
- * palette, contributed as theme colours "sessionTree.color.<name>" (see scripts/icon-palette.json).
+ * The colours of folders (icon filled in it, name in it), labels and sessions (session name in it) —
+ * one palette, contributed as theme colours "sessionTree.color.<name>" (see scripts/icon-palette.json).
  */
 export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'pink', 'gray'] as const;
 export type ColorName = (typeof COLORS)[number];
@@ -46,6 +46,11 @@ export interface TreeState {
   placement: Record<string, string>;
   /** sessionId → labelId */
   labels: Record<string, string>;
+  /**
+   * sessionId → the colour of its name, chosen for this session (Colour…): it wins over its label's
+   * colour. (States written before 0.20 have none.)
+   */
+  colors: Record<string, ColorName>;
   /** sessionId → when the user last looked at it (ms) */
   seen: Record<string, number>;
   /**
@@ -132,11 +137,11 @@ const V1_DEFAULTS: Record<string, [string, string]> = {
 };
 
 export function emptyState(): TreeState {
-  return { v: 2, folders: {}, placement: {}, labels: {}, seen: {}, unread: {}, hidden: {}, pins: {}, labelDefs: [], collapsed: {}, defaultLabelsPruned: true };
+  return { v: 2, folders: {}, placement: {}, labels: {}, colors: {}, seen: {}, unread: {}, hidden: {}, pins: {}, labelDefs: [], collapsed: {}, defaultLabelsPruned: true };
 }
 
 /**
- * Whether the user made anything here: folders, sessions placed, labelled, hidden or pinned, labels
+ * Whether the user made anything here: folders, sessions placed, labelled, coloured, hidden or pinned, labels
  * ("seen", "unread" and collapsed rows do not count). A tree starts without labels, and normalize
  * removes the defaults of older versions that nobody used or changed: any label left was made,
  * changed or used here.
@@ -146,6 +151,7 @@ export function hasContent(s: TreeState): boolean {
     Object.keys(s.folders).length > 0 ||
     Object.keys(s.placement).length > 0 ||
     Object.keys(s.labels).length > 0 ||
+    Object.keys(s.colors).length > 0 ||
     Object.keys(s.hidden).length > 0 ||
     Object.keys(s.pins).length > 0 ||
     s.labelDefs.length > 0
@@ -192,6 +198,9 @@ export function normalize(raw: unknown): TreeState {
   }
   if (isObj(raw.pins)) {
     for (const [k, v] of Object.entries(raw.pins)) if (typeof v === 'number' && Number.isFinite(v)) s.pins[k] = v;
+  }
+  if (isObj(raw.colors)) {
+    for (const [k, v] of Object.entries(raw.colors)) if (isColorName(v)) s.colors[k] = v;
   }
   if (Array.isArray(raw.labelDefs)) {
     const v1 = raw.v !== 2;
@@ -373,6 +382,12 @@ export function unpinFolder(s: TreeState, folderId: string | null): number {
 export function setLabel(s: TreeState, sessionId: string, labelId: string | null): void {
   if (labelId && s.labelDefs.some((l) => l.id === labelId)) s.labels[sessionId] = labelId;
   else delete s.labels[sessionId];
+}
+
+/** The session's own colour (null: none — its label's colour, if any, shows). */
+export function setSessionColor(s: TreeState, sessionId: string, color: ColorName | null): void {
+  if (color && isColorName(color)) s.colors[sessionId] = color;
+  else delete s.colors[sessionId];
 }
 
 export function findLabelByName(s: TreeState, name: string): LabelDef | undefined {
