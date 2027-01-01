@@ -645,9 +645,15 @@ test('colours: a session\'s own colour wins over its label\'s (name and tooltip 
   assert.match(t.value, /<span style="color:var\(--vscode-sessionTree-color-pink\);">\$\(tag\) Review<\/span>/, 'the label in its colour');
   assert.ok(!t.value.trimEnd().endsWith(`\`${IDLE}\``), 'no longer at the bottom');
   assert.match(tip(DONE).value, /<span style="color:var\(--vscode-charts-green\);">\$\(pass-filled\) Finished — not seen yet<\/span>/, 'the status in its colour');
+  // the tooltip is made on the first hover and kept until the row is drawn again: a colour redraws it
+  const fired: unknown[] = [];
+  tree.onDidChangeTreeData((e) => fired.push(e));
+  const node = tree.sessionNode(IDLE);
   model.setSessionColor(store.state, IDLE, null);
-  store.refresh();
+  store.commit();
+  assert.ok(fired.some((e) => e === undefined || (Array.isArray(e) && e.some((n) => JSON.stringify(n) === JSON.stringify(node)))), '"No colour" redraws that row');
   assert.equal(colorOf(IDLE), 'sessionTree.color.pink', '"No colour": the label\'s again');
+  assert.ok(tip(IDLE).value.startsWith('<span style="color:var(--vscode-sessionTree-color-pink);">**Quiet**</span>'), 'its tooltip too');
   deco.dispose();
 });
 

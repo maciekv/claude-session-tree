@@ -700,8 +700,8 @@ export class SessionTreeProvider implements vscode.TreeDataProvider<Node>, vscod
     for (const e of entries) {
       const v = e.v;
       // a mark "unread" that ends while the session stays finished: its tooltip says so no more
-      // (the tooltip counts the tasks in the background)
-      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.markedUnread !== undefined ? 'u' : ''}\u0001${v.label?.id ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}\u0001${v.backgroundTasks ?? 0}\u0001${v.pinned ? 'p' : ''}`);
+      // (the tooltip counts the tasks in the background; its title is in the session's own colour)
+      rows.set(e.node, `${v.title}\u0001${v.status}\u0001${v.hidden ? 'h' : ''}\u0001${v.markedUnread !== undefined ? 'u' : ''}\u0001${v.label?.id ?? ''}\u0001${v.color ?? ''}\u0001${e.line ? '' : v.action ?? ''}\u0001${privacy}\u0001${v.backgroundTasks ?? 0}\u0001${v.pinned ? 'p' : ''}`);
       if (e.line) lines.set(this.lineNodeOf(e), lineKey(secondLine(v, options)));
       agentSets.set(e.node, v.agents.map((a) => a.id).join(','));
       // with its own line, what a sub-agent does is shown there, not on its row
